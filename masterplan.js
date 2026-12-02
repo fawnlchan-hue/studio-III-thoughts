@@ -55,10 +55,19 @@ const mergeFields = {
 };
 const drawingLayers = { river: 'River', guide: 'Maya network guide', cells: 'Parcel boundaries', massing: 'Proposed massing', merges: 'Overhead merges', envelopes: 'Parent form outlines', routes: 'Route hierarchy', test: 'Tested walk', notes: 'Callouts' };
 const profileLabels = { resident: 'Resident', visitor: 'Visitor', event: 'Event crowd' };
+const sceneLayers = [
+  ['show-terrain', 'terrain', 'Terrain'], ['show-river', 'river', 'River'],
+  ['show-context', 'context', 'Existing buildings'], ['show-cells', 'parcels', 'Colored cells'],
+  ['show-guide', 'network', 'Maya path network'], ['show-source-massing', 'massing', 'Maya massing'],
+  ['show-details', 'detail', 'Maya building details'], ['show-figures', 'figures', 'Scale figures'],
+  ['show-generated', 'generated', 'Study massing & landmarks'], ['show-routes', 'routes', 'Study routes'],
+  ['show-fauna', 'fauna', 'Fauna'],
+];
+const readSceneLayers = source => Object.fromEntries(sceneLayers.map(([, key]) => [key, source?.[key] !== false]));
 
 function blankStudy() {
   return { version: 2, fills: {}, placed: {}, merges: [], nodes: [], edges: [], grounds: {}, links: [], separate: {}, notes: [], assets: {}, walk: null,
-    context3D: { terrain: true, network: true, fauna: true },
+    context3D: readSceneLayers(),
     site: { enabled: false, rules: {} }, programRules: {}, classifications: {}, excluded: {}, drawing: {
     title: 'West Village · Ground connections',
     layers: Object.fromEntries(Object.keys(drawingLayers).map(name => [name, name !== 'envelopes'])),
@@ -266,7 +275,7 @@ function readStudy(value, cells, legacyCenters) {
     return next;
   }
   result.site.enabled = value.site?.enabled === true;
-  result.context3D = { terrain: value.context3D?.terrain !== false, network: value.context3D?.network !== false, fauna: value.context3D?.fauna !== false };
+  result.context3D = readSceneLayers(value.context3D);
   result.site.rules = readRules(value.site?.rules);
   for (const [use, rules] of Object.entries(value.programRules ?? {})) {
     if (!Object.hasOwn(parcelUses, use) || !rules) continue;
@@ -385,6 +394,9 @@ async function run(model, partition, arenaText) {
   let walk = state.walk;
   let view3D, frame3D = 'project';
   let savedCamera;
+  let sheets;
+  let sheetsLoading;
+  let drawingTab = 'sheets';
   let restoring = true;
   let restored = {};
   try { restored = JSON.parse(localStorage.getItem(key + '.workspace')) ?? {}; } catch {}
@@ -394,6 +406,12 @@ async function run(model, partition, arenaText) {
   const spanCache = new Map();
   const groundGeometry = new Map();
   let mergeDraft = { ...mergeDefaults };
+  let activeMerge = null;
+  let mergeRun = 0;
+  let pickingMerge = false;
+  let checkingNeighbors = false;
+  const mergeTargets = new Map();
+  let mergeOverlay;
   let spans = [];
   const arena = parseArena(arenaText);
   const assets = new Map();
@@ -426,7 +444,7 @@ async function run(model, partition, arenaText) {
   const frames = { site: [boundary[0] - 80, boundary[1] - 95, boundary[2] - boundary[0] + 160, boundary[3] - boundary[1] + 185], project: [-465, -65, 365, 300] };
   let frame = [...frames.project];
   const workspaceInputs = ['rule-scope', 'ground-tier', 'tier', 'profile', 'junction', 'from', 'to',
-    'landmark', 'merge-neighbor', 'transfer-from', 'transfer-to', 'transfer-kind', 'note', 'destination', 'destination-use'];
+    'landmark', 'transfer-from', 'transfer-to', 'transfer-kind', 'note', 'destination', 'destination-use'];
   const updateFrame = () => {
     map.setAttribute('viewBox', frame.join(' '));
     saveWorkspace();
@@ -440,8 +458,8 @@ async function run(model, partition, arenaText) {
     ));
     try {
       localStorage.setItem(key + '.workspace', JSON.stringify({
-        mode, tool, view, selected, frame, frame3D, camera: savedCamera, inputs, details,
-        fillDraft, mergeDraft,
+        mode, tool, view, selected, frame, frame3D, camera: savedCamera, inputs, details, drawingTab,
+        fillDraft, mergeDraft, mergeNeighbor: activeMerge && (activeMerge.a === selected ? activeMerge.b : activeMerge.a),
       }));
     } catch {}
   }
@@ -533,7 +551,7 @@ async function run(model, partition, arenaText) {
   }
 
   function programEnabled(use) {
-    return state.programRules[use]?.enabled ?? (use !== 'public' && use !== 'unassigned');
+    return state.programRules[use]?.enabled ?? true;
   }
 
   function effectiveRules(id, extra = state.fills[id]) {
@@ -562,8 +580,12 @@ async function run(model, partition, arenaText) {
     const placed = state.placed[selected];
     const origin = placed && !placed.keepMassing ? 'Landmark only' : state.excluded[selected] ? 'Kept open'
       : state.fills[selected] && hasMassing(selected) ? 'Cell override' : hasMassing(selected) ? 'Inherited massing' : 'Unpopulated';
-    $('cell-summary').textContent = cell.label + ' · ' + origin + ' · ' + Math.round(cell.area) + ' m²'
-      + (hasMassing(selected) ? count ? ' · ' + count + ' forms · ' + coverage + '% of setback area covered' : ' · No footprint fits these settings' : '');
+    const gap = hasMassing(selected) && !count
+      ? generated?.availableArea < 3 ? ' · The setback leaves too little room' : ' · Subdivision leaves no usable footprint' : '';
+    const off = state.site.enabled && !programEnabled(cellUse(selected)) && !state.fills[selected] && !state.excluded[selected]
+      ? ' · This program is turned off in Site rules' : '';
+    $('cell-summary').textContent = cell.label + ' · ' + origin + ' · ' + Math.round(cell.area) + ' m²' + off + gap
+      + (hasMassing(selected) && count ? ' · ' + count + ' forms · ' + coverage + '% of setback area covered' : '');
     $('placement').hidden = !placed;
     if (placed) {
       $('keep-massing').checked = placed.keepMassing === true;
@@ -672,56 +694,141 @@ async function run(model, partition, arenaText) {
     refresh(true);
   }, false);
 
-  function mergePair() {
-    const neighbor = $('merge-neighbor').value;
-    return state.merges.find(item => (item.a === selected && item.b === neighbor) || (item.b === selected && item.a === neighbor));
-  }
-
   const showMerge = bindFields($('merge-fields'), mergeFields, (name, value) => {
     mergeDraft[name] = value;
-    saveWorkspace();
-    const pair = mergePair();
-    if (pair) {
-      pair[name] = value;
+    if (pickingMerge) startMergePick();
+    else if (activeMerge) {
+      activeMerge[name] = value;
       refresh(true);
     }
+    saveWorkspace();
   }, false);
 
-  function loadMerge() {
-    const pair = mergePair();
+  function loadMerge(pair = null) {
+    activeMerge = pair;
     mergeDraft = { ...mergeDefaults, ...pair };
     showMerge(mergeDraft);
     updateMergeStatus();
+    saveWorkspace();
   }
 
   function updateMergeStatus() {
-    const pair = mergePair();
-    const span = pair && spans.find(item => item.config === pair);
-    $('merge-remove').disabled = !pair;
-    $('merge-apply').disabled = !$('merge-neighbor').value;
-    $('merge-info').textContent = span?.error ?? (span
-      ? Math.round(span.distance) + ' m crossing · ' + pair.clearance.toFixed(2).replace(/0+$/, '').replace(/\.$/, '') + ' m clear above the path.'
-      : 'Choose a nearby cell across a mapped path.');
+    const span = activeMerge && spans.find(item => item.config === activeMerge);
+    const button = $('merge-apply');
+    button.textContent = pickingMerge ? 'Cancel merge' : 'Merge cells';
+    button.setAttribute('aria-pressed', pickingMerge);
+    $('merge-info').textContent = pickingMerge
+      ? mergeTargets.size ? 'Click a highlighted cell to join it.' : checkingNeighbors ? 'Finding nearby cells…' : 'No nearby cells fit these span settings.'
+      : span?.error ?? (span
+        ? Math.round(span.distance) + ' m crossing · ' + Number(activeMerge.clearance.toFixed(2)) + ' m clear above the path.'
+        : '');
   }
 
-  function chooseNeighbors() {
-    const cell = cells.get(selected);
-    if (!cell) return;
-    const [x0, z0, x1, z1] = cell.box;
-    const candidates = [];
-    for (const [id, neighbor] of cells) {
-      if (id === selected) continue;
-      const [a, b, c, d] = neighbor.box;
-      const distance = Math.hypot(Math.max(0, a - x1, x0 - c), Math.max(0, b - z1, z0 - d));
-      if (distance <= 58 || state.merges.some(item => (item.a === selected && item.b === id) || (item.b === selected && item.a === id))) {
-        candidates.push({ id, label: neighbor.label, distance, center: meters(cell.center, neighbor.center) });
-      }
+  function renderMerges() {
+    const list = $('cell-merges');
+    list.replaceChildren();
+    for (const pair of state.merges.filter(item => item.a === selected || item.b === selected)) {
+      const other = cells.get(pair.a === selected ? pair.b : pair.a);
+      const row = document.createElement('li');
+      const edit = Object.assign(document.createElement('button'), { type: 'button', textContent: other.label });
+      edit.setAttribute('aria-pressed', pair === activeMerge);
+      edit.setAttribute('aria-label', 'Edit merge with ' + other.label);
+      edit.addEventListener('click', () => {
+        cancelMergePick();
+        loadMerge(pair);
+        $('merge-fields').closest('details').open = true;
+        renderMerges();
+      });
+      const remove = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Delete' });
+      remove.setAttribute('aria-label', 'Delete merge with ' + other.label);
+      remove.addEventListener('click', () => {
+        state.merges = state.merges.filter(item => item !== pair);
+        if (activeMerge === pair) loadMerge();
+        cancelMergePick();
+        refresh(true);
+      });
+      row.append(edit, remove);
+      list.append(row);
     }
-    candidates.sort((a, b) => a.distance - b.distance || a.center - b.center);
-    options($('merge-neighbor'), candidates.map(({ id, label }) => [id, label]), 'Choose a cell');
-    const prior = state.merges.find(item => item.a === selected || item.b === selected);
-    $('merge-neighbor').value = prior ? prior.a === selected ? prior.b : prior.a : '';
-    loadMerge();
+  }
+
+  function cancelMergePick() {
+    if (!pickingMerge) return;
+    mergeRun++;
+    pickingMerge = checkingNeighbors = false;
+    mergeTargets.clear();
+    updateMergeStatus();
+    instruction();
+    draw();
+  }
+
+  function mergeProposal(a, b) {
+    if ([a, b].some(id => state.placed[id] && !state.placed[id].keepMassing)) return null;
+    const config = { ...mergeDraft, a, b };
+    const forms = id => displayed.get(id) ?? generateMassing(cells.get(id), effectiveRules(id), sample, parcelUses).masses;
+    const proposal = computeSpan(config, forms(a), forms(b));
+    return proposal.error ? null : config;
+  }
+
+  async function startMergePick() {
+    if (!selected) return;
+    if (activeMerge) loadMerge();
+    const run = ++mergeRun;
+    pickingMerge = checkingNeighbors = true;
+    mergeTargets.clear();
+    setView('plan');
+    const origin = cells.get(selected);
+    const [x0, z0, x1, z1] = origin.box;
+    if (origin.center.x < frame[0] || origin.center.x > frame[0] + frame[2]
+      || origin.center.z < frame[1] || origin.center.z > frame[1] + frame[3] || frame[2] < 140) {
+      const width = Math.max(frame[2], 200);
+      const height = width * frame[3] / frame[2];
+      frame = [origin.center.x - width / 2, origin.center.z - height / 2, width, height];
+      updateFrame();
+    }
+    updateMergeStatus();
+    instruction();
+    draw();
+    const merged = new Set(state.merges.filter(pair => pair.a === origin.id || pair.b === origin.id)
+      .map(pair => pair.a === origin.id ? pair.b : pair.a));
+    const candidates = [];
+    for (const cell of cells.values()) {
+      if (cell.id === origin.id || merged.has(cell.id)) continue;
+      const [a, b, c, d] = cell.box;
+      const gap = Math.hypot(Math.max(0, a - x1, x0 - c), Math.max(0, b - z1, z0 - d));
+      if (gap <= 58) candidates.push([cell.id, gap, meters(origin.center, cell.center)]);
+    }
+    candidates.sort((a, b) => a[1] - b[1] || a[2] - b[2]);
+    for (const [id] of candidates) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      if (run !== mergeRun || !pickingMerge) return;
+      const config = mergeProposal(origin.id, id);
+      if (!config) continue;
+      mergeTargets.set(id, config);
+      updateMergeStatus();
+      appendMergeTarget(id);
+    }
+    checkingNeighbors = false;
+    updateMergeStatus();
+  }
+
+  function mergeWith(id) {
+    if (!mergeTargets.has(id)) return;
+    const config = mergeProposal(selected, id);
+    if (!config) {
+      mergeTargets.delete(id);
+      updateMergeStatus();
+      draw();
+      return;
+    }
+    for (const cell of [config.a, config.b]) {
+      if (!hasMassing(cell)) state.fills[cell] ??= {};
+      delete state.excluded[cell];
+    }
+    state.merges.push(config);
+    cancelMergePick();
+    loadMerge(config);
+    refresh(true);
   }
 
   function computeSpan(pair, formsA = displayed.get(pair.a), formsB = displayed.get(pair.b)) {
@@ -737,7 +844,9 @@ async function run(model, partition, arenaText) {
   }
 
   function selectCell(id) {
+    cancelMergePick();
     selected = cells.has(id) ? id : '';
+    loadMerge(state.merges.find(pair => pair.a === selected || pair.b === selected));
     if (selected) {
       fillDraft = { ...state.fills[selected] };
       showFill(effectiveRules(selected, fillDraft));
@@ -749,7 +858,6 @@ async function run(model, partition, arenaText) {
     updateAsset();
     updateNodes();
     refresh();
-    chooseNeighbors();
     saveWorkspace();
   }
 
@@ -821,6 +929,12 @@ async function run(model, partition, arenaText) {
 
   function drawingLayer(name) {
     return mode !== 'drawing' || state.drawing.layers[name];
+  }
+
+  function appendMergeTarget(id) {
+    mergeOverlay?.append(svg('path', { d: cellGraphics.get(id), fill: '#ffd568', 'fill-opacity': '.72',
+      stroke: '#80491d', 'stroke-width': 1.75, 'fill-rule': 'evenodd', 'data-merge-target': id,
+      tabindex: 0, role: 'button', 'aria-label': 'Merge with ' + cells.get(id).label }));
   }
 
   function draw() {
@@ -910,6 +1024,12 @@ async function run(model, partition, arenaText) {
         if (node.name) routes.append(svg('text', { x: node.x + 5, y: node.z - 4, 'font-size': 5.5, 'font-family': 'sans-serif', fill: '#332533', stroke: '#fffdfa', 'stroke-width': 1.2, 'paint-order': 'stroke', 'pointer-events': 'none' }, node.name));
       }
     }
+    mergeOverlay = null;
+    if (pickingMerge && mode === 'development') {
+      mergeOverlay = svg('g');
+      map.append(mergeOverlay);
+      for (const id of mergeTargets.keys()) appendMergeTarget(id);
+    }
     const notes = svgGroup('notes', { 'font-family': 'sans-serif', stroke: '#fbf5ed', 'paint-order': 'stroke' });
     if (notes) for (const item of state.notes) {
       notes.append(svg('path', { d: 'M' + XY(item) + 'l7 -8h4', stroke: '#5b3b51', fill: 'none', 'stroke-width': 1 }));
@@ -921,9 +1041,7 @@ async function run(model, partition, arenaText) {
   let currentGroup;
   function rebuild3D() {
     if (!view3D || view !== '3d') return;
-    $('show-terrain').setAttribute('aria-pressed', state.context3D.terrain);
-    $('show-guide').setAttribute('aria-pressed', state.context3D.network);
-    $('show-fauna').setAttribute('aria-pressed', state.context3D.fauna);
+    for (const [id, key] of sceneLayers) $(id).setAttribute('aria-pressed', state.context3D[key]);
     view3D.showFauna(state.context3D.fauna);
     view3D.apply({
       layers: { ...Object.fromEntries(Object.keys(groups).map(group => [group, true])), ...state.context3D, parcels: false },
@@ -936,7 +1054,7 @@ async function run(model, partition, arenaText) {
       });
     }
     currentGroup = new THREE.Group();
-    for (const [id, cell] of cells) {
+    for (const [id, cell] of state.context3D.parcels ? cells : []) {
       if (!groundGeometry.has(id)) {
         const rings = cell.rings.map(ring => ring.map(([x, z]) => new THREE.Vector2(x, z)));
         const faces = THREE.ShapeUtils.triangulateShape(rings[0], rings.slice(1));
@@ -959,9 +1077,11 @@ async function run(model, partition, arenaText) {
       mesh.userData = { studyGeometry: true, studyMaterial: true };
       parent.add(mesh);
     };
-    for (const forms of displayed.values()) for (const form of forms) addSoftMass(form);
-    for (const span of spans) if (!span.error) addSoftMass(span);
-    for (const [id, config] of Object.entries(state.placed)) {
+    if (state.context3D.generated) {
+      for (const forms of displayed.values()) for (const form of forms) addSoftMass(form);
+      for (const span of spans) if (!span.error) addSoftMass(span);
+    }
+    for (const [id, config] of state.context3D.generated ? Object.entries(state.placed) : []) {
       const item = placementFor(id, config);
       const pivot = new THREE.Group();
       pivot.rotation.y = item.rotation;
@@ -995,19 +1115,19 @@ async function run(model, partition, arenaText) {
       marker.position.set(item.entrance.x, item.y + 1.5, item.entrance.z);
       marker.userData = { studyGeometry: true, studyMaterial: true };
       currentGroup.add(marker);
-      if (item.node) addPath({ ...item.entrance, y: item.y }, item.node, '#f1c77a');
+      if (item.node && state.context3D.routes) addPath({ ...item.entrance, y: item.y }, item.node, '#f1c77a');
     }
-    for (const { a, b, tier } of graph.guides) {
+    for (const { a, b, tier } of state.context3D.routes ? graph.guides : []) {
       if (!graph.grounds[tier].visible) continue;
       const ground = graph.grounds[tier];
       addGroundStrip(a, b, tiers[tier].color, ground);
       addPath(a, b, tiers[tier].color, ground);
     }
-    for (const connection of graph.connections.filter(item => !item.automatic && item.valid)) {
+    for (const connection of state.context3D.routes ? graph.connections.filter(item => !item.automatic && item.valid) : []) {
       if (graph.grounds[connection.a.tier].visible && graph.grounds[connection.b.tier].visible) addPath(connection.a, connection.b, '#362238');
     }
     const tested = computeWalk();
-    if (tested?.points) for (let i = 1; i < tested.points.length; i++) addPath(tested.points[i - 1], tested.points[i], '#f4ca5a');
+    if (state.context3D.routes && tested?.points) for (let i = 1; i < tested.points.length; i++) addPath(tested.points[i - 1], tested.points[i], '#f4ca5a');
 
     function addPath(a, b, color, ground) {
       const points = [];
@@ -1085,19 +1205,23 @@ async function run(model, partition, arenaText) {
       return { ...spanCache.get(key), config };
     });
     updateCell();
-    if (selected) updateMergeStatus();
+    if (selected) { updateMergeStatus(); renderMerges(); }
     draw();
     if (tool === 'network') compareWalks();
     if (tool === 'network') updateTransfers();
     rebuild3D();
+    if (mode === 'drawing' && drawingTab === 'sheets') sheets?.project();
     $('apply-tier').disabled = $('delete-edge').disabled = edgeSelection === null || !state.edges[edgeSelection];
-    $('readout').textContent = state.edges.length + ' segments · ' + displayed.size + ' populated cells · ' + Object.keys(state.placed).length + ' landmarks';
+    const tight = [...cells.keys()].filter(id => hasMassing(id) && !displayed.has(id)).length;
+    $('readout').textContent = state.edges.length + ' segments · ' + displayed.size + ' populated cells'
+      + (tight ? ' · ' + tight + ' with no fit' : '') + ' · ' + Object.keys(state.placed).length + ' landmarks';
     if (persist) stash();
   }
 
   function setView(next) {
+    if (next === '3d') cancelMergePick();
     view = next;
-    $('plan-stage').hidden = view !== 'plan';
+    $('plan-stage').hidden = view !== 'plan' || (mode === 'drawing' && drawingTab === 'sheets');
     $('stage').hidden = view !== '3d';
     $('model-layers').hidden = view !== '3d';
     $('plan-view').setAttribute('aria-pressed', view === 'plan');
@@ -1115,6 +1239,7 @@ async function run(model, partition, arenaText) {
           }, {
             pickGroups: ['parcels', 'network'], roamingTracks: partition.roamingTracks ?? [],
             onCameraChange(camera) { savedCamera = camera; saveWorkspace(); },
+            onMiss() { if (tool === 'parcels' && selected) selectCell(''); },
           });
         } catch {
           $('status').textContent = '3D preview needs WebGL 2.';
@@ -1126,6 +1251,112 @@ async function run(model, partition, arenaText) {
       else view3D.setView('axo', frame3D);
       rebuild3D();
     }
+    saveWorkspace();
+  }
+
+  function drawingSnapshot(spec) {
+    const result = [];
+    const [x0, z0, width, depth] = frames.project;
+    const inProject = points => spec.scope === 'site'
+      || (Math.min(...points.map(p => p[0])) <= x0 + width && Math.max(...points.map(p => p[0])) >= x0
+       && Math.min(...points.map(p => p[2])) <= z0 + depth && Math.max(...points.map(p => p[2])) >= z0);
+    function addMesh(positions, indices, group) {
+      if (spec.scope === 'site') {
+        result.push({ positions, indices, group });
+        return;
+      }
+      const faces = [];
+      for (let i = 0; i < indices.length; i += 3) {
+        const points = [];
+        for (let j = 0; j < 3; j++) {
+          const v = indices[i + j] * 3;
+          points.push([positions[v], positions[v + 1], positions[v + 2]]);
+        }
+        if (inProject(points)) faces.push(indices[i], indices[i + 1], indices[i + 2]);
+      }
+      if (faces.length) result.push({ positions, indices: faces, group });
+    }
+    function trace(ring, group, height, close = true) {
+      const lines = [];
+      for (let i = 0; i < ring.length - (close ? 0 : 1); i++) {
+        const ends = [ring[i], ring[(i + 1) % ring.length]].map(([x, z]) => [x, height(x, z), z]);
+        if (inProject(ends)) lines.push(ends);
+      }
+      if (lines.length) result.push({ group, polylines: lines });
+    }
+    function solid(item, group) {
+      const geometry = organicGeometry(item.polygon, item.holes, item.x, item.z);
+      if (!geometry) return;
+      const points = geometry.attributes.position.array;
+      const positions = points.map((value, index) => value + [item.x, item.y, item.z][index % 3]);
+      addMesh(positions, geometry.index.array, group);
+      geometry.dispose();
+    }
+    for (const object of model.objects) {
+      const group = ({river:'terrain',terrain:'terrain',context:'context',massing:'massing',detail:'detail'})[object.group];
+      if (group && spec.layers[group]) addMesh(object.positions, object.parts.flatMap(part => part.triangles), group);
+    }
+    if (spec.layers.parcels) for (const cell of cells.values()) {
+      for (const ring of cell.rings) trace(ring, 'parcels', (x,z) => sample(x,z,cell.y));
+    }
+    if (spec.layers.network) for (const pieces of Object.values(partition.paths)) for (const rings of pieces) {
+      for (const ring of rings) trace(ring, 'network', (x,z) => samplePath(x,z,0));
+    }
+    if (spec.layers.routes) for (const {a,b,tier} of graph.guides) {
+      trace([[a.x,a.z],[b.x,b.z]], 'routes', (x,z) => groundLevel(graph.grounds[tier],x,z,sample), false);
+    }
+    if (spec.layers.study) {
+      for (const forms of displayed.values()) for (const item of forms) solid(item, 'study');
+      for (const item of spans) if (!item.error) solid(item, 'study');
+    }
+    if (spec.layers.landmarks) for (const [id, config] of Object.entries(state.placed)) {
+      const item = placementFor(id, config);
+      if (!item.asset) {
+        const polygon = item.polygon.map(point => ({...point,roof:item.height}));
+        solid({...item,polygon,holes:[]},'landmarks');
+        continue;
+      }
+      const root = new THREE.Group();
+      const instance = item.asset.source.clone(true);
+      instance.scale.setScalar(item.scale);
+      root.position.set(item.x,item.y,item.z);
+      root.rotation.y=item.rotation;
+      root.add(instance);
+      root.updateMatrixWorld(true);
+      root.traverse(mesh => {
+        if (!mesh.isMesh) return;
+        const attribute=mesh.geometry.attributes.position;
+        const positions=[], indices=[], weld=new Map(), point=new THREE.Vector3();
+        const indicesSource=mesh.geometry.index?.array;
+        for(let i=0;i<(indicesSource?.length??attribute.count);i++){
+          point.fromBufferAttribute(attribute,indicesSource?indicesSource[i]:i).applyMatrix4(mesh.matrixWorld);
+          const key=point.toArray().map(value=>Math.round(value*1000)).join(',');
+          if(!weld.has(key)){weld.set(key,positions.length/3);positions.push(point.x,point.y,point.z);}
+          indices.push(weld.get(key));
+        }
+        addMesh(positions,indices,'landmarks');
+      });
+    }
+    return result;
+  }
+
+  function showDrawingTab(tab) {
+    drawingTab = tab;
+    const sheet = mode === 'drawing' && tab === 'sheets';
+    $('sheet-stage').hidden = $('sheet-controls').hidden = !sheet;
+    $('diagram-controls').hidden = sheet;
+    $('map-framing').hidden = sheet;
+    $('plan-stage').hidden = sheet || view !== 'plan';
+    $('plan-view').setAttribute('aria-pressed', !sheet && view === 'plan');
+    $('open-sheets').setAttribute('aria-pressed', sheet);
+    if (sheet) {
+      sheetsLoading ??= import('./drawing-sheets.mjs').then(module => {
+        sheets = module.mountSheets($('sheet-stage'), $('sheet-controls'), drawingSnapshot);
+      });
+      sheetsLoading.then(() => { if (mode === 'drawing' && drawingTab === 'sheets') sheets.project(); })
+        .catch(error => { $('sheet-controls').textContent = error.message; sheetsLoading = null; });
+    }
+    instruction();
     saveWorkspace();
   }
 
@@ -1147,8 +1378,8 @@ async function run(model, partition, arenaText) {
   }
 
   function instruction() {
-    $('instruction').textContent = mode === 'drawing'
-      ? addingNote ? 'Click to anchor the callout.' : 'Drawing view · zoom or drag to compose the sheet.'
+    $('instruction').textContent = pickingMerge ? 'Select a highlighted neighbor. Escape cancels.' : mode === 'drawing'
+      ? drawingTab === 'sheets' ? 'Drag to position the drawing on the sheet.' : addingNote ? 'Click to anchor the callout.' : 'Plan diagram · zoom or drag to compose.'
       : tool === 'network'
         ? tracing ? 'Trace points or click an existing junction. Escape ends the path.' : 'Trace a path or choose a junction to edit.'
         : 'Click or select a parcel to start. Drag to pan.';
@@ -1188,36 +1419,9 @@ async function run(model, partition, arenaText) {
     showFill(effectiveRules(selected));
     refresh(true);
   });
-  $('merge-neighbor').addEventListener('change', loadMerge);
   $('merge-apply').addEventListener('click', () => {
-    const a = selected, b = $('merge-neighbor').value;
-    if (!cells.has(a) || !cells.has(b) || a === b) return;
-    if ([a, b].some(id => state.placed[id] && !state.placed[id].keepMassing)) {
-      $('merge-info').textContent = 'Enable Keep generated massing for the landmark cell before merging.';
-      return;
-    }
-    const config = { ...mergeDraft, a, b };
-    const forms = id => displayed.get(id) ?? generateMassing(cells.get(id), effectiveRules(id), sample, parcelUses).masses;
-    const proposal = computeSpan(config, forms(a), forms(b));
-    if (proposal.error) {
-      $('merge-info').textContent = proposal.error;
-      return;
-    }
-    for (const id of [a, b]) {
-      if (!hasMassing(id)) state.fills[id] ??= {};
-      delete state.excluded[id];
-    }
-    const previous = mergePair();
-    if (previous) Object.assign(previous, config);
-    else state.merges.push(config);
-    refresh(true);
-  });
-  $('merge-remove').addEventListener('click', () => {
-    const pair = mergePair();
-    if (!pair) return;
-    state.merges = state.merges.filter(item => item !== pair);
-    refresh(true);
-    loadMerge();
+    if (pickingMerge) cancelMergePick();
+    else startMergePick();
   });
   $('context-enabled').addEventListener('change', event => {
     state.site.enabled = event.target.checked;
@@ -1292,6 +1496,7 @@ async function run(model, partition, arenaText) {
   });
 
   for (const button of document.querySelectorAll('[data-tool]')) button.addEventListener('click', () => {
+    if (button.dataset.tool !== 'parcels') cancelMergePick();
     tool = button.dataset.tool;
     for (const item of document.querySelectorAll('[data-tool]')) item.setAttribute('aria-pressed', item === button);
     $('parcels-panel').hidden = tool !== 'parcels';
@@ -1304,6 +1509,7 @@ async function run(model, partition, arenaText) {
     setTracing(false);
   });
   for (const button of document.querySelectorAll('[data-mode]')) button.addEventListener('click', () => {
+    cancelMergePick();
     mode = button.dataset.mode;
     addingNote = false;
     $('add-note').setAttribute('aria-pressed', 'false');
@@ -1311,17 +1517,26 @@ async function run(model, partition, arenaText) {
     $('dev-tools').hidden = mode === 'drawing';
     $('draw-tools').hidden = mode !== 'drawing';
     $('model-view').hidden = mode === 'drawing';
+    $('open-sheets').hidden = mode !== 'drawing';
+    $('plan-view').textContent = mode === 'drawing' ? 'Plan diagram' : 'Plan';
     $('mode-caption').textContent = mode === 'drawing' ? 'Compose and export a presentation plan' : 'Edit parcels and test pedestrian routes';
     setView('plan');
+    showDrawingTab(drawingTab);
     setTracing(false);
   });
-  $('plan-view').addEventListener('click', () => setView('plan'));
+  $('plan-view').addEventListener('click', () => {
+    setView('plan');
+    if (mode === 'drawing') showDrawingTab('diagram');
+  });
+  $('open-sheets').addEventListener('click', () => showDrawingTab('sheets'));
   $('model-view').addEventListener('click', () => setView('3d'));
-  for (const [id, group] of [['show-terrain', 'terrain'], ['show-guide', 'network'], ['show-fauna', 'fauna']]) {
-    $(id).addEventListener('click', () => {
+  for (const [id, group, label] of sceneLayers) {
+    const button = Object.assign(document.createElement('button'), { type: 'button', id, textContent: label });
+    button.addEventListener('click', () => {
       state.context3D[group] = !state.context3D[group];
       refresh(true);
     });
+    $('model-layer-options').append(button);
   }
   $('frame-cell').addEventListener('click', () => {
     const cell = cells.get(selected);
@@ -1380,6 +1595,12 @@ async function run(model, partition, arenaText) {
     const { target, moved } = gesture;
     gesture = null;
     if (moved) return;
+    if (pickingMerge) {
+      const candidate = target.closest('[data-merge-target]')?.dataset.mergeTarget;
+      if (candidate) mergeWith(candidate);
+      else if (!target.closest('[data-cell]')) selectCell('');
+      return;
+    }
     const point = planPoint(event);
     if (mode === 'drawing') {
       if (!addingNote) return;
@@ -1396,7 +1617,7 @@ async function run(model, partition, arenaText) {
       if (id) {
         if (tool === 'rules') document.querySelector('[data-tool="parcels"]').click();
         selectCell(id);
-      }
+      } else if (selected) selectCell('');
       return;
     }
     let id = Number(target.closest('[data-node]')?.dataset.node) || null;
@@ -1432,6 +1653,12 @@ async function run(model, partition, arenaText) {
     }
   });
   map.addEventListener('pointercancel', () => { gesture = null; });
+  map.addEventListener('keydown', event => {
+    const id = event.target.closest('[data-merge-target]')?.dataset.mergeTarget;
+    if (!id || !['Enter', ' '].includes(event.key)) return;
+    event.preventDefault();
+    mergeWith(id);
+  });
 
   $('trace').addEventListener('click', () => setTracing(!tracing));
   $('apply-tier').addEventListener('click', () => {
@@ -1510,6 +1737,7 @@ async function run(model, partition, arenaText) {
   $('clear-walk').addEventListener('click', () => { walk = state.walk = null; refresh(true); });
   window.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
+    cancelMergePick();
     if (tracing) setTracing(false);
     addingNote = false;
     $('add-note').setAttribute('aria-pressed', 'false');
@@ -1622,7 +1850,8 @@ async function run(model, partition, arenaText) {
     ['landmark', 'Place a landmark', 'Selected parcel', 'parcels', 'arena stadium casino residential tower obj import'],
     ['replace-model', 'Import OBJ', 'Selected parcel', 'parcels', 'replace upload custom mesh'],
     ['connection', 'Connect the entrance', 'Selected parcel', 'parcels', 'landmark threshold approach junction'],
-    ['merge-neighbor', 'Merge across a path', 'Selected cell', 'parcels', 'tunnel bridge join adjacent neighboring cell'],
+    ['merge-apply', 'Merge cells', 'Selected cell', 'parcels', 'tunnel bridge join adjacent neighboring cell'],
+    ['scene-layer-toggle', 'Scene layers', 'Masterplan 3D', 'scene', 'terrain buildings cells routes fauna visibility hide show'],
     ['tier', 'Route hierarchy', 'Network', 'network', 'high moderate low trace tiers'],
     ['ground-tier', 'Network layers', 'Network', 'network', 'stack vertical horizontal elevated recessed underlying'],
     ['ground-visible', 'Show a network layer', 'Network', 'network', 'hide visibility tier isolate'],
@@ -1667,7 +1896,15 @@ async function run(model, partition, arenaText) {
       scope.textContent = context;
       button.append(scope);
       button.addEventListener('click', () => {
-        if (panel === 'drawing') document.querySelector('[data-mode="drawing"]').click();
+        if (panel === 'drawing') {
+          document.querySelector('[data-mode="drawing"]').click();
+          showDrawingTab('diagram');
+        }
+        else if (panel === 'scene') {
+          if (mode !== 'development') document.querySelector('[data-mode="development"]').click();
+          setView('3d');
+          if (view === '3d') $('model-layers').open = true;
+        }
         else {
           if (mode !== 'development') document.querySelector('[data-mode="development"]').click();
           document.querySelector('[data-tool="' + panel + '"]').click();
@@ -1730,14 +1967,19 @@ async function run(model, partition, arenaText) {
     fillDraft = { ...fillDraft, ...restored.fillDraft };
     showFill(effectiveRules(selected, fillDraft));
   }
-  loadMerge();
+  const restoredMerge = state.merges.find(pair =>
+    (pair.a === selected && pair.b === restored.mergeNeighbor) || (pair.b === selected && pair.a === restored.mergeNeighbor));
+  if (restoredMerge) loadMerge(restoredMerge);
+  if (selected) renderMerges();
   if (selected && restored.mergeDraft) {
     mergeDraft = { ...mergeDraft, ...restored.mergeDraft };
     showMerge(mergeDraft);
   }
   document.querySelector('[data-tool="' + (['parcels', 'rules', 'network'].includes(restored.tool) ? restored.tool : 'parcels') + '"]').click();
-  if (restored.mode === 'drawing') document.querySelector('[data-mode="drawing"]').click();
-  else if (restored.view === '3d') setView('3d');
+  const entry = new URLSearchParams(location.search);
+  drawingTab = restored.drawingTab === 'diagram' ? 'diagram' : 'sheets';
+  if (entry.get('mode') === 'drawing' || (entry.get('view') !== '3d' && restored.mode === 'drawing')) document.querySelector('[data-mode="drawing"]').click();
+  else if (entry.get('view') === '3d' || restored.view === '3d') setView('3d');
   for (const item of document.querySelectorAll('.plan-tools summary')) {
     const id = item.closest('.plan-tools').id + '/' + (item.closest('[id]')?.id ?? '') + '/' + item.textContent;
     if (typeof restored.details?.[id] === 'boolean') item.parentElement.open = restored.details[id];

@@ -10,7 +10,10 @@
 <body>
 <header class="masthead">
   <div class="wordmark"><span class="monogram fauna-mark" aria-hidden="true">MF</span><div>Mega Fawna's Studio III</div></div>
-  <nav aria-label="Workspace"><a href="./" aria-current="page">Masterplan</a><a href="./model.html">3D study</a><a href="./redlines.html">Redlines &amp; brief</a></nav>
+  <nav aria-label="Workspace" class="workspace-tabs">
+    <button data-mode="development" aria-pressed="true">Design</button>
+    <button data-mode="drawing" aria-pressed="false">Drawing</button>
+  </nav>
 </header>
 <main>
   <div class="intro">
@@ -18,7 +21,6 @@
     <div class="files"><button id="open">Open study</button><input id="open-file" type="file" accept=".json" hidden><button id="save" class="primary">Save study</button></div>
   </div>
   <div class="mode-bar">
-    <div class="views" aria-label="Mode"><button data-mode="development" aria-pressed="true">Development</button><button data-mode="drawing" aria-pressed="false">Drawing</button></div>
     <span id="mode-caption">Edit parcels and test pedestrian routes</span>
     <div class="settings-search"><label class="visually-hidden" for="settings-search">Find a setting</label>
       <input id="settings-search" type="search" placeholder="Find a setting…" aria-controls="settings-results" autocomplete="off">
@@ -30,15 +32,18 @@
       <div class="viewbar">
         <div class="views" aria-label="View">
           <button id="plan-view" aria-pressed="true">Plan</button><button id="model-view" aria-pressed="false">3D</button>
+          <button id="open-sheets" aria-pressed="false" hidden>Drawing sheets</button>
         </div>
-        <div class="views" aria-label="Framing">
+        <div class="views" id="map-framing" aria-label="Framing">
           <button id="project">Project</button><button id="site">Site</button><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-out" aria-label="Zoom out">−</button>
         </div>
-        <div class="views" id="model-layers" aria-label="3D context" hidden>
-          <button id="show-terrain" aria-pressed="true">Terrain</button><button id="show-guide" aria-pressed="true">Maya guide</button><button id="show-fauna" aria-pressed="true">Fauna</button>
-        </div>
+        <details id="model-layers" hidden>
+          <summary id="scene-layer-toggle">Scene layers</summary>
+          <div id="model-layer-options" aria-label="3D scene layers"></div>
+        </details>
       </div>
       <div id="plan-stage"><svg id="map" xmlns="http://www.w3.org/2000/svg" aria-label="Interactive West Village plan"></svg></div>
+      <div id="sheet-stage" hidden aria-label="Architectural drawing sheet"></div>
       <div id="stage" hidden>
         <div id="selection-marker" class="selection-marker" hidden>
           <span id="selection-name"></span><button id="frame-cell">Frame parcel</button>
@@ -61,12 +66,12 @@
             <div class="actions"><button id="populate" class="primary">Populate cell</button><button id="shuffle">New variation</button><button id="clear-fill">Clear massing</button></div>
             <button id="inherit-fill" class="text-button">Use site / program rules</button>
           </details>
-          <details>
+          <details id="merge-panel" open>
             <summary>Merge across a path</summary>
-            <label for="merge-neighbor">Neighboring cell</label><select id="merge-neighbor"></select>
-            <div id="merge-fields"></div>
-            <div class="actions"><button id="merge-apply" class="primary">Merge above path</button><button id="merge-remove" disabled>Remove merge</button></div>
-            <p id="merge-info" class="hint" role="status">Choose a nearby cell across a mapped path.</p>
+            <div class="actions"><button id="merge-apply" class="primary" aria-pressed="false">Merge cells</button></div>
+            <p id="merge-info" class="hint" role="status"></p>
+            <ul id="cell-merges" class="cell-merges" aria-label="Saved merges"></ul>
+            <details><summary>Span settings</summary><div id="merge-fields"></div></details>
           </details>
           <details open><summary>Place a landmark</summary>
             <label for="landmark">Building</label><select id="landmark"></select>
@@ -133,12 +138,15 @@
       <section class="legend-panel"><h2>Parcel programs</h2><ul id="plan-legend"></ul></section>
     </aside>
     <aside id="draw-tools" class="plan-tools" aria-label="Drawing tools" hidden>
+      <div id="sheet-controls" hidden></div>
+      <div id="diagram-controls">
       <h2>Presentation plan</h2><div id="drawing-layers"></div>
       <label for="sheet-title">Drawing title</label><input id="sheet-title" type="text" maxlength="90">
       <label for="note">Callout text</label><input id="note" type="text" maxlength="90">
       <div class="actions"><button id="add-note" aria-pressed="false">Place callout</button><button id="undo-note">Undo callout</button></div>
       <p class="hint">Place a callout by clicking its location on the plan.</p>
       <div class="actions"><button id="export-svg" class="primary">Export SVG</button></div>
+      </div>
     </aside>
   </div>
   <footer><span>West Village · Maya-derived parcel geometry</span><span id="status" role="status">Loading study…</span></footer>

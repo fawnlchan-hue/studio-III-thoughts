@@ -34,7 +34,7 @@ export function meshLabel(path) {
   return path.split('|').at(-2).replaceAll('_', ' ');
 }
 
-export function createViewport(stage, data, onSelect, { pickGroups = editableGroups, roamingTracks = [], onCameraChange } = {}) {
+export function createViewport(stage, data, onSelect, { pickGroups = editableGroups, roamingTracks = [], onCameraChange, onMiss } = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.localClippingEnabled = true;
@@ -290,6 +290,7 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
     const hits = ray.intersectObjects([...pickable.filter(mesh => mesh.visible), ...studyCells], false);
     const hit = hits.find(item => currentState.cut.axis === 'off' || clipPlane.distanceToPoint(item.point) >= 0);
     if (hit) onSelect(hit.object.userData.cellId ?? hit.object.name, hit.point);
+    else onMiss?.();
   });
   renderer.domElement.addEventListener('pointercancel', () => { pointerStart = undefined; });
 

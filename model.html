@@ -2,71 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Mega Fawna's Studio III | 3D Study</title>
-  <link rel="stylesheet" href="./model.css">
-  <script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script>
-  <script type="module" src="./model.js"></script>
+  <meta http-equiv="refresh" content="0; url=./?view=3d">
+  <title>Mega Fawna's Studio III | Design</title>
 </head>
-<body>
-  <header class="masthead">
-    <div class="wordmark"><span class="monogram fauna-mark" aria-hidden="true">MF</span><div>Mega Fawna's Studio III</div></div>
-    <nav aria-label="Workspace"><a href="./">Masterplan</a><a href="./model.html" aria-current="page">3D study</a><a href="./redlines.html">Redlines &amp; brief</a></nav>
-  </header>
-  <main>
-    <div class="intro">
-      <div><p class="eyebrow">PHASE 3 / DESIGN DEVELOPMENT</p><h1>West Village</h1></div>
-      <div class="files">
-        <button id="open-study">Open study</button><input id="study-file" type="file" accept=".json,application/json" hidden>
-        <button id="save-study" class="primary" disabled>Save study</button>
-      </div>
-    </div>
-    <div class="workspace">
-      <aside class="layers" aria-label="Scene layers">
-        <h2>Scene layers</h2>
-        <div id="layers"></div>
-        <details open><summary>Program palette</summary><ul id="palette"></ul></details>
-      </aside>
-      <section class="viewport" aria-label="3D model">
-        <div class="viewbar">
-          <div class="views" aria-label="Camera view">
-            <button data-view="axo" aria-pressed="true">Axo</button>
-            <button data-view="plan" aria-pressed="false">Plan</button>
-            <button data-view="elevation" aria-pressed="false">Elevation</button>
-          </div>
-          <div class="views" aria-label="Camera framing">
-            <button id="focus">Project</button><button id="fit">Site</button><button id="show-fauna" aria-pressed="true">Fauna</button>
-          </div>
-        </div>
-        <div id="stage" aria-label="Interactive model viewport"><p id="loading" role="status">Loading Maya geometry…</p></div>
-        <div class="viewport-foot"><span>Drag to orbit · Right-drag to pan · Scroll to zoom</span><span id="scene-count"></span></div>
-      </section>
-      <aside class="inspector" aria-label="Study inspector">
-        <div class="inspector-head"><h2>Inspector</h2><button id="reset-study" class="text-button" disabled>Reset study</button></div>
-        <label for="object">Editable element</label>
-        <select id="object" disabled><option value="">Select an element</option></select>
-        <p id="object-id" class="hint">Choose proposed massing, a detail or a parcel in the model.</p>
-        <div id="parameters" hidden>
-          <div id="fields"></div>
-          <p id="dimensions" class="hint"></p>
-          <label for="program">Program</label><select id="program"></select>
-          <button id="reset-element" class="text-button">Reset element</button>
-        </div>
-        <details class="section-options">
-          <summary>Section preview</summary>
-          <label for="cut-axis">Cut plane</label><select id="cut-axis"><option value="off">Off</option><option value="x">Across site (X)</option><option value="y">Horizontal (Y)</option><option value="z">Along site (Z)</option></select>
-          <label for="cut-level">Position <output id="cut-value"></output></label>
-          <input id="cut-level" type="range" disabled>
-          <label class="check"><input id="flip-cut" type="checkbox" disabled> Flip direction</label>
-        </details>
-        <details class="export-options">
-          <summary>Export</summary>
-          <div class="export-buttons"><button id="png" disabled>View PNG</button><button id="obj" disabled>Model OBJ</button></div>
-          <p class="hint">OBJ includes visible meshes and geometry edits. Section cuts appear in the view PNG.</p>
-        </details>
-      </aside>
-    </div>
-    <footer><span id="source">Maya scene · Y up</span><span id="status" role="status"></span></footer>
-  </main>
-</body>
+<body><a href="./?view=3d">Open Design in 3D</a></body>
 </html>
