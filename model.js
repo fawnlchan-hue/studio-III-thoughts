@@ -66,11 +66,27 @@ function init(data, roamingTracks) {
   let selected = '';
   let view = 'axo';
   let state = initialState();
-  const viewport = createViewport($('stage'), data, setSelection, { roamingTracks });
+  let restored = {};
+  let camera;
+  let restoring = true;
+  try { restored = JSON.parse(localStorage.getItem(storageKey + '.workspace')) ?? {}; } catch {}
+  let fauna = restored.fauna !== false;
+  function saveWorkspace() {
+    if (restoring) return;
+    try {
+      const details = [...document.querySelectorAll('aside details')].map(item => item.open);
+      localStorage.setItem(storageKey + '.workspace', JSON.stringify({ selected, view, camera, fauna, details }));
+    } catch {}
+  }
+  const viewport = createViewport($('stage'), data, setSelection, {
+    roamingTracks,
+    onCameraChange(next) { camera = next; saveWorkspace(); },
+  });
   $('show-fauna').addEventListener('click', event => {
-    const visible = event.target.getAttribute('aria-pressed') !== 'true';
-    event.target.setAttribute('aria-pressed', visible);
-    viewport.showFauna(visible);
+    fauna = !fauna;
+    event.target.setAttribute('aria-pressed', fauna);
+    viewport.showFauna(fauna);
+    saveWorkspace();
   });
   const layerInputs = new Map();
 
@@ -176,11 +192,11 @@ function init(data, roamingTracks) {
     $('dimensions').textContent = dimensions.map(value => value.toFixed(1)).join(' × ') + ' m (X × Z × height)';
   }
 
-  function setSelection(id) {
+  function setSelection(id, reveal = true) {
     selected = id;
     if (id) {
       const group = viewport.meshes.get(id).group;
-      if (!state.layers[group]) {
+      if (reveal && !state.layers[group]) {
         state.layers[group] = true;
         layerInputs.get(group).checked = true;
         save();
@@ -188,6 +204,7 @@ function init(data, roamingTracks) {
     }
     viewport.select(id);
     updateInspector();
+    saveWorkspace();
   }
 
   function updateCut() {
@@ -254,6 +271,7 @@ function init(data, roamingTracks) {
       view = button.dataset.view;
       viewport.setView(view);
       for (const item of views) item.setAttribute('aria-pressed', String(item === button));
+      saveWorkspace();
     });
   }
   $('focus').addEventListener('click', () => viewport.setView(view, 'project'));
@@ -279,7 +297,19 @@ function init(data, roamingTracks) {
   }));
 
   viewport.apply(state);
-  viewport.setView('axo', 'project');
+  if (['axo', 'plan', 'elevation'].includes(restored.view)) view = restored.view;
+  viewport.setView(view, restored.camera?.frame === 'site' ? 'site' : 'project');
+  if (restored.camera) viewport.restoreCamera(restored.camera);
+  camera = viewport.cameraState();
+  for (const button of views) button.setAttribute('aria-pressed', button.dataset.view === view);
+  if (viewport.meshes.get(restored.selected)?.editable) setSelection(restored.selected, false);
+  $('show-fauna').setAttribute('aria-pressed', fauna);
+  viewport.showFauna(fauna);
+  [...document.querySelectorAll('aside details')].forEach((item, index) => {
+    if (typeof restored.details?.[index] === 'boolean') item.open = restored.details[index];
+    item.addEventListener('toggle', saveWorkspace);
+  });
+  restoring = false;
   updateCut();
   for (const id of ['object', 'save-study', 'reset-study', 'png', 'obj']) $(id).disabled = false;
   $('source').textContent = data.source + ' · meters · Y up';

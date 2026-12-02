@@ -34,7 +34,7 @@ export function meshLabel(path) {
   return path.split('|').at(-2).replaceAll('_', ' ');
 }
 
-export function createViewport(stage, data, onSelect, { pickGroups = editableGroups, roamingTracks = [] } = {}) {
+export function createViewport(stage, data, onSelect, { pickGroups = editableGroups, roamingTracks = [], onCameraChange } = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.localClippingEnabled = true;
@@ -151,7 +151,28 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
   }
   document.addEventListener('visibilitychange', wakeFauna);
   reducedMotion.addEventListener('change', wakeFauna);
-  controls.addEventListener('change', repaint);
+  function cameraState() {
+    return { view, frame, size, zoom: camera.zoom, position: camera.position.toArray(), target: controls.target.toArray() };
+  }
+  controls.addEventListener('change', () => {
+    repaint();
+    onCameraChange?.(cameraState());
+  });
+
+  function restoreCamera(saved) {
+    const validPoint = point => Array.isArray(point) && point.length === 3 && point.every(Number.isFinite);
+    if (!validPoint(saved?.position) || !validPoint(saved.target)
+      || !Number.isFinite(saved.size) || saved.size <= 0 || !Number.isFinite(saved.zoom) || saved.zoom <= 0) return;
+    if (['axo', 'plan', 'elevation'].includes(saved.view)) view = saved.view;
+    if (['project', 'site'].includes(saved.frame)) frame = saved.frame;
+    size = saved.size;
+    camera.zoom = saved.zoom;
+    camera.position.fromArray(saved.position);
+    controls.target.fromArray(saved.target);
+    camera.lookAt(controls.target);
+    resize();
+    controls.update();
+  }
 
   function resize() {
     const width = Math.max(stage.clientWidth, 1);
@@ -295,7 +316,7 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
   }
 
   return {
-    meshes, bounds, apply, select, setView, exportObj, showFauna,
+    meshes, bounds, apply, select, setView, exportObj, showFauna, cameraState, restoreCamera,
     setStudyObjects(objects) {
       studyObjects?.removeFromParent();
       studyObjects = objects;

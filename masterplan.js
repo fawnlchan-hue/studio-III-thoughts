@@ -384,7 +384,10 @@ async function run(model, partition, arenaText) {
   let addingNote = false;
   let walk = state.walk;
   let view3D, frame3D = 'project';
-  let saveTimer;
+  let savedCamera;
+  let restoring = true;
+  let restored = {};
+  try { restored = JSON.parse(localStorage.getItem(key + '.workspace')) ?? {}; } catch {}
   let displayed = new Map();
   let graph = buildLayeredNetwork(state, sample);
   const massingCache = new Map();
@@ -422,25 +425,42 @@ async function run(model, partition, arenaText) {
   const boundary = [...cells.values()].reduce(([a, b, c, d], { box }) => [Math.min(a, box[0]), Math.min(b, box[1]), Math.max(c, box[2]), Math.max(d, box[3])], [Infinity, Infinity, -Infinity, -Infinity]);
   const frames = { site: [boundary[0] - 80, boundary[1] - 95, boundary[2] - boundary[0] + 160, boundary[3] - boundary[1] + 185], project: [-465, -65, 365, 300] };
   let frame = [...frames.project];
-  const updateFrame = () => map.setAttribute('viewBox', frame.join(' '));
+  const workspaceInputs = ['rule-scope', 'ground-tier', 'tier', 'profile', 'junction', 'from', 'to',
+    'landmark', 'merge-neighbor', 'transfer-from', 'transfer-to', 'transfer-kind', 'note', 'destination', 'destination-use'];
+  const updateFrame = () => {
+    map.setAttribute('viewBox', frame.join(' '));
+    saveWorkspace();
+  };
+
+  function saveWorkspace() {
+    if (restoring) return;
+    const inputs = Object.fromEntries(workspaceInputs.map(id => [id, $(id).value]));
+    const details = Object.fromEntries([...document.querySelectorAll('.plan-tools summary')].map(
+      item => [item.closest('.plan-tools').id + '/' + (item.closest('[id]')?.id ?? '') + '/' + item.textContent, item.parentElement.open],
+    ));
+    try {
+      localStorage.setItem(key + '.workspace', JSON.stringify({
+        mode, tool, view, selected, frame, frame3D, camera: savedCamera, inputs, details,
+        fillDraft, mergeDraft,
+      }));
+    } catch {}
+  }
 
   for (const [id, cell] of cells) cellGraphics.set(id, ringPath(cell.rings));
 
-  function stash() {
-    clearTimeout(saveTimer);
+  async function stash() {
+    saveWorkspace();
     if (!database) {
       $('status').textContent = 'Browser storage unavailable. Download a study to keep edits.';
       return;
     }
     $('status').textContent = 'Saving study…';
-    saveTimer = setTimeout(async () => {
-      try {
-        await withStudy(database, 'readwrite', store => store.put(state, 'active'));
-        $('status').textContent = 'Study saved in this browser';
-      } catch {
-        $('status').textContent = 'Browser storage is full. Download a study to keep edits.';
-      }
-    }, 160);
+    try {
+      await withStudy(database, 'readwrite', store => store.put(state, 'active'));
+      $('status').textContent = 'Study saved in this browser';
+    } catch {
+      $('status').textContent = 'Browser storage is full. Download a study to keep edits.';
+    }
   }
 
   function getAsset(kind) {
@@ -582,6 +602,7 @@ async function run(model, partition, arenaText) {
   const showFill = bindFields($('fill-fields'), fillFields, (name, value) => {
     if (!selected) return;
     fillDraft[name] = value;
+    saveWorkspace();
     if (name === 'envelope' || name === 'split' || name === 'courtyards') showFill(effectiveRules(selected, fillDraft));
     if (hasMassing(selected)) {
       state.fills[selected] = { ...fillDraft };
@@ -658,6 +679,7 @@ async function run(model, partition, arenaText) {
 
   const showMerge = bindFields($('merge-fields'), mergeFields, (name, value) => {
     mergeDraft[name] = value;
+    saveWorkspace();
     const pair = mergePair();
     if (pair) {
       pair[name] = value;
@@ -728,6 +750,7 @@ async function run(model, partition, arenaText) {
     updateNodes();
     refresh();
     chooseNeighbors();
+    saveWorkspace();
   }
 
   function computeWalk(test = walk) {
@@ -1089,21 +1112,27 @@ async function run(model, partition, arenaText) {
             const pieces = piecesBySource.get(id) ?? [];
             const match = pieces.find(cell => cell.inCell(x, z)) ?? [...cells.values()].find(cell => cell.inCell(x, z));
             selectCell(match?.id ?? '');
-          }, { pickGroups: ['parcels', 'network'], roamingTracks: partition.roamingTracks ?? [] });
+          }, {
+            pickGroups: ['parcels', 'network'], roamingTracks: partition.roamingTracks ?? [],
+            onCameraChange(camera) { savedCamera = camera; saveWorkspace(); },
+          });
         } catch {
           $('status').textContent = '3D preview needs WebGL 2.';
           setView('plan');
           return;
         }
       }
-      view3D.setView('axo', frame3D);
+      if (savedCamera) view3D.restoreCamera(savedCamera);
+      else view3D.setView('axo', frame3D);
       rebuild3D();
     }
+    saveWorkspace();
   }
 
   function setFrame(name) {
     frame = [...frames[name]];
     frame3D = name;
+    savedCamera = null;
     updateFrame();
     if (view === '3d') view3D.setView('axo', name);
   }
@@ -1507,7 +1536,7 @@ async function run(model, partition, arenaText) {
     $('sheet-title').value = state.drawing.title;
   }
 
-  $('sheet-title').addEventListener('change', event => {
+  $('sheet-title').addEventListener('input', event => {
     state.drawing.title = event.target.value.trim();
     stash();
   });
@@ -1677,12 +1706,43 @@ async function run(model, partition, arenaText) {
     if (!event.target.closest('.settings-search')) results.hidden = true;
   });
 
+  document.addEventListener('change', saveWorkspace);
+  document.addEventListener('toggle', saveWorkspace, true);
+  for (const id of ['note', 'destination']) $(id).addEventListener('input', saveWorkspace);
+  if (Array.isArray(restored.frame) && restored.frame.length === 4 && restored.frame.every(Number.isFinite)
+    && restored.frame[2] > 0 && restored.frame[3] > 0) frame = restored.frame;
+  if (['site', 'project'].includes(restored.frame3D)) frame3D = restored.frame3D;
+  savedCamera = restored.camera;
   updateFrame();
   updateDrawing();
   updateRules();
   updateGround();
-  selectCell('');
+  selectCell(restored.selected);
   restoreWalkControls();
+  for (const id of workspaceInputs) {
+    const value = restored.inputs?.[id];
+    const input = $(id);
+    if (typeof value === 'string' && (!input.options || [...input.options].some(option => option.value === value))) input.value = value;
+  }
+  updateRules();
+  updateGround();
+  if (selected && restored.fillDraft) {
+    fillDraft = { ...fillDraft, ...restored.fillDraft };
+    showFill(effectiveRules(selected, fillDraft));
+  }
+  loadMerge();
+  if (selected && restored.mergeDraft) {
+    mergeDraft = { ...mergeDraft, ...restored.mergeDraft };
+    showMerge(mergeDraft);
+  }
+  document.querySelector('[data-tool="' + (['parcels', 'rules', 'network'].includes(restored.tool) ? restored.tool : 'parcels') + '"]').click();
+  if (restored.mode === 'drawing') document.querySelector('[data-mode="drawing"]').click();
+  else if (restored.view === '3d') setView('3d');
+  for (const item of document.querySelectorAll('.plan-tools summary')) {
+    const id = item.closest('.plan-tools').id + '/' + (item.closest('[id]')?.id ?? '') + '/' + item.textContent;
+    if (typeof restored.details?.[id] === 'boolean') item.parentElement.open = restored.details[id];
+  }
+  restoring = false;
   instruction();
   $('status').textContent = database ? 'Masterplan ready' : 'Masterplan ready · download studies to save';
 }

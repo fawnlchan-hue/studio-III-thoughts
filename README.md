@@ -23,6 +23,7 @@ Open **Masterplan** from the masthead for district-scale work.
 - **Drawing** composes plan layers and callouts into an editable SVG with program and hierarchy legends, a scale bar and the tested walk. Save the masterplan as JSON to carry settings, routes, placements and imported OBJ files between browsers.
 - **Find a setting** searches labels and common terms and opens the matching inspector. For parcel settings, select a parcel first.
 - The canvas stays in view while you scroll through settings. In 3D, use **Fauna** to show or hide roaming mammoths, bison and giant elk.
+- A refresh on the same browser restores the working study, selected cell, open inspector sections, plan extent and 3D camera. **Save study** downloads a portable copy of the design settings and imported files.
 
 Parcel categories are inferred from the four Maya parcel material colours and the Phase 2 diagrams. Edit any classification in **Parcel program**. The 3D Study and Masterplan keep independent study files.
 
