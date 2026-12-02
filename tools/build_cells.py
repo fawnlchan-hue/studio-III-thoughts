@@ -108,6 +108,9 @@ def partition(model):
         # Fill tiny internal pinholes between projected polygon faces while keeping the traced edges.
         corridor[name] = set_precision(projected.buffer(0.07).buffer(-0.07), GRID)
     public_paths = union_all(list(corridor.values()), grid_size=GRID)
+    # Keep the cell edges inside the land even where projection grid snapping
+    # shifts a vertex next to a historical path mesh.
+    path_exclusion = set_precision(public_paths.buffer(GRID * 2), GRID)
     sources = []
     for obj in model["objects"]:
         if obj["group"] == "parcels":
@@ -127,7 +130,7 @@ def partition(model):
         land = project(obj, parts)
         if not land.area:
             continue
-        open_areas = land.difference(public_paths, grid_size=GRID).difference(covered, grid_size=GRID)
+        open_areas = land.difference(path_exclusion, grid_size=GRID).difference(covered, grid_size=GRID)
         pieces = sorted((part for part in polygons(open_areas) if part.area >= 5),
                         key=lambda part: (-part.area, part.centroid.x, part.centroid.y))
         if not pieces:

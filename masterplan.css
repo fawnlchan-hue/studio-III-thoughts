@@ -32,7 +32,7 @@
 #plan-stage { display:flex; min-width:0; height:clamp(420px,64vh,760px); }
 #plan-stage #map { align-self:stretch; flex:1; }
 .map-panel { position:sticky; top:8px; z-index:2; display:flex; flex-direction:column; align-self:start; background:#fffdfa; }
-.map-panel #stage, #plan-stage { height:min(clamp(420px,64vh,760px), calc(100dvh - 125px)); }
+.map-panel #stage, #plan-stage { flex:none; height:min(clamp(420px,64vh,760px), calc(100dvh - 125px)); }
 .map-panel #stage, #plan-stage #map { min-height:0; }
 .selection-marker { position:absolute; z-index:1; top:12px; left:12px; display:flex; align-items:center; flex-wrap:wrap; gap:7px 10px; max-width:calc(100% - 24px); padding:6px 8px; border:1px solid #8b5c7d; border-radius:4px; background:#fffafa; color:#382238; font-size:.875rem; }
 .selection-marker span { font-weight:660; }
