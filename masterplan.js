@@ -152,7 +152,7 @@ function bindFields(container, fields, callback, live = true) {
       row.append(output);
       controls[name] = value => {
         control.value = value;
-        output.textContent = Number(value.toFixed(2)) + suffix;
+        output.textContent = Number(Number(value).toFixed(2)) + suffix;
       };
       control.addEventListener('input', () => {
         output.textContent = control.value + suffix;

@@ -52,9 +52,11 @@ button, select, input[type=text], input[type=search], input[type=number] { borde
 button.primary { background:#734484; border-color:#734484; }
 button[aria-pressed=true]:not(.workspace-tabs button) { background:#efddf5; border-color:#ac83bc; }
 @media(max-width:540px){
-  .masthead{padding-inline:10px;min-height:63px;}
-  .workspace-tabs button{padding:5px 9px;}
-  .workspace-tabs{flex-wrap:wrap;justify-content:flex-end;}
+  .masthead{display:grid;gap:8px;padding:10px;}
+  .masthead .wordmark{font-size:1.05rem;}
+  .workspace-tabs{display:grid;grid-template-columns:1fr 1.3fr 1fr;gap:2px;}
+  .workspace-tabs button{padding:6px 4px;white-space:nowrap;}
+  .settings-search{margin-left:0;width:100%;}
 }
 @media(prefers-reduced-motion:no-preference){
   .fauna-mark{transition:transform .22s ease;}
