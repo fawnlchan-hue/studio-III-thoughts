@@ -45,4 +45,7 @@
 #walk-comparison caption { text-align: left; font-weight: 650; padding: 6px 0; }
 #walk-comparison th, #walk-comparison td { text-align: left; padding: 5px 4px; border-bottom: 1px solid var(--line); }
 #walk-comparison th button { font-size: .8rem; text-align: left; padding: 3px 5px; }
+#transfers { padding:0; margin:8px 0 0; list-style:none; }
+#transfers li { display:flex; align-items:baseline; justify-content:space-between; gap:6px; padding:5px 0; border-top:1px solid var(--line); font-size:.8125rem; }
+#transfers button { padding:3px 5px; }
 @media (max-width:740px) { #map { min-height:340px; height:55vh; } #plan-stage { flex:unset; } }

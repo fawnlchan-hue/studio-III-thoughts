@@ -3,6 +3,7 @@ import { OBJLoader } from './vendor/OBJLoader.js';
 import { createViewport, groups } from './model-view.mjs';
 import {
   tiers, profiles, uses, parcelUses, landmarks, fillDefaults, landmarkDefaults, meters,
+  tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
   buildCells, terrainSampler, generateMassing, footprint, fits, groundBase, route,
 } from './plan-core.mjs';
 
@@ -22,10 +23,11 @@ const fillFields = {
   seam: ['Seam spacing', 0, 16, 1, '%'],
   height: ['Typical height', 3, 70, 1, ' m'],
   depthProfile: ['Height profile', { flat: 'Even', crest: 'Raised centre', terrace: 'Rising terrace' }],
+  roofFlow: ['Roof flow', 0, 100, 5, '%'],
   heightVariation: ['Height variation', 0, 100, 5, '%'],
   diversity: ['Split diversity', 0, 100, 5, '%'],
 };
-const organicSettings = new Set(['envelope', 'turn', 'bend', 'taper', 'occupancy', 'aspect', 'split', 'seam', 'depthProfile']);
+const organicSettings = new Set(['envelope', 'turn', 'bend', 'taper', 'occupancy', 'aspect', 'split', 'seam', 'depthProfile', 'roofFlow']);
 const placementFields = {
   rotation: ['Rotation', -180, 180, 1, '°'],
   scale: ['Scale', 5, 250, 1, '%'],
@@ -35,11 +37,19 @@ const placementFields = {
   forecourt: ['Forecourt depth', 0, 45, 1, ' m'],
   frontage: ['Forecourt width', 2, 60, 1, ' m'],
 };
+const groundFields = {
+  condition: ['Ground condition', groundConditions],
+  elevation: ['Elevation / datum', -45, 55, .5, ' m'],
+  width: ['Path ground width', 1, 25, .5, ' m'],
+  shiftX: ['Plan shift X', -100, 100, 1, ' m'],
+  shiftZ: ['Plan shift Z', -100, 100, 1, ' m'],
+};
 const drawingLayers = { river: 'River', guide: 'Maya network guide', cells: 'Parcel boundaries', massing: 'Proposed massing', envelopes: 'Parent form outlines', routes: 'Route hierarchy', test: 'Tested walk', notes: 'Callouts' };
 const profileLabels = { resident: 'Resident', visitor: 'Visitor', event: 'Event crowd' };
 
 function blankStudy() {
-  return { version: 1, fills: {}, placed: {}, nodes: [], edges: [], notes: [], assets: {}, walk: null,
+  return { version: 1, fills: {}, placed: {}, nodes: [], edges: [], grounds: {}, links: [], separate: {}, notes: [], assets: {}, walk: null,
+    context3D: { terrain: true, network: true },
     site: { enabled: false, rules: {} }, programRules: {}, classifications: {}, excluded: {}, drawing: {
     title: 'West Village · Ground connections',
     layers: Object.fromEntries(Object.keys(drawingLayers).map(name => [name, name !== 'envelopes'])),
@@ -181,11 +191,34 @@ function parseArena(text) {
   return { source, width: size.x, depth: size.z, height: size.y };
 }
 
+function organicGeometry(polygon, x, z) {
+  const unique = polygon.filter((point, index) => meters(point, polygon[(index + polygon.length - 1) % polygon.length]) > 1e-5);
+  if (unique.length < 3) return null;
+  const points = unique.map(point => new THREE.Vector2(point.x - x, point.z - z));
+  const clockwise = THREE.ShapeUtils.isClockWise(points);
+  const caps = THREE.ShapeUtils.triangulateShape(points, []);
+  if (!caps.length) return null;
+  const count = points.length;
+  const positions = points.flatMap(point => [point.x, 0, point.y]);
+  for (const [index, point] of points.entries()) positions.push(point.x, unique[index].roof, point.y);
+  const triangles = [];
+  for (const [a, b, c] of caps) triangles.push(a, b, c, c + count, b + count, a + count);
+  for (let i = 0; i < count; i++) {
+    const j = (i + 1) % count;
+    if (clockwise) triangles.push(i, j, j + count, i, j + count, i + count);
+    else triangles.push(i, j + count, j, i, i + count, j + count);
+  }
+  const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(triangles);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 const XY = point => point.x.toFixed(2) + ',' + point.z.toFixed(2);
 const outline = points => points.map(XY).join(' ');
 const pointValid = point => Number.isFinite(point?.x) && Number.isFinite(point?.z);
 const bound = (value, min, max, fallback) => Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
-const nameOf = node => node.name || 'Junction ' + node.id;
+const nameOf = node => node.name || 'Junction ' + (node.node ?? node.id);
 
 function readStudy(value, cells) {
   if (value?.version !== 1 || !Array.isArray(value.nodes) || !Array.isArray(value.edges)) throw new Error('Choose a West Village masterplan study.');
@@ -194,9 +227,27 @@ function readStudy(value, cells) {
   result.nodes = value.nodes.filter(node => pointValid(node) && Number.isSafeInteger(node.id) && node.id > 0 && !used.has(node.id) && used.add(node.id)).map(node => ({
     x: node.x, z: node.z, id: node.id, name: String(node.name ?? '').slice(0, 60),
     use: Object.hasOwn(uses, node.use) ? node.use : '',
+    tier: Object.hasOwn(tiers, node.tier) ? node.tier : 'high',
   }));
   result.edges = value.edges.filter(edge => edge && used.has(edge.a) && used.has(edge.b) && edge.a !== edge.b && Object.hasOwn(tiers, edge.tier))
     .map(({ a, b, tier }) => ({ a, b, tier }));
+  for (const [tier, values] of Object.entries(value.grounds ?? {})) {
+    if (!Object.hasOwn(tiers, tier) || !values) continue;
+    const ground = tierGround(tier);
+    for (const [name, [, min, max]] of Object.entries(groundFields)) {
+      ground[name] = typeof min === 'number' ? bound(values[name], min, max, ground[name])
+        : Object.hasOwn(min, values[name]) ? values[name] : ground[name];
+    }
+    ground.visible = values.visible !== false;
+    ground.walkable = values.walkable !== false;
+    result.grounds[tier] = ground;
+  }
+  for (const id of used) if (value.separate?.[id] === true) result.separate[id] = true;
+  const portKeys = new Set(result.edges.flatMap(edge => [edge.a + ':' + edge.tier, edge.b + ':' + edge.tier]));
+  if (Array.isArray(value.links)) {
+    result.links = value.links.filter(link => link && portKeys.has(link.a) && portKeys.has(link.b) && link.a !== link.b && Object.hasOwn(connectorKinds, link.kind))
+      .map(({ a, b, kind }) => ({ a, b, kind }));
+  }
   result.notes = (Array.isArray(value.notes) ? value.notes : []).filter(pointValid).map(note => ({ x: note.x, z: note.z, text: String(note.text ?? '').slice(0, 90) }));
   function readRules(fill) {
     const next = {};
@@ -208,6 +259,7 @@ function readStudy(value, cells) {
     return next;
   }
   result.site.enabled = value.site?.enabled === true;
+  result.context3D = { terrain: value.context3D?.terrain !== false, network: value.context3D?.network !== false };
   result.site.rules = readRules(value.site?.rules);
   for (const [use, rules] of Object.entries(value.programRules ?? {})) {
     if (!Object.hasOwn(parcelUses, use) || !rules) continue;
@@ -232,7 +284,7 @@ function readStudy(value, cells) {
     const next = { ...landmarkDefaults, kind: placed.kind };
     next.keepMassing = placed.keepMassing === true;
     for (const [name, [, min, max]] of Object.entries(placementFields)) next[name] = bound(placed[name], min, max, next[name]);
-    next.connection = used.has(Number(placed.connection)) ? String(placed.connection) : '';
+    next.connection = used.has(Number(placed.connection)) || portKeys.has(placed.connection) ? String(placed.connection) : '';
     result.placed[id] = next;
   }
   for (const [id, asset] of Object.entries(value.assets ?? {})) {
@@ -245,9 +297,9 @@ function readStudy(value, cells) {
   for (const name of Object.keys(drawingLayers)) {
     if (typeof value.drawing?.layers?.[name] === 'boolean') result.drawing.layers[name] = value.drawing.layers[name];
   }
-  if (value.walk && used.has(Number(value.walk.from)) && Object.hasOwn(profiles, value.walk.profile) && typeof value.walk.to === 'string') {
+  if (value.walk && (used.has(Number(value.walk.from)) || portKeys.has(value.walk.from)) && Object.hasOwn(profiles, value.walk.profile) && typeof value.walk.to === 'string') {
     const target = value.walk.to;
-    if (used.has(Number(target)) || (target.startsWith('landmark:') && Object.hasOwn(result.placed, target.slice(9)))) {
+    if (used.has(Number(target)) || portKeys.has(target) || (target.startsWith('landmark:') && Object.hasOwn(result.placed, target.slice(9)))) {
       result.walk = { from: String(value.walk.from), to: target, profile: value.walk.profile };
     }
   }
@@ -281,6 +333,7 @@ async function run(model, arenaText) {
   let view3D, frame3D = 'project';
   let saveTimer;
   let displayed = new Map();
+  let graph = buildLayeredNetwork(state, sample);
   const massingCache = new Map();
   const arena = parseArena(arenaText);
   const assets = new Map();
@@ -290,7 +343,10 @@ async function run(model, arenaText) {
   const named = [...cells].map(([id, cell]) => [id, cell.label]);
   options($('cell'), named, 'Choose a cell');
   options($('landmark'), Object.entries(landmarks).map(([id, item]) => [id, item[0]]));
-  options($('tier'), Object.entries(tiers).map(([id, item]) => [id, item.label]));
+  const tierItems = Object.entries(tiers).map(([id, item]) => [id, item.label]);
+  options($('tier'), tierItems);
+  options($('ground-tier'), tierItems);
+  options($('transfer-kind'), Object.entries(connectorKinds));
   options($('destination-use'), Object.entries(uses).map(([id, item]) => [id, item[0]]), 'Junction');
   const programItems = Object.entries(parcelUses).map(([id, item]) => [id, item[0]]);
   options($('cell-use'), programItems);
@@ -371,8 +427,8 @@ async function run(model, arenaText) {
     const plazaX = entrance.x + outwardX * depth / 2;
     const plazaZ = entrance.z + outwardZ * depth / 2;
     const plaza = depth > 0 ? footprint(plazaX, plazaZ, config.frontage, depth, rotation + bearing) : [];
-    const node = state.nodes.find(node => node.id === Number(config.connection))
-      ?? state.nodes.reduce((best, item) => !best || meters(item, entrance) < meters(best, entrance) ? item : best, null);
+    const nearest = nodes => nodes.reduce((best, item) => !best || meters(item, entrance) < meters(best, entrance) ? item : best, null);
+    const node = graph.ports.get(config.connection) ?? nearest(graph.byNode.get(Number(config.connection)) ?? graph.nodes);
     const grade = sample(x, z, cell.y);
     const entranceGrade = sample(entrance.x, entrance.z, cell.y);
     return { id, x, z, y, grade, entranceGrade, w, d, height, polygon, rotation, scale, asset, entrance, node, plaza,
@@ -447,16 +503,28 @@ async function run(model, arenaText) {
   }
 
   function updateNodes() {
+    graph = buildLayeredNetwork(state, sample);
     const nodes = state.nodes.map(node => [String(node.id), nameOf(node)]);
+    const ports = graph.nodes.map(port => [port.id, nameOf(port) + ' · ' + tiers[port.tier].label]);
     options($('junction'), nodes, 'Select a junction');
-    options($('from'), nodes, 'Select origin');
-    options($('connection'), nodes, 'Nearest junction (automatic)');
+    options($('from'), [...nodes, ...ports], 'Select origin');
+    options($('connection'), [...nodes, ...ports], 'Nearest junction (automatic)');
+    options($('transfer-from'), ports, 'Select origin tier and junction');
+    options($('transfer-to'), ports, 'Select destination tier and junction');
     const placed = Object.entries(state.placed).map(([id, data]) => ['landmark:' + id, landmarks[data.kind][0] + ' · ' + cells.get(id).label]);
-    options($('to'), [...nodes, ...placed], 'Select destination');
+    options($('to'), [...nodes, ...ports, ...placed], 'Select destination');
     if (selected && state.placed[selected]) $('connection').value = state.placed[selected].connection;
     const active = state.nodes.find(node => String(node.id) === $('junction').value);
     $('destination').value = active?.name ?? '';
     $('destination-use').value = active?.use ?? '';
+    $('separate-junction').checked = Boolean(active && state.separate[active.id]);
+    $('separate-junction').disabled = !active;
+  }
+
+  function reviseNetwork() {
+    updateNodes();
+    state.links = state.links.filter(link => graph.ports.has(link.a) && graph.ports.has(link.b));
+    refresh(true);
   }
 
   const showFill = bindFields($('fill-fields'), fillFields, (name, value) => {
@@ -475,6 +543,52 @@ async function run(model, arenaText) {
     showPlacement(item);
     refresh(true);
   });
+  const showGround = bindFields($('ground-fields'), groundFields, (name, value) => {
+    const tier = $('ground-tier').value;
+    const ground = state.grounds[tier] ??= tierGround(tier);
+    ground[name] = value;
+    refresh(true);
+  }, false);
+  function updateGround() {
+    const tier = $('ground-tier').value;
+    const ground = { ...tierGround(tier), ...state.grounds[tier] };
+    showGround(ground);
+    $('ground-visible').checked = ground.visible;
+    $('ground-walkable').checked = ground.walkable;
+  }
+
+  function updateTransfers() {
+    const from = graph.ports.get($('transfer-from').value);
+    const to = graph.ports.get($('transfer-to').value);
+    const kind = $('transfer-kind').value;
+    const different = Boolean(from && to && from.tier !== to.tier);
+    $('add-transfer').disabled = !different;
+    const run = different ? meters(from, to) : 0;
+    const rise = different ? Math.abs(from.y - to.y) : 0;
+    $('transfer-info').textContent = different
+      ? Math.round(run) + ' m in plan · ' + rise.toFixed(1) + ' m level change.'
+        + (kind === 'direct' && (run > 2 || rise > .6) ? ' An at-grade transfer will be disconnected.' : '')
+        + (kind === 'ramp' ? run > .1 ? ' Straight-line grade ' + Math.round(rise / run * 100) + '%.' : ' Move the ends apart to study a ramp run.' : '')
+      : 'Trace paths on two tiers, then link their junctions.';
+    const list = $('transfers');
+    list.replaceChildren();
+    for (const [index, link] of state.links.entries()) {
+      const record = graph.connections.find(item => !item.automatic && item.a.id === link.a && item.b.id === link.b && item.kind === link.kind);
+      if (!record) continue;
+      const row = document.createElement('li');
+      const label = connectorKinds[link.kind] + ' · ' + tiers[record.a.tier].label + ' to ' + tiers[record.b.tier].label;
+      const title = document.createElement('span');
+      title.textContent = label + (record.valid ? '' : ' · Disconnected');
+      const remove = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Remove' });
+      remove.setAttribute('aria-label', 'Remove ' + label);
+      remove.addEventListener('click', () => {
+        state.links.splice(index, 1);
+        refresh(true);
+      });
+      row.append(title, remove);
+      list.append(row);
+    }
+  }
   let fillDraft = {};
 
   const showRule = bindFields($('rule-fields'), fillFields, (name, value) => {
@@ -512,17 +626,25 @@ async function run(model, arenaText) {
     if (!test) return null;
     const target = test.to.startsWith('landmark:') ? test.to.slice(9) : '';
     const landmark = target && state.placed[target] ? placementFor(target, state.placed[target]) : null;
-    const end = target ? landmark?.node?.id : Number(test.to);
-    const result = route(state, Number(test.from), end, test.profile);
+    const resolve = key => graph.ports.has(key) ? [graph.ports.get(key)] : graph.byNode.get(Number(key)) ?? [];
+    const starts = resolve(test.from), ends = target ? (landmark?.node ? [landmark.node] : []) : resolve(test.to);
+    let result = null;
+    for (const start of starts) {
+      for (const end of ends) {
+        const candidate = route(graph, start.id, end.id, test.profile);
+        if (candidate && (!result || candidate.cost < result.cost)) result = candidate;
+      }
+    }
     if (!result) return { message: 'No connected walk. Join the paths or attach the entrance to a connected junction.' };
     const points = [...result.points];
-    const approach = landmark ? meters(landmark.entrance, landmark.node) : 0;
-    if (landmark) points.push(landmark.entrance);
+    const approach = landmark ? Math.hypot(meters(landmark.entrance, landmark.node), landmark.y - landmark.node.y) : 0;
+    if (landmark) points.push({ ...landmark.entrance, y: landmark.y });
     const distance = result.length + approach;
     const direct = meters(points[0], points.at(-1));
     const detail = Object.entries(result.paths).filter(([, length]) => length > 0.01).map(([tier, length]) => tiers[tier].label + ' ' + Math.round(length) + ' m').join(' · ');
+    const transitions = [...new Set(result.transfers)].map(kind => connectorKinds[kind]).join(', ');
     const detour = direct > 1 ? distance / direct : null;
-    return { points, distance, detour, high: result.paths.high, message: Math.round(distance) + ' m walk' + (detour ? ' · ' + detour.toFixed(2) + '× direct' : '') + (detail ? ' · ' + detail : '') + (landmark ? ' · ' + Math.round(approach) + ' m approach' : '') };
+    return { points, distance, detour, high: result.paths.high, message: Math.round(distance) + ' m walk' + (detour ? ' · ' + detour.toFixed(2) + '× direct' : '') + (detail ? ' · ' + detail : '') + (transitions ? ' · ' + transitions : '') + (landmark ? ' · ' + Math.round(approach) + ' m approach' : '') };
   }
 
   function compareWalks() {
@@ -620,22 +742,38 @@ async function run(model, arenaText) {
       }
     }
     const routes = svgGroup('routes', { fill: 'none', 'stroke-linecap': 'round' });
-    const nodes = new Map(state.nodes.map(node => [node.id, node]));
     if (routes) {
-      for (const [index, edge] of state.edges.entries()) {
-        const a = nodes.get(edge.a), b = nodes.get(edge.b);
-        const style = tiers[edge.tier];
+      for (const { a, b, tier, index } of graph.guides) {
+        if (!graph.grounds[tier].visible) continue;
+        const style = tiers[tier];
+        routes.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z, stroke: style.color,
+          'stroke-width': graph.grounds[tier].width, 'stroke-opacity': '.22', 'pointer-events': 'none' }));
         routes.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z, stroke: edgeSelection === index && mode === 'development' ? '#291524' : style.color,
           'stroke-width': edgeSelection === index && mode === 'development' ? style.width + 1.5 : style.width,
           'stroke-dasharray': style.dash ?? 'none', 'data-edge': index }));
+      }
+      for (const connection of graph.connections.filter(link => !link.automatic)) {
+        const { a, b, kind, valid, run } = connection;
+        if (!graph.grounds[a.tier].visible || !graph.grounds[b.tier].visible) continue;
+        const stroke = valid ? '#372032' : '#bc3030';
+        const graphic = run > .4
+          ? svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z, stroke, 'stroke-width': 1.7, 'stroke-dasharray': '3 2' })
+          : svg('circle', { cx: a.x, cy: a.z, r: 5.4, stroke, 'stroke-width': 1.2, 'stroke-dasharray': '2 2' });
+        graphic.append(svg('title', {}, connectorKinds[kind]));
+        routes.append(graphic);
       }
     }
     const result = computeWalk();
     $('test-result').textContent = result?.message ?? 'Trace connected paths to compare walks.';
     if (result?.points) svgGroup('test')?.append(svg('polyline', { points: outline(result.points), fill: 'none', stroke: '#dc951c', 'stroke-width': 3.4, 'stroke-linejoin': 'round', 'stroke-dasharray': '4 2' }));
     if (routes) {
-      for (const node of state.nodes) {
-        routes.append(svg('circle', { cx: node.x, cy: node.z, r: tail === node.id ? 4.4 : 2.8, fill: uses[node.use]?.[1] ?? '#fffdfa', stroke: '#403243', 'stroke-width': '.8', 'data-node': node.id }));
+      const drawn = new Set();
+      for (const node of graph.nodes) {
+        if (!graph.grounds[node.tier].visible) continue;
+        const signature = node.node + '/' + XY(node);
+        if (drawn.has(signature)) continue;
+        drawn.add(signature);
+        routes.append(svg('circle', { cx: node.x, cy: node.z, r: tail === node.node ? 4.4 : 2.8, fill: uses[node.use]?.[1] ?? '#fffdfa', stroke: '#403243', 'stroke-width': '.8', 'data-node': node.node }));
         if (node.name) routes.append(svg('text', { x: node.x + 5, y: node.z - 4, 'font-size': 5.5, 'font-family': 'sans-serif', fill: '#332533', stroke: '#fffdfa', 'stroke-width': 1.2, 'paint-order': 'stroke', 'pointer-events': 'none' }, node.name));
       }
     }
@@ -650,6 +788,12 @@ async function run(model, arenaText) {
   let currentGroup;
   function rebuild3D() {
     if (!view3D || view !== '3d') return;
+    $('show-terrain').setAttribute('aria-pressed', state.context3D.terrain);
+    $('show-guide').setAttribute('aria-pressed', state.context3D.network);
+    view3D.apply({
+      layers: { ...Object.fromEntries(Object.keys(groups).map(group => [group, true])), ...state.context3D },
+      cut: { axis: 'off', level: 0 }, edits: {},
+    });
     if (currentGroup) {
       currentGroup.traverse(node => {
         if (node.userData.studyGeometry) node.geometry?.dispose();
@@ -666,10 +810,9 @@ async function run(model, arenaText) {
     for (const blocks of displayed.values()) {
       for (const { x, y, z, w, d, height, shape, color, polygon } of blocks) {
         if (shape === 'organic') {
-          const outline = new THREE.Shape(polygon.map(point => new THREE.Vector2(point.x - x, z - point.z)));
-          const geometry = new THREE.ExtrudeGeometry(outline, { depth: height, bevelEnabled: false, steps: 1 });
-          geometry.rotateX(-Math.PI / 2);
-          const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color }));
+          const geometry = organicGeometry(polygon, x, z);
+          if (!geometry) continue;
+          const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide }));
           mesh.position.set(x, y, z);
           mesh.userData = { studyGeometry: true, studyMaterial: true };
           currentGroup.add(mesh);
@@ -710,26 +853,57 @@ async function run(model, arenaText) {
       marker.position.set(item.entrance.x, item.y + 1.5, item.entrance.z);
       marker.userData = { studyGeometry: true, studyMaterial: true };
       currentGroup.add(marker);
-      if (item.node) addPath(item.entrance, item.node, '#f1c77a', item.y + .2);
+      if (item.node) addPath({ ...item.entrance, y: item.y }, item.node, '#f1c77a');
     }
-    const nodes = new Map(state.nodes.map(node => [node.id, node]));
-    for (const edge of state.edges) addPath(nodes.get(edge.a), nodes.get(edge.b), tiers[edge.tier].color);
+    for (const { a, b, tier } of graph.guides) {
+      if (!graph.grounds[tier].visible) continue;
+      const ground = graph.grounds[tier];
+      addGroundStrip(a, b, tiers[tier].color, ground);
+      addPath(a, b, tiers[tier].color, ground);
+    }
+    for (const connection of graph.connections.filter(item => !item.automatic && item.valid)) {
+      if (graph.grounds[connection.a.tier].visible && graph.grounds[connection.b.tier].visible) addPath(connection.a, connection.b, '#362238');
+    }
     const tested = computeWalk();
     if (tested?.points) for (let i = 1; i < tested.points.length; i++) addPath(tested.points[i - 1], tested.points[i], '#f4ca5a');
 
-    function addPath(a, b, color, initial) {
+    function addPath(a, b, color, ground) {
       const points = [];
       const length = Math.max(1, Math.ceil(meters(a, b) / 8));
       for (let i = 0; i <= length; i++) {
         const fraction = i / length;
         const x = THREE.MathUtils.lerp(a.x, b.x, fraction), z = THREE.MathUtils.lerp(a.z, b.z, fraction);
-        const y = sample(x, z, -7) + .7;
-        points.push(new THREE.Vector3(x, i === 0 && initial !== undefined ? initial : y, z));
+        const y = ground ? groundLevel(ground, x, z, sample) : THREE.MathUtils.lerp(a.y, b.y, fraction);
+        points.push(new THREE.Vector3(x, y + .6, z));
       }
       const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineBasicMaterial({ color, depthTest: false }));
       line.userData = { studyGeometry: true, studyMaterial: true };
       line.renderOrder = 5;
       currentGroup.add(line);
+    }
+    function addGroundStrip(a, b, color, ground) {
+      const run = meters(a, b);
+      if (run < .1) return;
+      const xShift = (b.z - a.z) / run * ground.width / 2;
+      const zShift = -(b.x - a.x) / run * ground.width / 2;
+      const vertices = [], triangles = [];
+      const count = Math.max(1, Math.ceil(run / 6));
+      for (let i = 0; i <= count; i++) {
+        const fraction = i / count;
+        for (const side of [-1, 1]) {
+          const x = THREE.MathUtils.lerp(a.x, b.x, fraction) + xShift * side;
+          const z = THREE.MathUtils.lerp(a.z, b.z, fraction) + zShift * side;
+          vertices.push(x, groundLevel(ground, x, z, sample) + .35, z);
+        }
+        const left = i * 2;
+        if (i < count) triangles.push(left, left + 1, left + 2, left + 1, left + 3, left + 2);
+      }
+      const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+      geometry.setIndex(triangles);
+      geometry.computeVertexNormals();
+      const strip = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity: .66 }));
+      strip.userData = { studyGeometry: true, studyMaterial: true };
+      currentGroup.add(strip);
     }
     if (selected) {
       const cell = cells.get(selected);
@@ -751,6 +925,7 @@ async function run(model, arenaText) {
   }
 
   function refresh(persist = false) {
+    graph = buildLayeredNetwork(state, sample);
     displayed = new Map();
     for (const [id, cell] of cells) {
       if (!hasMassing(id)) continue;
@@ -763,6 +938,7 @@ async function run(model, arenaText) {
     updateCell();
     draw();
     if (tool === 'network') compareWalks();
+    if (tool === 'network') updateTransfers();
     rebuild3D();
     $('apply-tier').disabled = $('delete-edge').disabled = edgeSelection === null || !state.edges[edgeSelection];
     $('readout').textContent = state.edges.length + ' segments · ' + displayed.size + ' populated cells · ' + Object.keys(state.placed).length + ' landmarks';
@@ -773,6 +949,7 @@ async function run(model, arenaText) {
     view = next;
     $('plan-stage').hidden = view !== 'plan';
     $('stage').hidden = view !== '3d';
+    $('model-layers').hidden = view !== '3d';
     $('plan-view').setAttribute('aria-pressed', view === 'plan');
     $('model-view').setAttribute('aria-pressed', view === '3d');
     $('zoom-in').disabled = $('zoom-out').disabled = view === '3d';
@@ -782,7 +959,6 @@ async function run(model, arenaText) {
           view3D = createViewport($('stage'), model, id => {
             if (tool === 'parcels' && cells.has(id)) selectCell(id);
           }, { pickGroups: ['parcels'] });
-          view3D.apply({ layers: Object.fromEntries(Object.keys(groups).map(group => [group, true])), cut: { axis: 'off', level: 0 }, edits: {} });
         } catch {
           $('status').textContent = '3D preview needs WebGL 2.';
           setView('plan');
@@ -932,7 +1108,7 @@ async function run(model, arenaText) {
     $('network-panel').hidden = tool !== 'network';
     if (tool === 'parcels' && selected) showFill(effectiveRules(selected, fillDraft));
     if (tool === 'rules') updateRules();
-    if (tool === 'network') compareWalks();
+    if (tool === 'network') { compareWalks(); updateTransfers(); }
     if (tool === 'network') setView('plan');
     setTracing(false);
   });
@@ -950,6 +1126,12 @@ async function run(model, arenaText) {
   });
   $('plan-view').addEventListener('click', () => setView('plan'));
   $('model-view').addEventListener('click', () => setView('3d'));
+  for (const [id, group] of [['show-terrain', 'terrain'], ['show-guide', 'network']]) {
+    $(id).addEventListener('click', () => {
+      state.context3D[group] = !state.context3D[group];
+      refresh(true);
+    });
+  }
   $('frame-cell').addEventListener('click', () => {
     const record = view3D?.meshes.get(selected);
     if (!record) return;
@@ -1026,18 +1208,20 @@ async function run(model, arenaText) {
     }
     let id = Number(target.closest('[data-node]')?.dataset.node) || null;
     if (tracing) {
+      const tier = $('tier').value;
+      const ground = graph.grounds[tier];
+      const anchor = { x: point.x - ground.shiftX, z: point.z - ground.shiftZ };
       const radius = 9 / map.getScreenCTM().a;
-      const nearby = state.nodes.filter(node => meters(node, point) < radius).sort((a, b) => meters(a, point) - meters(b, point));
+      const nearby = state.nodes.filter(node => meters(node, anchor) < radius).sort((a, b) => meters(a, anchor) - meters(b, anchor));
       id ||= nearby[0]?.id;
       if (!id) {
         id = state.nodes.reduce((max, node) => Math.max(max, node.id), 0) + 1;
-        state.nodes.push({ id, ...point, name: '', use: '' });
+        state.nodes.push({ id, ...anchor, name: '', use: '', tier });
       }
       if (tail && tail !== id) {
-        const a = tail, b = id, tier = $('tier').value;
-        const duplicate = state.edges.find(edge => (edge.a === a && edge.b === b) || (edge.a === b && edge.b === a));
-        if (duplicate) duplicate.tier = tier;
-        else state.edges.push({ a, b, tier });
+        const a = tail, b = id;
+        const duplicate = state.edges.find(edge => edge.tier === tier && ((edge.a === a && edge.b === b) || (edge.a === b && edge.b === a)));
+        if (!duplicate) state.edges.push({ a, b, tier });
       }
       tail = id;
       updateNodes();
@@ -1061,21 +1245,46 @@ async function run(model, arenaText) {
     const edge = state.edges[edgeSelection];
     if (!edge) return;
     edge.tier = $('tier').value;
-    refresh(true);
+    reviseNetwork();
   });
   $('delete-edge').addEventListener('click', () => {
     if (edgeSelection === null) return;
     state.edges.splice(edgeSelection, 1);
     edgeSelection = null;
-    refresh(true);
+    reviseNetwork();
   });
   $('undo-route').addEventListener('click', () => {
     edgeSelection = null;
     const edge = state.edges.pop();
     if (edge && tracing) tail = edge.a;
-    refresh(true);
+    reviseNetwork();
   });
   $('junction').addEventListener('change', updateNodes);
+  $('separate-junction').addEventListener('change', event => {
+    const id = Number($('junction').value);
+    if (!id) return;
+    if (event.target.checked) state.separate[id] = true;
+    else delete state.separate[id];
+    refresh(true);
+  });
+  $('ground-tier').addEventListener('change', updateGround);
+  for (const field of ['visible', 'walkable']) {
+    $('ground-' + field).addEventListener('change', event => {
+      const tier = $('ground-tier').value;
+      const ground = state.grounds[tier] ??= tierGround(tier);
+      ground[field] = event.target.checked;
+      refresh(true);
+    });
+  }
+  for (const id of ['transfer-from', 'transfer-to', 'transfer-kind']) $(id).addEventListener('change', updateTransfers);
+  $('add-transfer').addEventListener('click', () => {
+    const a = $('transfer-from').value, b = $('transfer-to').value, kind = $('transfer-kind').value;
+    if (!graph.ports.has(a) || !graph.ports.has(b) || graph.ports.get(a).tier === graph.ports.get(b).tier) return;
+    const existing = state.links.find(link => (link.a === a && link.b === b) || (link.a === b && link.b === a));
+    if (existing) existing.kind = kind;
+    else state.links.push({ a, b, kind });
+    refresh(true);
+  });
   $('rename-node').addEventListener('click', () => {
     const node = state.nodes.find(item => String(item.id) === $('junction').value);
     if (!node) return;
@@ -1090,7 +1299,9 @@ async function run(model, arenaText) {
     state.nodes = state.nodes.filter(node => node.id !== id);
     edgeSelection = null;
     state.edges = state.edges.filter(edge => edge.a !== id && edge.b !== id);
-    for (const placed of Object.values(state.placed)) if (Number(placed.connection) === id) placed.connection = '';
+    state.links = state.links.filter(link => !link.a.startsWith(id + ':') && !link.b.startsWith(id + ':'));
+    delete state.separate[id];
+    for (const placed of Object.values(state.placed)) if (Number(placed.connection.split(':')[0]) === id) placed.connection = '';
     if (tail === id) tail = null;
     updateNodes();
     refresh(true);
@@ -1162,7 +1373,8 @@ async function run(model, arenaText) {
     const legendY = mapHeight + 82;
     let legendX = pad;
     if (state.drawing.layers.routes) {
-      for (const style of Object.values(tiers)) {
+      for (const [tier, style] of Object.entries(tiers)) {
+        if (!graph.grounds[tier].visible) continue;
         sheet.append(svg('line', { x1: legendX, y1: legendY - 4, x2: legendX + 29, y2: legendY - 4,
           stroke: style.color, 'stroke-width': style.width, 'stroke-dasharray': style.dash ?? 'none' }));
         sheet.append(svg('text', { x: legendX + 36, y: legendY, 'font-size': 14, 'font-family': 'sans-serif', fill: '#37283a' }, style.label));
@@ -1201,6 +1413,7 @@ async function run(model, arenaText) {
       setTracing(false);
       updateDrawing();
       updateRules();
+      updateGround();
       selectCell('');
       restoreWalkControls();
       refresh(true);
@@ -1217,6 +1430,11 @@ async function run(model, arenaText) {
     ['replace-model', 'Import OBJ', 'Selected parcel', 'parcels', 'replace upload custom mesh'],
     ['connection', 'Connect the entrance', 'Selected parcel', 'parcels', 'landmark threshold approach junction'],
     ['tier', 'Route hierarchy', 'Network', 'network', 'high moderate low trace tiers'],
+    ['ground-tier', 'Network layers', 'Network', 'network', 'stack vertical horizontal elevated recessed underlying'],
+    ['ground-visible', 'Show a network layer', 'Network', 'network', 'hide visibility tier isolate'],
+    ['ground-walkable', 'Include a layer in route tests', 'Network', 'network', 'exclude isolate single network'],
+    ['transfer-kind', 'Network transfer', 'Network', 'network', 'stairs bridge ramp integration connection'],
+    ['separate-junction', 'Separate a junction', 'Network', 'network', 'unlinked crossing grade isolate'],
     ['profile', 'Compare pedestrians', 'Network', 'network', 'resident visitor event crowd testing route access'],
     ['sheet-title', 'Drawing title', 'Drawing', 'drawing', 'sheet presentation'],
     ['note', 'Drawing callout', 'Drawing', 'drawing', 'label annotations'],
@@ -1229,6 +1447,9 @@ async function run(model, arenaText) {
   }
   for (const [name, [label]] of Object.entries(placementFields)) {
     searchItems.push(['placement-fields-' + name, label, 'Landmark placement', 'parcels', 'arena casino tower ground entrance']);
+  }
+  for (const [name, [label]] of Object.entries(groundFields)) {
+    searchItems.push(['ground-fields-' + name, label, 'Network layers', 'network', 'ground vertical horizontal offset stack']);
   }
   const search = $('settings-search');
   const results = $('settings-results');
@@ -1291,6 +1512,7 @@ async function run(model, arenaText) {
   updateFrame();
   updateDrawing();
   updateRules();
+  updateGround();
   selectCell('');
   restoreWalkControls();
   instruction();

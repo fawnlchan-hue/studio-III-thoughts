@@ -1,14 +1,15 @@
 export const tiers = {
-  high: { label: 'High', color: '#ab465b', width: 4 },
-  moderate: { label: 'Moderate', color: '#63559e', width: 2.8 },
-  low: { label: 'Low', color: '#3c7f75', width: 1.8, dash: '5 3' },
+  high: { label: 'High', color: '#ab465b', width: 4, corridor: 8 },
+  moderate: { label: 'Moderate', color: '#63559e', width: 2.8, corridor: 5 },
+  low: { label: 'Low', color: '#3c7f75', width: 1.8, corridor: 2.5, dash: '5 3' },
 };
 export const profiles = {
   visitor: { high: 0.9, moderate: 1.15, low: 1.65 },
   resident: { high: 1.2, moderate: 1, low: 0.85 },
   event: { high: 0.8, moderate: 1.35, low: 2 },
 };
-export const groundDefaults = { condition: 'terrain', elevation: 0, shiftX: 0, shiftZ: 0 };
+export const groundDefaults = { condition: 'terrain', elevation: 0, shiftX: 0, shiftZ: 0, visible: true, walkable: true };
+export const tierGround = tier => ({ ...groundDefaults, width: tiers[tier].corridor });
 export const groundConditions = { terrain: 'Follow terrain', raised: 'Raised above terrain', recessed: 'Recessed below terrain', datum: 'Level datum' };
 export const connectorKinds = { direct: 'At-grade junction', ramp: 'Ramp', stairs: 'Stairs', bridge: 'Bridge' };
 
@@ -20,7 +21,7 @@ export function groundLevel(ground, x, z, terrain) {
 }
 
 export function buildLayeredNetwork(network, terrain) {
-  const grounds = Object.fromEntries(Object.keys(tiers).map(tier => [tier, { ...groundDefaults, ...network.grounds?.[tier] }]));
+  const grounds = Object.fromEntries(Object.keys(tiers).map(tier => [tier, { ...tierGround(tier), ...network.grounds?.[tier] }]));
   const anchors = new Map(network.nodes.map(node => [node.id, node]));
   const ports = new Map();
   const byNode = new Map();
@@ -52,7 +53,7 @@ export function buildLayeredNetwork(network, terrain) {
       length += Math.hypot(meters(previous, { x, z }), y - previous.y);
       previous = { x, z, y };
     }
-    edges.push({ a: a.id, b: b.id, tier: edge.tier, length });
+    if (grounds[edge.tier].walkable) edges.push({ a: a.id, b: b.id, tier: edge.tier, length });
     guides.push({ a, b, tier: edge.tier, index });
   }
   for (const node of network.nodes) if (!byNode.has(node.id) && node.tier && Object.hasOwn(tiers, node.tier)) portFor(node.id, node.tier);
@@ -64,7 +65,7 @@ export function buildLayeredNetwork(network, terrain) {
     const valid = kind !== 'direct' || (run <= 2 && rise <= .6);
     const record = { a, b, kind, run, rise, valid, automatic };
     connections.push(record);
-    if (valid) edges.push({ a: a.id, b: b.id, kind, length: Math.hypot(run, rise) });
+    if (valid && grounds[a.tier].walkable && grounds[b.tier].walkable) edges.push({ a: a.id, b: b.id, kind, length: Math.hypot(run, rise) });
   }
   for (const [id, branches] of byNode) {
     if (network.separate?.[id]) continue;
@@ -101,9 +102,9 @@ export const landmarks = {
 };
 
 export const fillDefaults = {
-  use: 'residential', density: 4, height: 12, heightVariation: 45, diversity: 55, shape: 'organic', seed: 1,
+  use: 'residential', density: 4, height: 12, heightVariation: 25, diversity: 55, shape: 'organic', seed: 1,
   envelope: 'petal', split: 'staggered', depthProfile: 'crest', bend: 26, taper: 0, turn: 0,
-  occupancy: 90, aspect: 56, seam: 3,
+  occupancy: 90, aspect: 56, seam: 3, roofFlow: 45,
 };
 export const landmarkDefaults = { kind: 'arena', rotation: 0, scale: 100, x: 0, z: 0, entrance: 0, forecourt: 7, frontage: 14, connection: '' };
 export const meters = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
@@ -259,11 +260,11 @@ function organicMassing(cell, config, sample) {
     const points = [];
     for (let i = 0; i <= count; i++) {
       const u = start + (end - start) * i / count;
-      points.push(samplePoint(u, lower(u)));
+      points.push({ ...samplePoint(u, lower(u)), u });
     }
     for (let i = count; i >= 0; i--) {
       const u = start + (end - start) * i / count;
-      points.push(samplePoint(u, upper(u)));
+      points.push({ ...samplePoint(u, upper(u)), u });
     }
     return points;
   }
@@ -291,10 +292,14 @@ function organicMassing(cell, config, sample) {
       const polygon = polygonBetween(start, end, lo, hi);
       const u = (start + end) / 2;
       const { x, z } = samplePoint(u, (lo(u) + hi(u)) / 2);
-      const profileHeight = config.depthProfile === 'crest' ? .64 + .6 * Math.sin(Math.PI * u)
-        : config.depthProfile === 'terrace' ? .62 + .74 * u : 1;
-      const height = Math.max(2, config.height * profileHeight * (1 + (rand() * 2 - 1) * config.heightVariation / 100));
-      masses.push({ x, z, y: groundBase(sample, cell, x, z, polygon), height, polygon, shape: 'organic', color: parcelUses[config.use][1] });
+      const profileAt = t => config.depthProfile === 'crest' ? .64 + .6 * Math.sin(Math.PI * t)
+        : config.depthProfile === 'terrace' ? .62 + .74 * t : 1;
+      const profile = profileAt(u);
+      const height = Math.max(2, config.height * profile * (1 + (rand() * 2 - 1) * config.heightVariation / 100));
+      for (const point of polygon) {
+        point.roof = Math.max(2, height + config.height * (profileAt(point.u) - profile) * config.roofFlow / 100);
+      }
+      masses.push({ x, z, y: groundBase(sample, cell, x, z, polygon), height: Math.max(...polygon.map(point => point.roof)), polygon, shape: 'organic', color: parcelUses[config.use][1] });
     }
   }
   return { masses, envelope };

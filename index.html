@@ -34,6 +34,9 @@
         <div class="views" aria-label="Framing">
           <button id="project">Project</button><button id="site">Site</button><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-out" aria-label="Zoom out">−</button>
         </div>
+        <div class="views" id="model-layers" aria-label="3D context" hidden>
+          <button id="show-terrain" aria-pressed="true">Terrain</button><button id="show-guide" aria-pressed="true">Maya guide</button>
+        </div>
       </div>
       <div id="plan-stage"><svg id="map" xmlns="http://www.w3.org/2000/svg" aria-label="Interactive West Village plan"></svg></div>
       <div id="stage" hidden>
@@ -87,9 +90,24 @@
         <div class="actions"><button id="trace" class="primary" aria-pressed="false">Trace path</button><button id="undo-route">Undo segment</button><button id="apply-tier" disabled>Set selected tier</button><button id="delete-edge" disabled>Delete selected</button></div>
         <p class="hint">Click points along the Maya network guide. Click a junction to join it. End the path before starting another.</p>
         <label for="junction">Junction or destination</label><select id="junction"></select>
+        <label class="check"><input id="separate-junction" type="checkbox" disabled> Keep tiers separate at this junction</label>
         <label for="destination">Destination name</label><input id="destination" type="text" maxlength="60">
         <label for="destination-use">Destination type</label><select id="destination-use"></select>
         <div class="actions"><button id="rename-node">Save destination</button><button id="delete-node">Delete junction</button></div>
+        <details>
+          <summary>Layered ground &amp; transfers</summary>
+          <label for="ground-tier">Network layer</label><select id="ground-tier"></select>
+          <label class="check"><input id="ground-visible" type="checkbox"> Show this layer</label>
+          <label class="check"><input id="ground-walkable" type="checkbox"> Include this layer in route tests</label>
+          <div id="ground-fields"></div>
+          <p class="hint">Shifts move the whole tier in plan. Follow, raise or recess relative to terrain, or set a constant Y datum.</p>
+          <label for="transfer-from">Transfer from</label><select id="transfer-from"></select>
+          <label for="transfer-to">Transfer to</label><select id="transfer-to"></select>
+          <label for="transfer-kind">Connection</label><select id="transfer-kind"></select>
+          <div class="actions"><button id="add-transfer">Add transfer</button></div>
+          <p id="transfer-info" class="hint">Trace paths on two tiers, then link their junctions.</p>
+          <ul id="transfers"></ul>
+        </details>
         <details open><summary>Test a walk</summary>
           <label for="profile">Pedestrian</label><select id="profile"><option value="resident">Resident</option><option value="visitor">Visitor</option><option value="event">Event crowd</option></select>
           <label for="from">Start</label><select id="from"></select>
