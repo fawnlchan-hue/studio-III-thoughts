@@ -2,10 +2,12 @@ import * as THREE from 'three';
 import { OBJLoader } from './vendor/OBJLoader.js';
 import { createViewport, groups } from './model-view.mjs';
 import { buildCells, generateMassing, pathOracle, mergeAcrossPath, mergeDefaults } from './cell-massing.mjs';
+import { makeAppearance, pathRoles, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
+import { addParkObjects, generatePark, parkFeatureRing, parkLabels, parkPalette, parkPlanSymbols, parkSurfaces, parkThemes } from './parks.mjs';
 import {
   tiers, profiles, uses, parcelUses, landmarks, fillDefaults, landmarkDefaults, meters,
   tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
-  trianglesOf, terrainSampler, footprint, fits, groundBase, route,
+  trianglesOf, terrainSampler, riverProximity, footprint, fits, groundBase, route,
 } from './plan-core.mjs';
 
 const $ = id => document.getElementById(id);
@@ -15,7 +17,7 @@ const fillFields = {
   envelope: ['Fill pattern', { contour: 'Follow cell edges', clusters: 'Space out clusters' }],
   setback: ['Setback from paths', 0, 18, .5, ' m'],
   occupancy: ['Interior coverage', 45, 100, 1, '%'],
-  roundness: ['Corner radius', .2, 10, .2, ' m'],
+  roundness: ['Overall fillet radius', 0, 12, .25, ' m'],
   courtyards: ['Courtyards', { none: 'None', cell: 'Whole cell', modules: 'Individual modules', both: 'Cell and modules' }],
   courtDepth: ['Cell courtyard edge depth', 2, 26, .5, ' m'],
   moduleCourtDepth: ['Module courtyard edge depth', 1, 14, .5, ' m'],
@@ -24,21 +26,28 @@ const fillFields = {
   turn: ['Split rotation', -90, 90, 1, '°'],
   bend: ['Seam curvature', -100, 100, 1, '%'],
   seam: ['Seam width', 0, 12, .25, ' m'],
+  pieceRoundness: ['Piece fillet radius', 0, 10, .25, ' m'],
   diversity: ['Split diversity', 0, 100, 5, '%'],
   height: ['Typical height', 3, 70, 1, ' m'],
   depthProfile: ['Height profile', { flat: 'Even', crest: 'Raised centre', terrace: 'Rising terrace' }],
   roofFlow: ['Roof flow', 0, 100, 5, '%'],
   heightVariation: ['Height variation', 0, 100, 5, '%'],
 };
-const subdivisionSettings = new Set(['density', 'turn', 'bend', 'seam', 'diversity']);
+const subdivisionSettings = new Set(['density', 'turn', 'bend', 'seam', 'pieceRoundness', 'diversity']);
 const placementFields = {
   rotation: ['Rotation', -180, 180, 1, '°'],
   scale: ['Scale', 5, 250, 1, '%'],
+  widthScale: ['Form width', 35, 200, 1, '%'],
+  depthScale: ['Form depth', 35, 200, 1, '%'],
+  heightScale: ['Form height', 35, 220, 1, '%'],
   x: ['Offset X', -120, 120, 1, ' m'],
   z: ['Offset Z', -120, 120, 1, ' m'],
+  ground: ['Ground condition', {terrain:'At highest grade', center:'At center grade', plinth:'Raised plinth', recessed:'Recessed base'}],
+  baseShift: ['Base adjustment', -12, 15, .25, ' m'],
   entrance: ['Entrance bearing', -180, 180, 1, '°'],
   forecourt: ['Forecourt depth', 0, 45, 1, ' m'],
   frontage: ['Forecourt width', 2, 60, 1, ' m'],
+  access: ['Adjacent mapped path', {auto:'Nearest / traced junction',high:'High tier',moderate:'Moderate tier',low:'Low tier',none:'Traced junction only'}],
 };
 const groundFields = {
   condition: ['Ground condition', groundConditions],
@@ -61,14 +70,14 @@ const sceneLayers = [
   ['show-guide', 'network', 'Maya path network'], ['show-source-massing', 'massing', 'Maya massing'],
   ['show-details', 'detail', 'Maya building details'], ['show-figures', 'figures', 'Scale figures'],
   ['show-generated', 'generated', 'Study massing & landmarks'], ['show-routes', 'routes', 'Study routes'],
-  ['show-fauna', 'fauna', 'Fauna'],
+  ['show-fauna', 'fauna', 'Fauna'], ['show-people', 'people', 'People & bikes'],
 ];
 const readSceneLayers = source => Object.fromEntries(sceneLayers.map(([, key]) => [key, source?.[key] !== false]));
 
 function blankStudy() {
   return { version: 2, fills: {}, placed: {}, merges: [], nodes: [], edges: [], grounds: {}, links: [], separate: {}, notes: [], assets: {}, walk: null,
-    context3D: readSceneLayers(),
-    site: { enabled: false, rules: {} }, programRules: {}, classifications: {}, excluded: {}, drawing: {
+    context3D: readSceneLayers(), appearance: makeAppearance(),
+    site: { enabled: false, rules: {}, riverGradient: 0 }, programRules: {}, classifications: {}, excluded: {}, drawing: {
     title: 'West Village · Ground connections',
     layers: Object.fromEntries(Object.keys(drawingLayers).map(name => [name, name !== 'envelopes'])),
   } };
@@ -118,11 +127,12 @@ function bindFields(container, fields, callback, live = true) {
   const controls = {};
   const show = {};
   let section = container;
-  const sections = { envelope: 'Boundary & fill', split: 'Subdivision', height: 'Height' };
+  const sections = fields === fillFields ? { envelope: 'Boundary & fill', split: 'Subdivision', height: 'Height' }
+    : fields === placementFields ? { rotation: 'Position & form', ground: 'Ground', entrance: 'Pedestrian approach' } : {};
   for (const [name, [label, values, max, step, suffix]] of Object.entries(fields)) {
-    if (fields === fillFields && sections[name]) {
+    if (sections[name]) {
       section = document.createElement('details');
-      section.open = name !== 'height';
+      section.open = ['envelope', 'split', 'rotation'].includes(name);
       const heading = document.createElement('summary');
       heading.textContent = sections[name];
       section.append(heading);
@@ -142,7 +152,7 @@ function bindFields(container, fields, callback, live = true) {
       row.append(output);
       controls[name] = value => {
         control.value = value;
-        output.textContent = value + suffix;
+        output.textContent = Number(value.toFixed(2)) + suffix;
       };
       control.addEventListener('input', () => {
         output.textContent = control.value + suffix;
@@ -186,7 +196,10 @@ function meshDrawing(meshes) {
 const ringPath = rings => rings.map(ring => 'M' + ring.map(point => point.join(',')).join('L') + 'Z').join('');
 const massPath = rings => ringPath(rings.map(ring => ring.map(point => [point.x.toFixed(3), point.z.toFixed(3)])));
 
-function parseArena(text) {
+const validBuildingAsset = id => Object.hasOwn(landmarks, id) || /^obj-[a-f0-9-]{36}$/.test(id);
+const buildingFileName = name => name.replace(/\.obj$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 70) || 'Building';
+
+function parseBuildingObj(text) {
   const model = new OBJLoader().parse(text);
   const bounds = new THREE.Box3().setFromObject(model);
   const size = bounds.getSize(new THREE.Vector3());
@@ -221,6 +234,9 @@ function organicGeometry(polygon, holes, x, z) {
     start += ring.length;
   }
   const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  const uv = [];
+  for (let i = 0; i < positions.length; i += 3) uv.push((positions[i] + x + positions[i + 1] * .46) / 6, (positions[i + 2] + z + positions[i + 1] * .31) / 6);
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   geometry.setIndex(triangles);
   geometry.computeVertexNormals();
   return geometry;
@@ -272,10 +288,16 @@ function readStudy(value, cells, legacyCenters) {
       } else if (Object.hasOwn(allowed, fill?.[name])) next[name] = fill[name];
     }
     if (fill?.envelope === 'courtyard' && !next.courtyards) next.courtyards = 'cell';
+    if (['massing', 'park'].includes(fill?.layout)) next.layout = fill.layout;
+    if (Object.hasOwn(parkThemes, fill?.parkTheme)) next.parkTheme = fill.parkTheme;
+    if (Number.isFinite(fill?.parkDensity)) next.parkDensity = bound(fill.parkDensity, 20, 100, 60);
+    if (Number.isSafeInteger(fill?.parkSeed)) next.parkSeed = bound(fill.parkSeed, 0, 2147483647, 0);
     return next;
   }
   result.site.enabled = value.site?.enabled === true;
+  result.site.riverGradient = bound(value.site?.riverGradient, 0, 90, 0);
   result.context3D = readSceneLayers(value.context3D);
+  result.appearance = makeAppearance(value.appearance);
   result.site.rules = readRules(value.site?.rules);
   for (const [use, rules] of Object.entries(value.programRules ?? {})) {
     if (!Object.hasOwn(parcelUses, use) || !rules) continue;
@@ -299,12 +321,23 @@ function readStudy(value, cells, legacyCenters) {
     if (Object.hasOwn(parcelUses, fill.use) && !result.classifications[id]) result.classifications[id] = fill.use;
     result.fills[id] = next;
   }
+  for (const [id, asset] of Object.entries(value.assets ?? {})) {
+    if (validBuildingAsset(id) && typeof asset?.text === 'string' && asset.text.length <= 12_000_000 && typeof asset.name === 'string') {
+      parseBuildingObj(asset.text);
+      result.assets[id] = { text: asset.text, name: asset.name.slice(0, 180) };
+    }
+  }
   const moved = new Map();
   for (const [id, placed] of Object.entries(value.placed ?? {})) {
-    if (!placed || !Object.hasOwn(landmarks, placed.kind)) continue;
+    if (!placed || (!Object.hasOwn(landmarks, placed.kind) && !Object.hasOwn(result.assets, placed.kind))) continue;
     const next = { ...landmarkDefaults, kind: placed.kind };
+    if (typeof placed.poi === 'string') next.poi = placed.poi.trim().slice(0,70);
+    if (Array.isArray(placed.siteCells)) next.siteCells = [...new Set(placed.siteCells.filter(cell => cells.has(cell) && cell !== id))];
     next.keepMassing = placed.keepMassing === true;
-    for (const [name, [, min, max]] of Object.entries(placementFields)) next[name] = bound(placed[name], min, max, next[name]);
+    for (const [name, [, min, max]] of Object.entries(placementFields)) {
+      if (typeof min === 'number') next[name] = bound(placed[name], min, max, next[name]);
+      else if (Object.hasOwn(min, placed[name])) next[name] = placed[name];
+    }
     next.connection = used.has(Number(placed.connection)) || portKeys.has(placed.connection) ? String(placed.connection) : '';
     let target = cells.get(id);
     if (value.version === 1 && legacyCenters.has(id)) {
@@ -321,6 +354,14 @@ function readStudy(value, cells, legacyCenters) {
       moved.set(id, target.id);
     }
   }
+  const assignedCells = new Set(Object.keys(result.placed));
+  for (const placement of Object.values(result.placed)) {
+    placement.siteCells = (placement.siteCells ?? []).filter(id => {
+      if (assignedCells.has(id)) return false;
+      assignedCells.add(id);
+      return true;
+    });
+  }
   if (Array.isArray(value.merges)) {
     const pairs = new Set();
     for (const item of value.merges) {
@@ -331,12 +372,6 @@ function readStudy(value, cells, legacyCenters) {
       const merge = { a: item.a, b: item.b };
       for (const [name, [, min, max]] of Object.entries(mergeFields)) merge[name] = bound(item[name], min, max, mergeDefaults[name]);
       result.merges.push(merge);
-    }
-  }
-  for (const [id, asset] of Object.entries(value.assets ?? {})) {
-    if (Object.hasOwn(landmarks, id) && typeof asset?.text === 'string' && asset.text.length <= 12_000_000 && typeof asset.name === 'string') {
-      parseArena(asset.text);
-      result.assets[id] = { text: asset.text, name: asset.name.slice(0, 180) };
     }
   }
   if (typeof value.drawing?.title === 'string') result.drawing.title = value.drawing.title.slice(0, 90);
@@ -356,6 +391,7 @@ function readStudy(value, cells, legacyCenters) {
 
 async function run(model, partition, arenaText) {
   const cells = buildCells(partition);
+  const nearRiver = riverProximity(model, cells);
   const legacyCenters = new Map();
   for (const object of model.objects.filter(item => item.group === 'parcels')) {
     const largest = trianglesOf(object).reduce((best, triangle) => !best || Math.abs(triangle.det) > Math.abs(best.det) ? triangle : best, null);
@@ -372,6 +408,10 @@ async function run(model, partition, arenaText) {
     ...corridorObjects.map(object => ({ ...object, group: 'terrain' })),
   ] });
   const onPath = pathOracle(partition);
+  const bankEdges = [];
+  for (const [role, tier] of Object.entries(pathRoles)) for (const patch of partition.paths[role]) {
+    for (const ring of patch) for (const [i,a] of ring.entries()) bankEdges.push({a,b:ring[(i+1)%ring.length],tier});
+  }
   const database = await loadDatabase().catch(() => null);
   let state = blankStudy();
   if (database) {
@@ -387,6 +427,8 @@ async function run(model, partition, arenaText) {
   let tool = 'parcels';
   let view = 'plan';
   let selected = '';
+  let buildingPicker = null;
+  let modelRead = 0;
   let tracing = false;
   let tail = null;
   let edgeSelection = null;
@@ -396,13 +438,16 @@ async function run(model, partition, arenaText) {
   let savedCamera;
   let sheets;
   let sheetsLoading;
-  let drawingTab = 'sheets';
+  let drawingTab = 'studio';
+  let studioFrame, studioReady = false, designRevision = 0, lastStudioSync = '';
   let restoring = true;
   let restored = {};
   try { restored = JSON.parse(localStorage.getItem(key + '.workspace')) ?? {}; } catch {}
   let displayed = new Map();
+  let displayedParks = new Map();
   let graph = buildLayeredNetwork(state, sample);
   const massingCache = new Map();
+  const parkCache = new Map();
   const spanCache = new Map();
   const groundGeometry = new Map();
   let mergeDraft = { ...mergeDefaults };
@@ -413,22 +458,23 @@ async function run(model, partition, arenaText) {
   const mergeTargets = new Map();
   let mergeOverlay;
   let spans = [];
-  const arena = parseArena(arenaText);
+  const arena = parseBuildingObj(arenaText);
   const assets = new Map();
   const cellGraphics = new Map();
-  const networkBase = Object.entries({ blue: '#6879ad', lightBlue: '#adbfe4', white: '#fffefa' })
-    .map(([name, color]) => [ringPath(partition.paths[name].flat()), color]);
+  const networkBase = Object.entries(pathRoles).map(([name, tier]) => [ringPath(partition.paths[name].flat()), tier]);
   const riverBase = meshDrawing(model.objects.filter(object => object.group === 'river'));
   const named = [...cells].map(([id, cell]) => [id, cell.label]);
   options($('cell'), named, 'Choose a cell');
-  options($('landmark'), Object.entries(landmarks).map(([id, item]) => [id, item[0]]));
   const tierItems = Object.entries(tiers).map(([id, item]) => [id, item.label]);
   options($('tier'), tierItems);
   options($('ground-tier'), tierItems);
   options($('transfer-kind'), Object.entries(connectorKinds));
   options($('destination-use'), Object.entries(uses).map(([id, item]) => [id, item[0]]), 'Junction');
   const programItems = Object.entries(parcelUses).map(([id, item]) => [id, item[0]]);
+  options($('appearance-texture'), Object.entries(textures));
   options($('cell-use'), programItems);
+  options($('cell-park-theme'), Object.entries(parkThemes));
+  options($('program-park-theme'), Object.entries(parkThemes));
   options($('rule-scope'), [['site', 'Entire site'], ...programItems]);
   for (const [id, [label, color]] of Object.entries(parcelUses)) {
     const swatch = document.createElement('span');
@@ -439,12 +485,21 @@ async function run(model, partition, arenaText) {
     item.dataset.program = id;
     $('plan-legend').append(item);
   }
+  for (const [id, label] of Object.entries(parkLabels)) {
+    const swatch = document.createElement('span');
+    swatch.className = 'swatch';
+    swatch.style.setProperty('--swatch', parkPalette[id]);
+    const item = document.createElement('li');
+    item.append(swatch, label);
+    $('park-legend-items').append(item);
+  }
 
   const boundary = [...cells.values()].reduce(([a, b, c, d], { box }) => [Math.min(a, box[0]), Math.min(b, box[1]), Math.max(c, box[2]), Math.max(d, box[3])], [Infinity, Infinity, -Infinity, -Infinity]);
   const frames = { site: [boundary[0] - 80, boundary[1] - 95, boundary[2] - boundary[0] + 160, boundary[3] - boundary[1] + 185], project: [-465, -65, 365, 300] };
   let frame = [...frames.project];
   const workspaceInputs = ['rule-scope', 'ground-tier', 'tier', 'profile', 'junction', 'from', 'to',
-    'landmark', 'transfer-from', 'transfer-to', 'transfer-kind', 'note', 'destination', 'destination-use'];
+    'transfer-from', 'transfer-to', 'transfer-kind', 'note', 'destination', 'destination-use',
+    'appearance-family', 'appearance-group'];
   const updateFrame = () => {
     map.setAttribute('viewBox', frame.join(' '));
     saveWorkspace();
@@ -467,6 +522,7 @@ async function run(model, partition, arenaText) {
   for (const [id, cell] of cells) cellGraphics.set(id, ringPath(cell.rings));
 
   async function stash() {
+    designRevision++;
     saveWorkspace();
     if (!database) {
       $('status').textContent = 'Browser storage unavailable. Download a study to keep edits.';
@@ -484,22 +540,30 @@ async function run(model, partition, arenaText) {
   function getAsset(kind) {
     const entry = state.assets[kind];
     if (!entry) return kind === 'arena' ? arena : null;
-    if (assets.get(kind)?.text !== entry.text) assets.set(kind, { text: entry.text, parsed: parseArena(entry.text) });
+    if (assets.get(kind)?.text !== entry.text) assets.set(kind, { text: entry.text, parsed: parseBuildingObj(entry.text) });
     return assets.get(kind).parsed;
   }
 
-  function placementFor(id, config) {
+  function buildingName(config) {
+    return config.poi || landmarks[config.kind]?.[0] || buildingFileName(state.assets[config.kind]?.name ?? 'Building');
+  }
+
+  function placementFor(id, config, asset = getAsset(config.kind)) {
     const cell = cells.get(id);
-    const info = landmarks[config.kind];
-    const asset = getAsset(config.kind);
+    const info = landmarks[config.kind] ?? ['Building', '#ab5b82', 35, 25, 12];
     const x = cell.center.x + config.x, z = cell.center.z + config.z;
     const scale = config.scale / 100;
-    const w = (asset?.width ?? info[2]) * scale;
-    const d = (asset?.depth ?? info[3]) * scale;
-    const height = (asset?.height ?? info[4]) * scale;
+    const scaleVector = [config.widthScale, config.heightScale, config.depthScale].map(value => scale*value/100);
+    const [sx,sy,sz] = scaleVector;
+    const w = (asset?.width ?? info[2]) * sx;
+    const d = (asset?.depth ?? info[3]) * sz;
+    const height = (asset?.height ?? info[4]) * sy;
     const rotation = THREE.MathUtils.degToRad(config.rotation);
     const polygon = footprint(x, z, w, d, rotation);
-    const y = groundBase(sample, cell, x, z, polygon);
+    const grade = sample(x, z, cell.y);
+    const foundation = groundBase(sample, cell, x, z, polygon);
+    const y = (config.ground === 'center' || config.ground === 'recessed' ? grade : foundation)
+      + config.baseShift + (config.ground === 'plinth' ? 1.2 : config.ground === 'recessed' ? -1.2 : 0);
     const bearing = THREE.MathUtils.degToRad(config.entrance);
     const sideX = Math.sin(bearing), sideZ = Math.cos(bearing);
     const distance = Math.min(w / (2 * Math.abs(sideX)), d / (2 * Math.abs(sideZ)));
@@ -515,15 +579,110 @@ async function run(model, partition, arenaText) {
     const plazaZ = entrance.z + outwardZ * depth / 2;
     const plaza = depth > 0 ? footprint(plazaX, plazaZ, config.frontage, depth, rotation + bearing) : [];
     const nearest = nodes => nodes.reduce((best, item) => !best || meters(item, entrance) < meters(best, entrance) ? item : best, null);
-    const node = graph.ports.get(config.connection) ?? nearest(graph.byNode.get(Number(config.connection)) ?? graph.nodes);
-    const grade = sample(x, z, cell.y);
+    const node = config.access === 'none' || config.access === 'auto'
+      ? graph.ports.get(config.connection) ?? nearest(graph.byNode.get(Number(config.connection)) ?? graph.nodes)
+      : null;
+    let pathEntry = null;
+    if (!node && config.access !== 'none') {
+      let best = 85;
+      for (const {a,b,tier} of bankEdges) {
+        if (config.access !== 'auto' && config.access !== tier) continue;
+        if (entrance.x < Math.min(a[0],b[0])-best || entrance.x > Math.max(a[0],b[0])+best
+          || entrance.z < Math.min(a[1],b[1])-best || entrance.z > Math.max(a[1],b[1])+best) continue;
+        const dx=b[0]-a[0], dz=b[1]-a[1];
+        const t=Math.max(0,Math.min(1,((entrance.x-a[0])*dx+(entrance.z-a[1])*dz)/(dx*dx+dz*dz||1)));
+        const point={x:a[0]+dx*t,z:a[1]+dz*t};
+        const distance=meters(point,entrance);
+        if(distance<best){best=distance;pathEntry={...point,y:samplePath(point.x,point.z,grade),tier};}
+      }
+    }
     const entranceGrade = sample(entrance.x, entrance.z, cell.y);
-    return { id, x, z, y, grade, entranceGrade, w, d, height, polygon, rotation, scale, asset, entrance, node, plaza,
-      fit: fits(cell, polygon), plazaFits: !plaza.length || fits(cell, plaza), label: info[0], color: info[1] };
+    const site = buildingSite(id, config.siteCells);
+    return { id, x, z, y, grade, entranceGrade, w, d, height, polygon, rotation, scaleVector, asset, entrance, node, plaza, pathEntry,
+      plinth:config.ground === 'plinth' ? Math.max(0,y - Math.min(grade,foundation)) : 0,
+      fit: fits(site, polygon), plazaFits: !plaza.length || fits(site, plaza), label: buildingName(config), color: info[1] };
+  }
+
+  function buildingOwner(id) {
+    if (state.placed[id]) return id;
+    return Object.entries(state.placed).find(([,placement]) => placement.siteCells?.includes(id))?.[0];
+  }
+
+  function buildingSite(anchor, extras = []) {
+    const pieces = [anchor, ...extras].map(id => cells.get(id)).filter(Boolean);
+    if (pieces.length === 1) return pieces[0];
+    const box = pieces.reduce(([x0, z0, x1, z1], { box: [a, b, c, d] }) =>
+      [Math.min(x0, a), Math.min(z0, b), Math.max(x1, c), Math.max(z1, d)], [Infinity, Infinity, -Infinity, -Infinity]);
+    const [x0, z0, x1, z1] = box;
+    return {
+      box,
+      inCell(x, z) {
+        return pieces.some(cell => cell.inCell(x, z)) || (x >= x0 && x <= x1 && z >= z0 && z <= z1 && onPath(x, z));
+      },
+    };
+  }
+
+  function siteCellAvailable(id) {
+    const owner = buildingOwner(id);
+    return cells.has(id) && (!owner || owner === buildingPicker?.anchor);
+  }
+
+  function updateBuildingPicker() {
+    $('building-picker').hidden = !buildingPicker;
+    $('building-start').hidden = Boolean(buildingPicker);
+    $('building-edit').hidden = Boolean(buildingPicker);
+    $('model-view').disabled = Boolean(buildingPicker);
+    if (!buildingPicker) return;
+    const { anchor, picked } = buildingPicker;
+    const id = $('site-cell-choice').value;
+    $('building-site-count').textContent = picked.size ? picked.size + (picked.size === 1 ? ' cell selected' : ' cells selected') : 'Click cells on the plan to select them.';
+    $('place').disabled = !picked.size;
+    $('building-site-clear').disabled = picked.size <= (anchor ? 1 : 0);
+    $('site-cell-toggle').disabled = !id;
+    $('site-cell-toggle').textContent = picked.has(id) ? 'Remove cell' : 'Add cell';
+  }
+
+  function pickBuildingSite(draft) {
+    buildingPicker = draft;
+    $('building-picker-title').textContent = draft.anchor ? 'Edit building site cells' : 'Choose the building site';
+    $('place').textContent = draft.anchor ? 'Save site cells' : 'Place building';
+    $('building-source').textContent = draft.name;
+    $('building-name-row').hidden = Boolean(draft.anchor);
+    $('building-name').value = draft.title;
+    options($('site-cell-choice'), named.filter(([id]) => id !== draft.anchor && siteCellAvailable(id)), 'Choose a cell');
+    showBuildingMessage('');
+    setView('plan');
+    updateBuildingPicker();
+    instruction();
+    draw();
+  }
+
+  function toggleSiteCell(id) {
+    if (!siteCellAvailable(id) || id === buildingPicker.anchor) return;
+    const picked = buildingPicker.picked;
+    if (picked.has(id)) picked.delete(id);
+    else picked.add(id);
+    $('site-cell-choice').value = id;
+    updateBuildingPicker();
+    draw();
+  }
+
+  function closeBuildingPicker() {
+    modelRead++;
+    if (!buildingPicker) return;
+    buildingPicker = null;
+    updateBuildingPicker();
+    instruction();
+    draw();
+  }
+
+  function showBuildingMessage(message) {
+    $('building-import-message').textContent = message;
+    $('building-import-message').hidden = !message;
   }
 
   function fitPlacement(config) {
-    const cell = cells.get(selected);
+    const cell = buildingSite(selected, config.siteCells);
     const { w, d, rotation, x, z } = placementFor(selected, { ...config, scale: 100 });
     for (let size = 250; size >= 5; size--) {
       if (fits(cell, footprint(x, z, w * size / 100, d * size / 100, rotation))) {
@@ -534,16 +693,15 @@ async function run(model, partition, arenaText) {
     config.scale = 5;
   }
 
-  function freshPlacement(kind) {
-    const config = { ...landmarkDefaults, kind };
-    fitPlacement(config);
+  function newBuildingPlacement(anchor, siteCells, kind, title) {
+    const config = { ...landmarkDefaults, kind, siteCells, poi: title };
+    if (siteCells.length) {
+      const { center } = cells.get(anchor);
+      const [x0, z0, x1, z1] = buildingSite(anchor, siteCells).box;
+      config.x = bound(Math.round((x0 + x1) / 2 - center.x), -120, 120, 0);
+      config.z = bound(Math.round((z0 + z1) / 2 - center.z), -120, 120, 0);
+    }
     return config;
-  }
-
-  function updateAsset() {
-    const kind = $('landmark').value;
-    const asset = state.assets[kind];
-    $('asset-info').textContent = asset?.name ?? (kind === 'arena' ? 'Arena.obj · Maya study scale' : 'Conceptual massing · import your own OBJ when ready');
   }
 
   function cellUse(id) {
@@ -557,17 +715,22 @@ async function run(model, partition, arenaText) {
   function effectiveRules(id, extra = state.fills[id]) {
     const use = cellUse(id);
     const seed = [...id].reduce((hash, char) => (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0, 1) % 2147483647 || 1;
-    return { ...fillDefaults, seed, ...state.site.rules, ...state.programRules[use], ...extra, use };
+    const riverReduction = (nearRiver.get(id) ?? 0) * state.site.riverGradient / 100;
+    return { ...fillDefaults, layout: 'massing', parkTheme: 'mixed', parkDensity: 60, parkSeed: 0,
+      seed, ...state.site.rules, ...state.programRules[use], ...extra, use, riverReduction };
   }
 
   function hasMassing(id) {
-    return !state.excluded[id] && (!state.placed[id] || state.placed[id].keepMassing)
+    const owner = buildingOwner(id);
+    return !state.excluded[id] && (!owner || state.placed[owner].keepMassing)
       && (Object.hasOwn(state.fills, id) || (state.site.enabled && programEnabled(cellUse(id))));
   }
 
   function updateCell() {
     $('cell').value = selected;
     $('cell-controls').hidden = !selected;
+    $('placement').hidden = !state.placed[selected];
+    $('placed-building').value = state.placed[selected] ? selected : '';
     if (!selected) {
       $('cell-summary').textContent = 'Select a parcel on the plan or in the list.';
       return;
@@ -578,21 +741,38 @@ async function run(model, partition, arenaText) {
     const count = displayed.get(selected)?.length ?? 0;
     const coverage = generated?.availableArea ? Math.round(generated.builtArea / generated.availableArea * 100) : 0;
     const placed = state.placed[selected];
-    const origin = placed && !placed.keepMassing ? 'Landmark only' : state.excluded[selected] ? 'Kept open'
+    const park = displayedParks.get(selected);
+    const draft = effectiveRules(selected, fillDraft);
+    const designingPark = draft.layout === 'park';
+    $('cell-layout').value = fillDraft.layout ?? '';
+    $('cell-park-fields').hidden = !designingPark;
+    $('fill-fields').hidden = designingPark;
+    $('cell-park-theme').value = draft.parkTheme;
+    $('cell-park-density').value = draft.parkDensity;
+    $('populate-cell-title').textContent = designingPark ? 'Generate park' : 'Populate with massing';
+    $('populate').textContent = designingPark ? 'Generate park' : 'Populate cell';
+    $('clear-fill').textContent = designingPark ? 'Clear park' : 'Clear massing';
+    const owner = buildingOwner(selected);
+    const origin = owner && !state.placed[owner].keepMassing ? 'Building site' : state.excluded[selected] ? 'Kept open'
       : state.fills[selected] && hasMassing(selected) ? 'Cell override' : hasMassing(selected) ? 'Inherited massing' : 'Unpopulated';
-    const gap = hasMassing(selected) && !count
+    const gap = hasMassing(selected) && !count && !park
       ? generated?.availableArea < 3 ? ' · The setback leaves too little room' : ' · Subdivision leaves no usable footprint' : '';
     const off = state.site.enabled && !programEnabled(cellUse(selected)) && !state.fills[selected] && !state.excluded[selected]
       ? ' · This program is turned off in Site rules' : '';
     $('cell-summary').textContent = cell.label + ' · ' + origin + ' · ' + Math.round(cell.area) + ' m²' + off + gap
-      + (hasMassing(selected) && count ? ' · ' + count + ' forms · ' + coverage + '% of setback area covered' : '');
-    $('placement').hidden = !placed;
+      + (park ? ' · Park with ' + park.features.length + ' features' : count ? ' · ' + count + ' forms · ' + coverage + '% of setback area covered' : '');
+    $('edit-building').textContent = owner ? 'Edit building on this cell' : 'Open Building Design';
     if (placed) {
+      if (document.activeElement !== $('poi-name')) $('poi-name').value = buildingName(placed);
+      $('asset-info').textContent = (state.assets[placed.kind]?.name ?? (placed.kind === 'arena' ? 'Supplied Arena.obj' : 'Concept massing'))
+        + ' · ' + ((placed.siteCells?.length ?? 0) + 1) + ' site ' + (placed.siteCells?.length ? 'cells' : 'cell');
       $('keep-massing').checked = placed.keepMassing === true;
       const result = placementFor(selected, placed);
-      const approach = result.node ? Math.round(meters(result.entrance, result.node)) + ' m to ' + nameOf(result.node) : 'No traced connection';
-      const fit = result.fit ? 'Inside parcel' : 'Footprint crosses the parcel edge';
-      $('placement-info').textContent = fit + ' · ' + approach + ' · ' + Math.max(0, result.y - result.entranceGrade).toFixed(1) + ' m entry grade change.' + (result.plazaFits ? '' : ' Forecourt crosses the parcel edge.');
+      const approach = result.node ? Math.round(meters(result.entrance, result.node)) + ' m to ' + nameOf(result.node)
+        : result.pathEntry ? Math.round(meters(result.entrance,result.pathEntry)) + ' m to ' + tiers[result.pathEntry.tier].label.toLowerCase() + ' tier path'
+          : 'No nearby path or traced junction';
+      const fit = result.fit ? 'Model bounds fit the site' : 'Model bounds extend beyond the selected site';
+      $('placement-info').textContent = fit + ' · ' + approach + ' · ' + Math.abs(result.y - (result.node?.y ?? result.pathEntry?.y ?? result.entranceGrade)).toFixed(1) + ' m level change along the approach.' + (result.plazaFits ? '' : ' Forecourt crosses the site boundary.');
     }
   }
 
@@ -605,8 +785,24 @@ async function run(model, partition, arenaText) {
     options($('connection'), [...nodes, ...ports], 'Nearest junction (automatic)');
     options($('transfer-from'), ports, 'Select origin tier and junction');
     options($('transfer-to'), ports, 'Select destination tier and junction');
-    const placed = Object.entries(state.placed).map(([id, data]) => ['landmark:' + id, landmarks[data.kind][0] + ' · ' + cells.get(id).label]);
+    const buildings = Object.entries(state.placed).map(([id, data]) => [id, buildingName(data) + ' · ' + cells.get(id).label]);
+    options($('placed-building'), buildings, buildings.length ? 'Choose a building' : 'No buildings placed');
+    const placed = buildings.map(([id, label]) => ['landmark:' + id, label]);
     options($('to'), [...nodes, ...ports, ...placed], 'Select destination');
+    $('building-points-panel').hidden = !placed.length;
+    $('building-points').replaceChildren(...placed.map(([id, label]) => {
+      const row = document.createElement('li');
+      const button = Object.assign(document.createElement('button'), {type:'button',textContent:label});
+      button.addEventListener('click', () => {
+        $('to').value = id;
+        $('test-walk').closest('details').open = true;
+        if ($('from').value) $('test-walk').click();
+        else $('from').focus();
+        saveWorkspace();
+      });
+      row.append(button);
+      return row;
+    }));
     if (selected && state.placed[selected]) $('connection').value = state.placed[selected].connection;
     const active = state.nodes.find(node => String(node.id) === $('junction').value);
     $('destination').value = active?.name ?? '';
@@ -638,6 +834,7 @@ async function run(model, partition, arenaText) {
     showPlacement(item);
     refresh(true);
   });
+  $('placement-fields').lastElementChild.append($('building-connection'));
   const showGround = bindFields($('ground-fields'), groundFields, (name, value) => {
     const tier = $('ground-tier').value;
     const ground = state.grounds[tier] ??= tierGround(tier);
@@ -693,6 +890,20 @@ async function run(model, partition, arenaText) {
     if (name === 'envelope' || name === 'split' || name === 'courtyards') updateRules();
     refresh(true);
   }, false);
+  const riverField = document.createElement('div');
+  riverField.className = 'range-field';
+  const riverLabel = document.createElement('label');
+  riverLabel.htmlFor = 'river-gradient';
+  riverLabel.textContent = 'River height gradient';
+  const riverOutput = document.createElement('output');
+  const riverGradient = Object.assign(document.createElement('input'), { type:'range', id:'river-gradient', min:0, max:90, step:5 });
+  riverField.append(riverLabel, riverOutput, riverGradient);
+  $('rule-fields-height').closest('details').append(riverField);
+  riverGradient.addEventListener('input', () => { riverOutput.textContent = riverGradient.value + '%'; });
+  riverGradient.addEventListener('change', () => {
+    state.site.riverGradient = riverGradient.valueAsNumber;
+    refresh(true);
+  });
 
   const showMerge = bindFields($('merge-fields'), mergeFields, (name, value) => {
     mergeDraft[name] = value;
@@ -838,13 +1049,37 @@ async function run(model, partition, arenaText) {
   function updateRules() {
     $('context-enabled').checked = state.site.enabled;
     const scope = $('rule-scope').value;
+    riverField.hidden = scope !== 'site';
+    riverGradient.value = state.site.riverGradient;
+    riverOutput.textContent = riverGradient.value + '%';
     $('rule-fill-row').hidden = $('reset-program').hidden = scope === 'site';
     $('rule-fill').checked = programEnabled(scope);
+    const program = state.programRules[scope];
+    const park = scope === 'public' && program?.layout === 'park';
+    $('park-program').hidden = scope !== 'public';
+    $('program-layout').value = park ? 'park' : 'massing';
+    $('program-park-fields').hidden = !park;
+    $('program-park-theme').value = program?.parkTheme ?? 'mixed';
+    $('program-park-density').value = program?.parkDensity ?? 60;
+    $('rule-fields').hidden = park;
     showRule({ ...fillDefaults, ...state.site.rules, ...state.programRules[scope] });
+  }
+
+  function updateAppearance() {
+    const family = $('appearance-family').value;
+    $('appearance-label').textContent = family === 'programs' ? 'Program' : 'Hierarchy tier';
+    options($('appearance-group'), family === 'programs' ? programItems : tierItems);
+    const style = state.appearance[family][$('appearance-group').value];
+    $('appearance-color').value = style.color;
+    $('appearance-texture').value = style.texture;
+    $('appearance-scale').value = style.scale;
+    $('appearance-scale').disabled = style.texture === 'solid';
+    $('appearance-scale-value').textContent = style.scale + ' m';
   }
 
   function selectCell(id) {
     cancelMergePick();
+    if (mode === 'building' && buildingOwner(id)) id = buildingOwner(id);
     selected = cells.has(id) ? id : '';
     loadMerge(state.merges.find(pair => pair.a === selected || pair.b === selected));
     if (selected) {
@@ -852,10 +1087,8 @@ async function run(model, partition, arenaText) {
       showFill(effectiveRules(selected, fillDraft));
       if (state.placed[selected]) {
         showPlacement(state.placed[selected]);
-        $('landmark').value = state.placed[selected].kind;
       }
     }
-    updateAsset();
     updateNodes();
     refresh();
     saveWorkspace();
@@ -945,29 +1178,45 @@ async function run(model, partition, arenaText) {
       return node;
     };
     map.replaceChildren(svg('rect', { x: -10000, y: -10000, width: 20000, height: 20000, fill: '#f4efe7' }));
+    patternDefinitions(map, svg, state.appearance);
     svgGroup('river')?.append(svg('path', { d: riverBase, fill: '#c6d7d9' }));
     const guide = svgGroup('guide');
-    if (guide) for (const [d, color] of networkBase) guide.append(svg('path', { d, fill: color, 'fill-rule': 'evenodd' }));
+    if (guide) for (const [d, tier] of networkBase) guide.append(svg('path', { d, fill: planPaint(state.appearance, 'paths', tier), 'fill-rule': 'evenodd' }));
     const parcels = svgGroup('cells', { stroke: '#b4a8ac', 'stroke-width': '0.55', 'stroke-linejoin': 'round' });
     if (parcels) {
       for (const [id, d] of cellGraphics) {
-        const color = parcelUses[cellUse(id)][1];
-        const active = selected === id && mode === 'development';
+        const color = state.appearance.programs[cellUse(id)].color;
+        const active = selected === id && mode !== 'drawing';
         parcels.append(svg('path', { d, fill: color, 'fill-rule': 'evenodd', 'fill-opacity': active ? '.92' : '.65',
           stroke: active ? '#251629' : 'none', 'stroke-width': active ? 1.4 : 0, 'data-cell': id, 'data-program': cellUse(id) }));
       }
     }
     const massing = svgGroup('massing', { stroke: '#483847', 'stroke-width': '.55' });
     if (massing) {
+      for (const [id, park] of displayedParks) {
+        massing.append(svg('path', { d: cellGraphics.get(id), fill: parkPalette.grass, 'fill-rule': 'evenodd',
+          stroke: selected === id && mode !== 'drawing' ? '#37264e' : '#789360', 'stroke-width': selected === id && mode !== 'drawing' ? 1.5 : .55,
+          'data-cell': id, 'data-park': id }));
+        for (const item of park.features) {
+          const feature = svg('path', { d: ringPath([parkFeatureRing(item)]), fill: parkPalette[item.kind], stroke: '#69734f',
+            'stroke-width': '.35', 'data-cell': id, 'data-park-feature': item.kind });
+          feature.append(svg('title', {}, parkLabels[item.kind]));
+          massing.append(feature);
+          if (parkPlanSymbols[item.kind]) massing.append(svg('path', { d: parkPlanSymbols[item.kind], fill: 'none', stroke: '#364b3b',
+            'stroke-width': .11, 'stroke-linecap': 'round', 'pointer-events': 'none',
+            transform: `translate(${item.x} ${item.z}) rotate(${-item.turn * 180 / Math.PI}) scale(${item.radius})` }));
+        }
+      }
       for (const [id, forms] of displayed) for (const form of forms) {
         massing.append(svg('path', { d: massPath([form.polygon, ...form.holes]), 'fill-rule': 'evenodd',
-          fill: form.color, 'stroke-linejoin': 'round', 'data-cell': id, 'data-mass': id }));
+          fill: planPaint(state.appearance, 'programs', cellUse(id)), 'stroke-linejoin': 'round', 'data-cell': id, 'data-mass': id }));
       }
       for (const [id, config] of Object.entries(state.placed)) {
         const item = placementFor(id, config);
-        massing.append(svg('polygon', { points: outline(item.polygon), fill: item.color, stroke: item.fit ? '#531f4b' : '#a2292d', 'stroke-width': 1.3, 'data-cell': id }));
+        massing.append(svg('polygon', { points: outline(item.polygon), fill: planPaint(state.appearance, 'programs', cellUse(id)), stroke: item.fit ? '#531f4b' : '#a2292d', 'stroke-width': 1.3, 'data-cell': id }));
         if (item.plaza.length) massing.append(svg('polygon', { points: outline(item.plaza), fill: '#e4be7c', stroke: item.plazaFits ? '#8c683c' : '#a2292d', 'data-cell': id }));
-        if (item.node && drawingLayer('routes')) massing.append(svg('line', { x1: item.entrance.x, y1: item.entrance.z, x2: item.node.x, y2: item.node.z, stroke: '#625047', 'stroke-width': 1.2, 'stroke-dasharray': '2 2' }));
+        const target = item.node ?? item.pathEntry;
+        if (target && drawingLayer('routes')) massing.append(svg('line', { x1: item.entrance.x, y1: item.entrance.z, x2: target.x, y2: target.z, stroke: '#625047', 'stroke-width': 1.2, 'stroke-dasharray': '2 2' }));
         massing.append(svg('circle', { cx: item.entrance.x, cy: item.entrance.z, r: 2.5, fill: '#fff9e8', stroke: '#6d3b4b' }));
         massing.append(svg('text', { x: item.x, y: item.z, 'text-anchor': 'middle', 'font-family': 'sans-serif', 'font-size': 5.5, fill: 'white', stroke: 'none', 'pointer-events': 'none' }, item.label));
       }
@@ -976,7 +1225,7 @@ async function run(model, partition, arenaText) {
     if (overhead) for (const span of spans) {
       if (span.error) continue;
       overhead.append(svg('path', {
-        d: massPath([span.polygon]), fill: span.color, 'fill-opacity': '.42',
+        d: massPath([span.polygon]), fill: planPaint(state.appearance, 'programs', cellUse(span.config.a)), 'fill-opacity': '.42',
         stroke: '#4b2c4a', 'stroke-width': 1.15, 'stroke-dasharray': '3 2', 'data-overpath': span.config.a,
       }));
     }
@@ -993,7 +1242,7 @@ async function run(model, partition, arenaText) {
       for (const { a, b, tier, index } of graph.guides) {
         if (!graph.grounds[tier].visible) continue;
         const style = tiers[tier];
-        routes.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z, stroke: style.color,
+        routes.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z, stroke: planPaint(state.appearance, 'paths', tier),
           'stroke-width': graph.grounds[tier].width, 'stroke-opacity': '.22', 'pointer-events': 'none' }));
         routes.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z, stroke: edgeSelection === index && mode === 'development' ? '#291524' : style.color,
           'stroke-width': edgeSelection === index && mode === 'development' ? style.width + 1.5 : style.width,
@@ -1035,17 +1284,102 @@ async function run(model, partition, arenaText) {
       notes.append(svg('path', { d: 'M' + XY(item) + 'l7 -8h4', stroke: '#5b3b51', fill: 'none', 'stroke-width': 1 }));
       notes.append(svg('text', { x: item.x + 13, y: item.z - 7, fill: '#49243c', 'font-size': 6, 'stroke-width': 1.6 }, item.text));
     }
+    if (mode === 'building') drawBuildingSite();
+  }
+
+  function drawBuildingSite() {
+    const site = svg('g', { 'data-layer': 'building-site' });
+    map.append(site);
+    if (!buildingPicker) {
+      for (const id of state.placed[selected]?.siteCells ?? []) {
+        site.append(svg('path', { d: cellGraphics.get(id), fill: 'none', stroke: '#ffe27b', 'stroke-width': 2.5, 'pointer-events': 'none' }));
+      }
+      return;
+    }
+    const { picked, anchor } = buildingPicker;
+    for (const [id, d] of cellGraphics) {
+      const available = siteCellAvailable(id);
+      const active = picked.has(id);
+      const attributes = available && id !== anchor ? {
+        tabindex: 0, role: 'button', 'aria-label': cells.get(id).label, 'aria-pressed': active, 'data-site-target': id,
+      } : {};
+      site.append(svg('path', { d, fill: active ? '#ffcb55' : available ? '#fff3cd' : '#43243f', 'fill-rule': 'evenodd',
+        'fill-opacity': active ? .72 : available ? .12 : .55, stroke: active ? '#5c341b' : 'none', 'stroke-width': 1.8, ...attributes }));
+    }
+    if (!anchor && picked.size) {
+      const [first, ...extras] = picked;
+      const config = newBuildingPlacement(first, extras, buildingPicker.kind, buildingPicker.title);
+      const { polygon, fit } = placementFor(first, config, buildingPicker.parsed);
+      site.append(svg('polygon', { points: outline(polygon), fill: '#82588e', 'fill-opacity': .2, stroke: fit ? '#4a2658' : '#a92a43',
+        'stroke-width': 1.9, 'stroke-dasharray': '4 2', 'pointer-events': 'none' }));
+    }
   }
 
 
   let currentGroup;
+  let peopleLayout = '';
+  function walkingPathsInCells() {
+    const paths = [];
+    const inside = (p, polygon) => polygon.reduce((state,a,index) => {
+      const b=polygon[(index+1)%polygon.length];
+      return (a.z>p.z)!==(b.z>p.z) && p.x < (b.x-a.x)*(p.z-a.z)/(b.z-a.z)+a.x ? !state : state;
+    },false);
+    for (const [id, forms] of displayed) {
+      if (paths.length >= 26) break;
+      const cell = cells.get(id);
+      const passable = point => cell.inCell(point.x, point.z) && forms.every(form => !inside(point,form.polygon) || form.holes.some(hole=>inside(point,hole)));
+      for (const form of forms) for (const loop of form.holes) {
+        const center=loop.reduce((p,v)=>({x:p.x+v.x/loop.length,z:p.z+v.z/loop.length}),{x:0,z:0});
+        const inner=loop.map(p=>({x:p.x*.84+center.x*.16,z:p.z*.84+center.z*.16}));
+        if(inner.length<4||!inner.every(passable))continue;
+        const continuous=inner.every((a,index)=>{
+          const b=inner[(index+1)%inner.length];
+          return passable({x:(a.x+b.x)/2,z:(a.z+b.z)/2});
+        });
+        if(continuous) paths.push({points:[...inner,inner[0]].map(p=>[p.x,p.z]),closed:true});
+      }
+      if(forms.length<2||paths.length>=26)continue;
+      for(const form of forms.slice(0,2)){
+        const points=form.polygon;
+        let found=false;
+        for(let i=0;i<points.length&&!found;i++){
+          const a=points[i],b=points[(i+1)%points.length],length=meters(a,b);
+          if(length<3.3)continue;
+          for(const side of [-1,1]){
+            const x=-(b.z-a.z)/length*.65*side,z=(b.x-a.x)/length*.65*side;
+            const walk=[.14,.32,.5,.68,.86].map(t=>({x:a.x+(b.x-a.x)*t+x,z:a.z+(b.z-a.z)*t+z}));
+            if(!walk.every(passable))continue;
+            paths.push({points:walk.map(p=>[p.x,p.z]),closed:false});
+            found=true; break;
+          }
+        }
+      }
+    }
+    return paths.slice(0,26);
+  }
   function rebuild3D() {
     if (!view3D || view !== '3d') return;
     for (const [id, key] of sceneLayers) $(id).setAttribute('aria-pressed', state.context3D[key]);
     view3D.showFauna(state.context3D.fauna);
+    view3D.showPeople(state.context3D.people);
+    if (state.context3D.people) {
+      const key = [...displayed.keys()].map(id => id + ':' + massingCache.get(id)?.key).join('|');
+      if (key !== peopleLayout) {
+        peopleLayout = key;
+        view3D.setCourtyardPaths(walkingPathsInCells());
+      }
+    }
+    const networkMaterials = {};
+    const roles = new Map([['0.174,0.2107,0.5225','high'],['0.2684,0.321,0.762','moderate'],['0.5782,0.7754,0.9661','low']]);
+    for (const object of corridorObjects) {
+      networkMaterials[object.path] = object.parts.map(part => {
+        const item = state.appearance.paths[roles.get(part.color?.join(','))];
+        return item ? { color:item.color, map:textureFor(item) } : null;
+      });
+    }
     view3D.apply({
       layers: { ...Object.fromEntries(Object.keys(groups).map(group => [group, true])), ...state.context3D, parcels: false },
-      cut: { axis: 'off', level: 0 }, edits: {},
+      cut: { axis: 'off', level: 0 }, edits: {}, materials: networkMaterials,
     });
     if (currentGroup) {
       currentGroup.traverse(node => {
@@ -1064,22 +1398,39 @@ async function run(model, partition, arenaText) {
         geometry.computeVertexNormals();
         groundGeometry.set(id, geometry);
       }
-      const material = new THREE.MeshLambertMaterial({ color: parcelUses[cellUse(id)][1], side: THREE.DoubleSide, transparent: true, opacity: .57 });
+      const material = new THREE.MeshLambertMaterial({ color: state.appearance.programs[cellUse(id)].color, side: THREE.DoubleSide, transparent: true, opacity: .57 });
       const surface = new THREE.Mesh(groundGeometry.get(id), material);
       surface.userData = { cellId: id, studyMaterial: true };
       currentGroup.add(surface);
     }
-    const addSoftMass = ({ x, y, z, color, polygon, holes }, parent = currentGroup) => {
+    const addSoftMass = ({ x, y, z, color, polygon, holes }, parent = currentGroup, style) => {
       const geometry = organicGeometry(polygon, holes, x, z);
       if (!geometry) return;
-      const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide }));
+      const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color: style?.color ?? color, map: style ? textureFor(style) : null, side: THREE.DoubleSide }));
       mesh.position.set(x, y, z);
       mesh.userData = { studyGeometry: true, studyMaterial: true };
       parent.add(mesh);
     };
     if (state.context3D.generated) {
-      for (const forms of displayed.values()) for (const form of forms) addSoftMass(form);
-      for (const span of spans) if (!span.error) addSoftMass(span);
+      for (const [id, forms] of displayed) for (const form of forms) addSoftMass(form, currentGroup, state.appearance.programs[cellUse(id)]);
+      for (const span of spans) if (!span.error) addSoftMass(span, currentGroup, state.appearance.programs[cellUse(span.config.a)]);
+      const byKind = new Map();
+      for (const park of displayedParks.values()) for (const surface of parkSurfaces(park, sample)) {
+        if (!byKind.has(surface.kind)) byKind.set(surface.kind, { positions: [], indices: [] });
+        const buffer = byKind.get(surface.kind);
+        const offset = buffer.positions.length / 3;
+        for (const point of surface.positions) buffer.positions.push(point);
+        for (const index of surface.indices) buffer.indices.push(index + offset);
+      }
+      for (const [kind, { positions, indices }] of byKind) {
+        const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        geometry.setIndex(indices);
+        geometry.computeVertexNormals();
+        const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color: parkPalette[kind], side: THREE.DoubleSide }));
+        mesh.userData = { studyGeometry: true, studyMaterial: true };
+        currentGroup.add(mesh);
+      }
+      addParkObjects(currentGroup, displayedParks.values(), sample);
     }
     for (const [id, config] of state.context3D.generated ? Object.entries(state.placed) : []) {
       const item = placementFor(id, config);
@@ -1088,20 +1439,26 @@ async function run(model, partition, arenaText) {
       pivot.position.set(item.x, item.y, item.z);
       if (item.asset) {
         const geometry = item.asset.source.clone(true);
-        const material = new THREE.MeshLambertMaterial({ color: item.color, side: THREE.DoubleSide });
+        const style = state.appearance.programs[cellUse(id)];
+        const material = new THREE.MeshLambertMaterial({ color: style.color, map: textureFor(style), side: THREE.DoubleSide });
         geometry.traverse(node => { if (node.isMesh) node.material = material; });
         geometry.userData.studyMaterial = true;
         geometry.material = material;
-        geometry.scale.setScalar(item.scale);
+        geometry.scale.set(...item.scaleVector);
         pivot.add(geometry);
       } else {
         const polygon = Array.from({ length: 44 }, (_, index) => {
           const angle = index / 44 * Math.PI * 2;
           return { x: Math.cos(angle) * item.w / 2, z: Math.sin(angle) * item.d / 2, roof: item.height };
         });
-        addSoftMass({ x: 0, y: 0, z: 0, color: item.color, polygon, holes: [] }, pivot);
+        addSoftMass({ x: 0, y: 0, z: 0, color: item.color, polygon, holes: [] }, pivot, state.appearance.programs[cellUse(id)]);
       }
       currentGroup.add(pivot);
+      if (item.plinth > .05) {
+        const base = new THREE.Mesh(new THREE.BoxGeometry(item.w*.76,item.plinth,item.d*.76),new THREE.MeshLambertMaterial({color:'#927e78'}));
+        base.position.set(item.x,item.y-item.plinth/2,item.z);base.rotation.y=item.rotation;
+        base.userData={studyGeometry:true,studyMaterial:true};currentGroup.add(base);
+      }
       if (item.plaza.length) {
         const vertices = item.plaza.flatMap(point => [point.x, sample(point.x, point.z, item.grade) + .18, point.z]);
         const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
@@ -1115,13 +1472,15 @@ async function run(model, partition, arenaText) {
       marker.position.set(item.entrance.x, item.y + 1.5, item.entrance.z);
       marker.userData = { studyGeometry: true, studyMaterial: true };
       currentGroup.add(marker);
-      if (item.node && state.context3D.routes) addPath({ ...item.entrance, y: item.y }, item.node, '#f1c77a');
+      const target=item.node??item.pathEntry;
+      if (target && state.context3D.routes) addPath({ ...item.entrance, y: item.y }, target, '#f1c77a');
     }
     for (const { a, b, tier } of state.context3D.routes ? graph.guides : []) {
       if (!graph.grounds[tier].visible) continue;
       const ground = graph.grounds[tier];
-      addGroundStrip(a, b, tiers[tier].color, ground);
-      addPath(a, b, tiers[tier].color, ground);
+      const style = state.appearance.paths[tier];
+      addGroundStrip(a, b, style, ground);
+      addPath(a, b, style.color, ground);
     }
     for (const connection of state.context3D.routes ? graph.connections.filter(item => !item.automatic && item.valid) : []) {
       if (graph.grounds[connection.a.tier].visible && graph.grounds[connection.b.tier].visible) addPath(connection.a, connection.b, '#362238');
@@ -1143,7 +1502,7 @@ async function run(model, partition, arenaText) {
       line.renderOrder = 5;
       currentGroup.add(line);
     }
-    function addGroundStrip(a, b, color, ground) {
+    function addGroundStrip(a, b, style, ground) {
       const run = meters(a, b);
       if (run < .1) return;
       const xShift = (b.z - a.z) / run * ground.width / 2;
@@ -1161,17 +1520,22 @@ async function run(model, partition, arenaText) {
         if (i < count) triangles.push(left, left + 1, left + 2, left + 1, left + 3, left + 2);
       }
       const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+      const uv = [];
+      for (let i = 0; i < vertices.length; i += 3) uv.push(vertices[i] / 6, vertices[i + 2] / 6);
+      geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
       geometry.setIndex(triangles);
       geometry.computeVertexNormals();
-      const strip = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity: .66 }));
+      const strip = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color: style.color, map: textureFor(style), side: THREE.DoubleSide, transparent: true, opacity: .66 }));
       strip.userData = { studyGeometry: true, studyMaterial: true };
       currentGroup.add(strip);
     }
     if (selected) {
-      const cell = cells.get(selected);
-      const points = cell.rings.flatMap(ring => ring.flatMap((point, index) => {
-        return [point, ring[(index + 1) % ring.length]].map(([x, z]) => new THREE.Vector3(x, sample(x, z, cell.y) + .6, z));
-      }));
+      const ids = [selected, ...(mode === 'building' ? state.placed[selected]?.siteCells ?? [] : [])];
+      const points = ids.flatMap(id => {
+        const cell = cells.get(id);
+        return cell.rings.flatMap(ring => ring.flatMap((point, index) =>
+          [point, ring[(index + 1) % ring.length]].map(([x, z]) => new THREE.Vector3(x, sample(x, z, cell.y) + .6, z))));
+      });
       const geometry = new THREE.BufferGeometry().setFromPoints(points);
       const outline = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: '#ffed70', depthTest: false, depthWrite: false }));
       outline.userData = { studyGeometry: true, studyMaterial: true };
@@ -1179,16 +1543,28 @@ async function run(model, partition, arenaText) {
       currentGroup.add(outline);
     }
     $('selection-marker').hidden = !selected;
-    if (selected) $('selection-name').textContent = cells.get(selected).label + ' · ' + parcelUses[cellUse(selected)][0];
+    if (selected) {
+      const placed = mode === 'building' && state.placed[selected];
+      $('selection-name').textContent = placed ? buildingName(placed) : cells.get(selected).label + ' · ' + parcelUses[cellUse(selected)][0];
+      $('frame-cell').textContent = placed ? 'Frame building' : 'Frame parcel';
+    }
     view3D.setStudyObjects(currentGroup);
   }
 
   function refresh(persist = false) {
     graph = buildLayeredNetwork(state, sample);
     displayed = new Map();
+    displayedParks = new Map();
     for (const [id, cell] of cells) {
       if (!hasMassing(id)) continue;
       const config = effectiveRules(id);
+      if (config.layout === 'park') {
+        const seed = config.seed ^ config.parkSeed;
+        const key = [config.parkTheme, config.parkDensity, seed].join('/');
+        if (parkCache.get(id)?.key !== key) parkCache.set(id, { key, ...generatePark(cell, config.parkTheme, config.parkDensity, seed) });
+        displayedParks.set(id, parkCache.get(id));
+        continue;
+      }
       const key = JSON.stringify(config);
       if (massingCache.get(id)?.key !== key) massingCache.set(id, { key, ...generateMassing(cell, config, sample, parcelUses) });
       const { masses } = massingCache.get(id);
@@ -1212,8 +1588,10 @@ async function run(model, partition, arenaText) {
     rebuild3D();
     if (mode === 'drawing' && drawingTab === 'sheets') sheets?.project();
     $('apply-tier').disabled = $('delete-edge').disabled = edgeSelection === null || !state.edges[edgeSelection];
-    const tight = [...cells.keys()].filter(id => hasMassing(id) && !displayed.has(id)).length;
+    const tight = [...cells.keys()].filter(id => hasMassing(id) && !displayed.has(id) && !displayedParks.has(id)).length;
+    $('park-legend').hidden = !displayedParks.size;
     $('readout').textContent = state.edges.length + ' segments · ' + displayed.size + ' populated cells'
+      + (displayedParks.size ? ' · ' + displayedParks.size + ' parks' : '')
       + (tight ? ' · ' + tight + ' with no fit' : '') + ' · ' + Object.keys(state.placed).length + ' landmarks';
     if (persist) stash();
   }
@@ -1221,7 +1599,7 @@ async function run(model, partition, arenaText) {
   function setView(next) {
     if (next === '3d') cancelMergePick();
     view = next;
-    $('plan-stage').hidden = view !== 'plan' || (mode === 'drawing' && drawingTab === 'sheets');
+    $('plan-stage').hidden = view !== 'plan' || (mode === 'drawing' && drawingTab !== 'diagram');
     $('stage').hidden = view !== '3d';
     $('model-layers').hidden = view !== '3d';
     $('plan-view').setAttribute('aria-pressed', view === 'plan');
@@ -1308,6 +1686,7 @@ async function run(model, partition, arenaText) {
     if (spec.layers.study) {
       for (const forms of displayed.values()) for (const item of forms) solid(item, 'study');
       for (const item of spans) if (!item.error) solid(item, 'study');
+      for (const park of displayedParks.values()) for (const { positions, indices } of parkSurfaces(park, sample)) addMesh(positions, indices, 'study');
     }
     if (spec.layers.landmarks) for (const [id, config] of Object.entries(state.placed)) {
       const item = placementFor(id, config);
@@ -1318,7 +1697,7 @@ async function run(model, partition, arenaText) {
       }
       const root = new THREE.Group();
       const instance = item.asset.source.clone(true);
-      instance.scale.setScalar(item.scale);
+      instance.scale.set(...item.scaleVector);
       root.position.set(item.x,item.y,item.z);
       root.rotation.y=item.rotation;
       root.add(instance);
@@ -1340,15 +1719,62 @@ async function run(model, partition, arenaText) {
     return result;
   }
 
+  function syncStudio(force = false) {
+    if (!studioFrame || !studioReady) return;
+    const scope = frame3D === 'site' ? 'site' : 'project';
+    const revision = scope + ':' + designRevision;
+    if (!force && revision === lastStudioSync) return;
+    const layers = { study:true,landmarks:true,massing:true,detail:true,parcels:true,network:true,routes:true,terrain:true,context:true };
+    $('studio-status').textContent = 'Preparing the current design…';
+    const inks = {study:'#80517d',landmarks:'#ba7d51',massing:'#8f7d83',detail:'#74657d',parcels:'#ad8192',
+      network:'#787db2',routes:'#63559e',terrain:'#b2afa2',context:'#aaa4a0'};
+    const meshes = drawingSnapshot({ scope, layers }).map(mesh => ({
+      ...mesh, label: ({study:'Study massing',landmarks:'Landmark models',massing:'Maya massing',detail:'Maya building details',
+        parcels:'Colored cells',network:'Inherited paths',routes:'Study routes',terrain:'Terrain and river',context:'Existing buildings'})[mesh.group],
+      color: inks[mesh.group],
+    }));
+    studioFrame.contentWindow.postMessage({type:'mega-fawna:design',scope,meshes}, location.origin);
+    lastStudioSync = revision;
+  }
+
+  window.addEventListener('message', event => {
+    if (event.origin !== location.origin || event.source !== studioFrame?.contentWindow) return;
+    if (event.data?.type === 'mega-fawna:drawing-online') {
+      studioReady = true;
+      if (mode === 'drawing' && drawingTab === 'studio') syncStudio();
+    } else if (event.data?.type === 'mega-fawna:drawing-ready') {
+      $('studio-status').textContent = '';
+    } else if (event.data?.type === 'mega-fawna:drawing-error') {
+      $('studio-status').textContent = 'Could not sync the design. Open a model in Drawing Studio or retry.';
+      lastStudioSync = '';
+    }
+  });
+
   function showDrawingTab(tab) {
     drawingTab = tab;
     const sheet = mode === 'drawing' && tab === 'sheets';
+    const studio = mode === 'drawing' && tab === 'studio';
     $('sheet-stage').hidden = $('sheet-controls').hidden = !sheet;
-    $('diagram-controls').hidden = sheet;
-    $('map-framing').hidden = sheet;
-    $('plan-stage').hidden = sheet || view !== 'plan';
-    $('plan-view').setAttribute('aria-pressed', !sheet && view === 'plan');
+    $('studio-stage').hidden = !studio;
+    $('draw-tools').hidden = mode !== 'drawing' || studio;
+    $('diagram-controls').hidden = sheet || studio;
+    $('map-framing').hidden = sheet || studio;
+    $('sync-studio').hidden = !studio;
+    $('map-footer').hidden = studio;
+    document.querySelector('.plan-workspace').classList.toggle('studio-open', studio);
+    $('plan-stage').hidden = sheet || studio || view !== 'plan';
+    $('plan-view').setAttribute('aria-pressed', !sheet && !studio && view === 'plan');
     $('open-sheets').setAttribute('aria-pressed', sheet);
+    $('open-studio').setAttribute('aria-pressed', studio);
+    if (studio) {
+      if (!studioFrame) {
+        studioFrame = document.createElement('iframe');
+        studioFrame.title = 'Mega Fawna Drawing Studio';
+        studioFrame.src = './drawing-studio/index.html?embedded=1';
+        $('studio-stage').append(studioFrame);
+        $('studio-status').textContent = 'Opening Drawing Studio…';
+      } else syncStudio();
+    }
     if (sheet) {
       sheetsLoading ??= import('./drawing-sheets.mjs').then(module => {
         sheets = module.mountSheets($('sheet-stage'), $('sheet-controls'), drawingSnapshot);
@@ -1378,9 +1804,10 @@ async function run(model, partition, arenaText) {
   }
 
   function instruction() {
-    $('instruction').textContent = pickingMerge ? 'Select a highlighted neighbor. Escape cancels.' : mode === 'drawing'
+    $('instruction').textContent = buildingPicker ? 'Click cells to add or remove them. Gold cells belong to the site.'
+      : pickingMerge ? 'Select a highlighted neighbor. Escape cancels.' : mode === 'drawing'
       ? drawingTab === 'sheets' ? 'Drag to position the drawing on the sheet.' : addingNote ? 'Click to anchor the callout.' : 'Plan diagram · zoom or drag to compose.'
-      : tool === 'network'
+      : mode === 'building' ? 'Place a major building or click an existing building to edit it.' : tool === 'network'
         ? tracing ? 'Trace points or click an existing junction. Escape ends the path.' : 'Trace a path or choose a junction to edit.'
         : 'Click or select a parcel to start. Drag to pan.';
   }
@@ -1393,7 +1820,26 @@ async function run(model, partition, arenaText) {
     showFill(effectiveRules(selected, fillDraft));
     refresh(true);
   });
-  $('landmark').addEventListener('change', updateAsset);
+  for (const [id, name] of [['cell-layout', 'layout'], ['cell-park-theme', 'parkTheme'], ['cell-park-density', 'parkDensity']]) {
+    $(id).addEventListener('change', event => {
+      if (!selected) return;
+      const wasPopulated = hasMassing(selected);
+      const value = event.target.type === 'range' ? event.target.valueAsNumber : event.target.value;
+      if (value === '') delete fillDraft[name];
+      else fillDraft[name] = value;
+      if (wasPopulated) state.fills[selected] = { ...fillDraft };
+      if (effectiveRules(selected, fillDraft).layout === 'massing') showFill(effectiveRules(selected, fillDraft));
+      refresh(wasPopulated);
+      saveWorkspace();
+    });
+  }
+  $('placed-building').addEventListener('change', event => selectCell(event.target.value));
+  $('poi-name').addEventListener('change', event => {
+    if (!state.placed[selected]) return;
+    state.placed[selected].poi = event.target.value.trim().slice(0,70);
+    updateNodes();
+    refresh(true);
+  });
   $('populate').addEventListener('click', () => {
     if (!selected) return;
     state.fills[selected] = { ...fillDraft };
@@ -1427,11 +1873,38 @@ async function run(model, partition, arenaText) {
     state.site.enabled = event.target.checked;
     refresh(true);
   });
+  $('appearance-family').addEventListener('change', updateAppearance);
+  $('appearance-group').addEventListener('change', updateAppearance);
+  $('appearance-scale').addEventListener('input', event => {
+    $('appearance-scale-value').textContent = event.target.value + ' m';
+  });
+  for (const name of ['color', 'texture', 'scale']) {
+    $('appearance-' + name).addEventListener('change', event => {
+      const style = state.appearance[$('appearance-family').value][$('appearance-group').value];
+      style[name] = name === 'scale' ? event.target.valueAsNumber : event.target.value;
+      updateAppearance();
+      refresh(true);
+    });
+  }
   $('rule-scope').addEventListener('change', updateRules);
   $('rule-fill').addEventListener('change', event => {
     const scope = $('rule-scope').value;
     if (scope === 'site') return;
     (state.programRules[scope] ??= {}).enabled = event.target.checked;
+    refresh(true);
+  });
+  for (const [id, name] of [['program-layout', 'layout'], ['program-park-theme', 'parkTheme'], ['program-park-density', 'parkDensity']]) {
+    $(id).addEventListener('change', event => {
+      const program = state.programRules.public ??= {};
+      program[name] = event.target.type === 'range' ? event.target.valueAsNumber : event.target.value;
+      if (name === 'layout' && program.layout === 'park') program.enabled = true;
+      updateRules();
+      refresh(true);
+    });
+  }
+  $('shuffle-parks').addEventListener('click', () => {
+    const program = state.programRules.public ??= {};
+    program.parkSeed = (program.parkSeed ?? 0) % 2147483647 + 1;
     refresh(true);
   });
   $('reset-program').addEventListener('click', () => {
@@ -1442,12 +1915,45 @@ async function run(model, partition, arenaText) {
     updateRules();
     refresh(true);
   });
+  const newAssetId = () => 'obj-' + crypto.randomUUID();
+  let replacingBuilding = '';
+  $('start-building').addEventListener('click', () => {
+    replacingBuilding = '';
+    showBuildingMessage('');
+    $('obj-file').click();
+  });
+  $('use-arena').addEventListener('click', () => {
+    modelRead++;
+    const source = state.assets.arena ? { text: arenaText, name: 'Arena.obj' } : null;
+    pickBuildingSite({ kind: source ? newAssetId() : 'arena', name: 'Arena.obj · supplied model', title: 'Arena', source, parsed: arena, picked: new Set() });
+  });
+  $('building-site-pick').addEventListener('click', () => {
+    const item = state.placed[selected];
+    if (item) pickBuildingSite({ anchor: selected, title: buildingName(item), name: buildingName(item), picked: new Set([selected, ...item.siteCells ?? []]) });
+  });
+  $('building-site-clear').addEventListener('click', () => {
+    buildingPicker.picked = new Set(buildingPicker.anchor ? [buildingPicker.anchor] : []);
+    updateBuildingPicker();
+    draw();
+  });
+  $('site-cell-choice').addEventListener('change', updateBuildingPicker);
+  $('site-cell-toggle').addEventListener('click', () => toggleSiteCell($('site-cell-choice').value));
+  $('cancel-building').addEventListener('click', closeBuildingPicker);
   $('place').addEventListener('click', () => {
-    if (!selected) return;
-    const kind = $('landmark').value;
-    state.placed[selected] = freshPlacement(kind);
-    showPlacement(state.placed[selected]);
-    updateNodes();
+    if (!buildingPicker?.picked.size) return;
+    const { anchor, kind, parsed, picked, source, title } = buildingPicker;
+    const [first, ...extras] = picked;
+    if (anchor) {
+      state.placed[anchor].siteCells = extras;
+    } else {
+      if (source) {
+        state.assets[kind] = source;
+        assets.set(kind, { text: source.text, parsed });
+      }
+      state.placed[first] = newBuildingPlacement(first, extras, kind, $('building-name').value.trim() || title);
+    }
+    closeBuildingPicker();
+    selectCell(first);
     refresh(true);
   });
   $('fit-model').addEventListener('click', () => {
@@ -1458,7 +1964,10 @@ async function run(model, partition, arenaText) {
     refresh(true);
   });
   $('remove-model').addEventListener('click', () => {
+    const kind = state.placed[selected]?.kind;
     delete state.placed[selected];
+    discardUnusedAsset(kind);
+    if (walk?.to === 'landmark:' + selected) walk = state.walk = null;
     updateNodes();
     refresh(true);
   });
@@ -1472,26 +1981,50 @@ async function run(model, partition, arenaText) {
     state.placed[selected].keepMassing = event.target.checked;
     refresh(true);
   });
-  $('replace-model').addEventListener('click', () => $('obj-file').click());
+  function discardUnusedAsset(kind) {
+    if (kind?.startsWith('obj-') && !Object.values(state.placed).some(item => item.kind === kind)) {
+      delete state.assets[kind];
+      assets.delete(kind);
+    }
+  }
+
+  $('replace-model').addEventListener('click', () => {
+    replacingBuilding = selected;
+    showBuildingMessage('');
+    $('obj-file').click();
+  });
   $('obj-file').addEventListener('change', async event => {
     const file = event.target.files[0];
-    const kind = $('landmark').value;
+    const target = replacingBuilding;
+    const read = ++modelRead;
     event.target.value = '';
     if (!file) return;
     try {
+      if (!/\.obj$/i.test(file.name)) throw new Error('Choose a Wavefront OBJ file.');
       if (file.size > 12_000_000) throw new Error('Choose an OBJ smaller than 12 MB.');
+      showBuildingMessage('Reading ' + file.name + '…');
       const text = await file.text();
-      const parsed = parseArena(text);
-      state.assets[kind] = { name: file.name, text };
-      assets.set(kind, { text, parsed });
-      if (state.placed[selected]?.kind === kind) {
-        fitPlacement(state.placed[selected]);
-        showPlacement(state.placed[selected]);
+      if (read !== modelRead || mode !== 'building') return;
+      const parsed = parseBuildingObj(text);
+      const kind = newAssetId();
+      const source = { name: file.name.slice(0, 180), text };
+      const title = buildingFileName(file.name);
+      if (!target) {
+        pickBuildingSite({ kind, name: source.name, title, source, parsed, picked: new Set() });
+      } else if (state.placed[target]) {
+        const item = state.placed[target];
+        const previous = item.kind;
+        item.poi ||= buildingName(item);
+        item.kind = kind;
+        state.assets[kind] = source;
+        assets.set(kind, { text, parsed });
+        discardUnusedAsset(previous);
+        selectCell(target);
+        refresh(true);
+        showBuildingMessage('Replaced with ' + source.name + '.');
       }
-      updateAsset();
-      refresh(true);
     } catch (error) {
-      $('status').textContent = error.message;
+      if (read === modelRead) showBuildingMessage(error.message);
     }
   });
 
@@ -1502,6 +2035,8 @@ async function run(model, partition, arenaText) {
     $('parcels-panel').hidden = tool !== 'parcels';
     $('rules-panel').hidden = tool !== 'rules';
     $('network-panel').hidden = tool !== 'network';
+    $('appearance-panel').hidden = tool !== 'appearance';
+    if (tool === 'appearance') updateAppearance();
     if (tool === 'parcels' && selected) showFill(effectiveRules(selected, fillDraft));
     if (tool === 'rules') updateRules();
     if (tool === 'network') { compareWalks(); updateTransfers(); }
@@ -1510,6 +2045,7 @@ async function run(model, partition, arenaText) {
   });
   for (const button of document.querySelectorAll('[data-mode]')) button.addEventListener('click', () => {
     cancelMergePick();
+    closeBuildingPicker();
     mode = button.dataset.mode;
     addingNote = false;
     $('add-note').setAttribute('aria-pressed', 'false');
@@ -1518,9 +2054,18 @@ async function run(model, partition, arenaText) {
     $('draw-tools').hidden = mode !== 'drawing';
     $('model-view').hidden = mode === 'drawing';
     $('open-sheets').hidden = mode !== 'drawing';
+    $('open-studio').hidden = mode !== 'drawing';
+    $('design-tools').hidden = mode !== 'development';
+    $('building-panel').hidden = mode !== 'building';
     $('plan-view').textContent = mode === 'drawing' ? 'Plan diagram' : 'Plan';
-    $('mode-caption').textContent = mode === 'drawing' ? 'Compose and export a presentation plan' : 'Edit parcels and test pedestrian routes';
-    setView('plan');
+    $('mode-caption').textContent = mode === 'drawing' ? 'Project drawings and export sheets'
+      : mode === 'building' ? 'Place models, develop their form, and connect entrances' : 'Edit parcels and test pedestrian routes';
+    if (mode === 'building') {
+      document.querySelector('[data-tool="parcels"]').click();
+      $('parcels-panel').hidden = true;
+      selectCell(buildingOwner(selected) ?? '');
+    } else if (mode === 'development') $('parcels-panel').hidden = tool !== 'parcels';
+    setView(mode === 'building' ? '3d' : 'plan');
     showDrawingTab(drawingTab);
     setTracing(false);
   });
@@ -1529,6 +2074,9 @@ async function run(model, partition, arenaText) {
     if (mode === 'drawing') showDrawingTab('diagram');
   });
   $('open-sheets').addEventListener('click', () => showDrawingTab('sheets'));
+  $('open-studio').addEventListener('click', () => showDrawingTab('studio'));
+  $('sync-studio').addEventListener('click', () => syncStudio(true));
+  $('edit-building').addEventListener('click', () => document.querySelector('[data-mode="building"]').click());
   $('model-view').addEventListener('click', () => setView('3d'));
   for (const [id, group, label] of sceneLayers) {
     const button = Object.assign(document.createElement('button'), { type: 'button', id, textContent: label });
@@ -1541,15 +2089,17 @@ async function run(model, partition, arenaText) {
   $('frame-cell').addEventListener('click', () => {
     const cell = cells.get(selected);
     if (!cell || !view3D) return;
-    const [x0, z0, x1, z1] = cell.box;
-    const heights = cell.rings.flat().map(([x, z]) => sample(x, z, cell.y));
-    const box = new THREE.Box3(new THREE.Vector3(x0, Math.min(...heights), z0), new THREE.Vector3(x1, Math.max(...heights), z1));
+    const placed = mode === 'building' && state.placed[selected];
+    const site = [cell, ...(placed?.siteCells ?? []).map(id => cells.get(id))];
+    const box = new THREE.Box3();
+    for (const piece of site) for (const ring of piece.rings) for (const [x, z] of ring) {
+      box.expandByPoint(new THREE.Vector3(x, sample(x, z, piece.y), z));
+    }
     const masses = displayed.get(selected) ?? [];
     for (const block of masses) box.max.y = Math.max(box.max.y, block.y + block.height);
-    const placed = state.placed[selected];
     if (placed) {
       const position = placementFor(selected, placed);
-      box.max.y = Math.max(box.max.y, position.y + position.height);
+      for (const point of position.polygon) box.expandByPoint(new THREE.Vector3(point.x, position.y + position.height, point.z));
     }
     box.expandByVector(new THREE.Vector3(10, 4, 10));
     view3D.setView('axo', frame3D, box);
@@ -1595,6 +2145,11 @@ async function run(model, partition, arenaText) {
     const { target, moved } = gesture;
     gesture = null;
     if (moved) return;
+    if (buildingPicker) {
+      const id = target.closest('[data-site-target]')?.dataset.siteTarget;
+      if (id) toggleSiteCell(id);
+      return;
+    }
     if (pickingMerge) {
       const candidate = target.closest('[data-merge-target]')?.dataset.mergeTarget;
       if (candidate) mergeWith(candidate);
@@ -1654,8 +2209,16 @@ async function run(model, partition, arenaText) {
   });
   map.addEventListener('pointercancel', () => { gesture = null; });
   map.addEventListener('keydown', event => {
+    if (!['Enter', ' '].includes(event.key)) return;
+    const siteId = event.target.closest('[data-site-target]')?.dataset.siteTarget;
+    if (siteId && buildingPicker) {
+      event.preventDefault();
+      toggleSiteCell(siteId);
+      [...map.querySelectorAll('[data-site-target]')].find(item => item.dataset.siteTarget === siteId)?.focus();
+      return;
+    }
     const id = event.target.closest('[data-merge-target]')?.dataset.mergeTarget;
-    if (!id || !['Enter', ' '].includes(event.key)) return;
+    if (!id) return;
     event.preventDefault();
     mergeWith(id);
   });
@@ -1737,6 +2300,7 @@ async function run(model, partition, arenaText) {
   $('clear-walk').addEventListener('click', () => { walk = state.walk = null; refresh(true); });
   window.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
+    closeBuildingPicker();
     cancelMergePick();
     if (tracing) setTracing(false);
     addingNote = false;
@@ -1828,12 +2392,14 @@ async function run(model, partition, arenaText) {
     if (!file) return;
     try {
       state = readStudy(JSON.parse(await file.text()), cells, legacyCenters);
+      closeBuildingPicker();
       assets.clear();
       edgeSelection = null;
       walk = state.walk;
       setTracing(false);
       updateDrawing();
       updateRules();
+      updateAppearance();
       updateGround();
       selectCell('');
       restoreWalkControls();
@@ -1846,12 +2412,18 @@ async function run(model, partition, arenaText) {
   const searchItems = [
     ['context-enabled', 'Fill the site', 'Site rules', 'rules', 'context populate all master plan'],
     ['rule-scope', 'Program rules', 'Site rules', 'rules', 'use category scope overrides'],
+    ['river-gradient', 'River height gradient', 'Site rules', 'rules', 'north south lower river waterfront height'],
     ['cell-use', 'Parcel program', 'Selected parcel', 'parcels', 'land use colour color'],
-    ['landmark', 'Place a landmark', 'Selected parcel', 'parcels', 'arena stadium casino residential tower obj import'],
-    ['replace-model', 'Import OBJ', 'Selected parcel', 'parcels', 'replace upload custom mesh'],
-    ['connection', 'Connect the entrance', 'Selected parcel', 'parcels', 'landmark threshold approach junction'],
+    ['cell-layout', 'Generate a park on this cell', 'Selected parcel', 'parcels', 'greenspace lawn playground fountain benches landscape'],
+    ['program-layout', 'Generate parks for public space', 'Site rules', 'parks', 'greenspace lawn playground fountain benches trees park mix'],
+    ['program-park-density', 'Park feature density', 'Site rules', 'parks', 'density playground fountain benches trees park mix'],
+    ['start-building', 'Place major building', 'Building Design', 'building', 'arena stadium casino residential tower obj import upload multi cell'],
+    ['building-site-pick', 'Edit building site cells', 'Building Design', 'building', 'footprint multiple cells parcels'],
+    ['replace-model', 'Import OBJ', 'Building Design', 'building', 'replace upload custom mesh'],
+    ['connection', 'Connect the entrance', 'Building Design', 'building', 'landmark threshold approach junction'],
     ['merge-apply', 'Merge cells', 'Selected cell', 'parcels', 'tunnel bridge join adjacent neighboring cell'],
     ['scene-layer-toggle', 'Scene layers', 'Masterplan 3D', 'scene', 'terrain buildings cells routes fauna visibility hide show'],
+    ['appearance-family', 'Color or texture', 'Appearance', 'appearance', 'hierarchy program style hatch massing path'],
     ['tier', 'Route hierarchy', 'Network', 'network', 'high moderate low trace tiers'],
     ['ground-tier', 'Network layers', 'Network', 'network', 'stack vertical horizontal elevated recessed underlying'],
     ['ground-visible', 'Show a network layer', 'Network', 'network', 'hide visibility tier isolate'],
@@ -1869,7 +2441,7 @@ async function run(model, partition, arenaText) {
     searchItems.push(['fill-fields-' + name, label, 'Selected parcel', 'parcels', keywords]);
   }
   for (const [name, [label]] of Object.entries(placementFields)) {
-    searchItems.push(['placement-fields-' + name, label, 'Landmark placement', 'parcels', 'arena casino tower ground entrance']);
+    searchItems.push(['placement-fields-' + name, label, 'Building Design', 'building', 'arena casino tower ground entrance']);
   }
   for (const [name, [label]] of Object.entries(mergeFields)) {
     searchItems.push(['merge-fields-' + name, label, 'Cell merge', 'parcels', 'tunnel overhead span bridge clearance']);
@@ -1900,6 +2472,7 @@ async function run(model, partition, arenaText) {
           document.querySelector('[data-mode="drawing"]').click();
           showDrawingTab('diagram');
         }
+        else if (panel === 'building') document.querySelector('[data-mode="building"]').click();
         else if (panel === 'scene') {
           if (mode !== 'development') document.querySelector('[data-mode="development"]').click();
           setView('3d');
@@ -1907,12 +2480,17 @@ async function run(model, partition, arenaText) {
         }
         else {
           if (mode !== 'development') document.querySelector('[data-mode="development"]').click();
-          document.querySelector('[data-tool="' + panel + '"]').click();
+          document.querySelector('[data-tool="' + (panel === 'parks' ? 'rules' : panel) + '"]').click();
+          if (panel === 'parks') {
+            $('rule-scope').value = 'public';
+            updateRules();
+          }
         }
         results.hidden = true;
         let target = $(id);
         if (panel === 'parcels' && !selected) target = $('cell');
-        else if (id.startsWith('placement-fields') && !state.placed[selected]) target = $('place');
+        else if (panel === 'building' && target.closest('[hidden]')) target = $('start-building');
+        else if (panel === 'parks' && target.closest('[hidden]')) target = $('program-layout');
         else if (target.closest('[hidden]') && id.startsWith('rule-fields')) target = $(/CourtDepth|courtDepth/.test(id) ? 'rule-fields-courtyards' : 'rule-fields-split');
         else if (target.closest('[hidden]') && id.startsWith('fill-fields')) target = $(/CourtDepth|courtDepth/.test(id) ? 'fill-fields-courtyards' : 'fill-fields-split');
         for (let parent = target.parentElement; parent; parent = parent.parentElement) if (parent.tagName === 'DETAILS') parent.open = true;
@@ -1954,6 +2532,7 @@ async function run(model, partition, arenaText) {
   updateDrawing();
   updateRules();
   updateGround();
+  updateAppearance();
   selectCell(restored.selected);
   restoreWalkControls();
   for (const id of workspaceInputs) {
@@ -1963,6 +2542,7 @@ async function run(model, partition, arenaText) {
   }
   updateRules();
   updateGround();
+  updateAppearance();
   if (selected && restored.fillDraft) {
     fillDraft = { ...fillDraft, ...restored.fillDraft };
     showFill(effectiveRules(selected, fillDraft));
@@ -1975,10 +2555,11 @@ async function run(model, partition, arenaText) {
     mergeDraft = { ...mergeDraft, ...restored.mergeDraft };
     showMerge(mergeDraft);
   }
-  document.querySelector('[data-tool="' + (['parcels', 'rules', 'network'].includes(restored.tool) ? restored.tool : 'parcels') + '"]').click();
+  document.querySelector('[data-tool="' + (['parcels', 'rules', 'network', 'appearance'].includes(restored.tool) ? restored.tool : 'parcels') + '"]').click();
   const entry = new URLSearchParams(location.search);
-  drawingTab = restored.drawingTab === 'diagram' ? 'diagram' : 'sheets';
+  drawingTab = ['diagram','sheets','studio'].includes(restored.drawingTab) ? restored.drawingTab : 'studio';
   if (entry.get('mode') === 'drawing' || (entry.get('view') !== '3d' && restored.mode === 'drawing')) document.querySelector('[data-mode="drawing"]').click();
+  else if (entry.get('mode') === 'building' || restored.mode === 'building') document.querySelector('[data-mode="building"]').click();
   else if (entry.get('view') === '3d' || restored.view === '3d') setView('3d');
   for (const item of document.querySelectorAll('.plan-tools summary')) {
     const id = item.closest('.plan-tools').id + '/' + (item.closest('[id]')?.id ?? '') + '/' + item.textContent;

@@ -11,8 +11,12 @@ const files = {
   '/plan-core.mjs': 'plan-core.mjs',
   '/cell-massing.mjs': 'cell-massing.mjs',
   '/drawing-sheets.mjs': 'drawing-sheets.mjs',
+  '/appearance.mjs': 'appearance.mjs',
+  '/brand.css': 'brand.css',
   '/sheet-geometry.mjs': 'sheet-geometry.mjs',
   '/fauna.mjs': 'fauna.mjs',
+  '/people.mjs': 'people.mjs',
+  '/parks.mjs': 'parks.mjs',
   '/vendor/clipper.mjs': 'vendor/clipper.mjs',
   '/data/path-cells.json': 'data/path-cells.json',
   '/data/arena.obj': 'data/arena.obj',
@@ -28,11 +32,16 @@ const files = {
   '/vendor/three.core.js': 'vendor/three.core.js',
   '/vendor/OrbitControls.js': 'vendor/OrbitControls.js',
 };
-const types = { html: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', json: 'application/json', obj: 'text/plain' };
+const types = {
+  html: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', json: 'application/json',
+  obj: 'text/plain', txt: 'text/plain', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', webmanifest: 'application/manifest+json',
+};
 
 const server = createServer(async (request, response) => {
   const pathname = new URL(request.url, 'http://localhost').pathname;
-  const file = Object.hasOwn(files, pathname) && files[pathname];
+  const drawingFile = /^\/drawing-studio\/(?:[\w.-]+\/)*[\w.-]+$/.test(pathname)
+    && pathname.slice(1).split('/').every(part => part !== '.' && part !== '..') ? pathname.slice(1) : false;
+  const file = Object.hasOwn(files, pathname) ? files[pathname] : drawingFile;
   if (!file) {
     response.writeHead(404).end();
     return;

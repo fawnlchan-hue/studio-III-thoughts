@@ -1,0 +1,4 @@
+:root { --bg:#f8f0e7; --paper:#fffaf5; --ink:#3b2843; --muted:#725980; --line:#ddcbdf; --accent:#663b75; }
+body.mega-fawna-embedded .app-header { background:#42284c; color:#fff2da; border-bottom:3px solid #eab65d; }
+body.mega-fawna-embedded .app-identity h1, body.mega-fawna-embedded .app-identity .sub { color:#fff2da; }
+body.mega-fawna-embedded .app-version, body.mega-fawna-embedded .file-menu-coffee { display:none; }

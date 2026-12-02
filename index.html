@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mega Fawna's Studio III | West Village</title>
-<link rel="stylesheet" href="./model.css"><link rel="stylesheet" href="./masterplan.css">
+<link rel="stylesheet" href="./model.css"><link rel="stylesheet" href="./masterplan.css"><link rel="stylesheet" href="./brand.css">
 <script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script>
 <script type="module" src="./masterplan.js"></script>
 </head>
@@ -11,7 +11,8 @@
 <header class="masthead">
   <div class="wordmark"><span class="monogram fauna-mark" aria-hidden="true">MF</span><div>Mega Fawna's Studio III</div></div>
   <nav aria-label="Workspace" class="workspace-tabs">
-    <button data-mode="development" aria-pressed="true">Design</button>
+    <button data-mode="development" aria-pressed="true">Masterplan</button>
+    <button data-mode="building" aria-pressed="false">Building Design</button>
     <button data-mode="drawing" aria-pressed="false">Drawing</button>
   </nav>
 </header>
@@ -32,7 +33,9 @@
       <div class="viewbar">
         <div class="views" aria-label="View">
           <button id="plan-view" aria-pressed="true">Plan</button><button id="model-view" aria-pressed="false">3D</button>
-          <button id="open-sheets" aria-pressed="false" hidden>Drawing sheets</button>
+          <button id="open-sheets" aria-pressed="false" hidden>Quick sheets</button>
+          <button id="open-studio" aria-pressed="false" hidden>Drawing Studio</button>
+          <button id="sync-studio" hidden>Sync design</button>
         </div>
         <div class="views" id="map-framing" aria-label="Framing">
           <button id="project">Project</button><button id="site">Site</button><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-out" aria-label="Zoom out">−</button>
@@ -44,6 +47,9 @@
       </div>
       <div id="plan-stage"><svg id="map" xmlns="http://www.w3.org/2000/svg" aria-label="Interactive West Village plan"></svg></div>
       <div id="sheet-stage" hidden aria-label="Architectural drawing sheet"></div>
+      <div id="studio-stage" hidden aria-label="Drawing Studio">
+        <span id="studio-status" role="status"></span>
+      </div>
       <div id="stage" hidden>
         <div id="selection-marker" class="selection-marker" hidden>
           <span id="selection-name"></span><button id="frame-cell">Frame parcel</button>
@@ -54,15 +60,30 @@
       </div>
     </section>
     <aside id="dev-tools" class="plan-tools" aria-label="Development tools">
-      <div class="views tool-switch" aria-label="Development panels"><button data-tool="parcels" aria-pressed="true">Parcels</button><button data-tool="rules" aria-pressed="false">Site rules</button><button data-tool="network" aria-pressed="false">Network</button></div>
+      <div id="design-tools" class="views tool-switch" aria-label="Design panels"><button data-tool="parcels" aria-pressed="true">Parcels</button><button data-tool="rules" aria-pressed="false">Site rules</button><button data-tool="network" aria-pressed="false">Network</button><button data-tool="appearance" aria-pressed="false">Appearance</button></div>
+      <div id="appearance-panel" hidden>
+        <h2>Appearance</h2>
+        <label for="appearance-family">Style by</label><select id="appearance-family"><option value="programs">Massing program</option><option value="paths">Path hierarchy</option></select>
+        <label for="appearance-group" id="appearance-label">Program</label><select id="appearance-group"></select>
+        <label for="appearance-color">Color</label><input id="appearance-color" type="color">
+        <label for="appearance-texture">Texture</label><select id="appearance-texture"></select>
+        <label for="appearance-scale">Pattern repeat <output id="appearance-scale-value"></output></label>
+        <input id="appearance-scale" type="range" min="1" max="30" step="1">
+      </div>
       <div id="parcels-panel">
         <h2>Cell study</h2>
         <label for="cell">Cell</label><select id="cell"><option value="">Choose a cell</option></select>
         <p class="hint" id="cell-summary">Select a colored area between paths.</p>
         <div id="cell-controls" hidden>
+          <div id="masterplan-cell-controls">
           <label for="cell-use">Parcel program</label><select id="cell-use"></select>
-          <details open><summary>Populate with massing</summary>
+          <label for="cell-layout">Development type</label><select id="cell-layout"><option value="">Use site / program rules</option><option value="massing">Building massing</option><option value="park">Generative park</option></select>
+          <details open><summary id="populate-cell-title">Populate with massing</summary>
             <div id="fill-fields"></div>
+            <div id="cell-park-fields" hidden>
+              <label for="cell-park-theme">Park mix</label><select id="cell-park-theme"></select>
+              <label for="cell-park-density">Park feature density</label><input type="range" id="cell-park-density" min="20" max="100" step="5">
+            </div>
             <div class="actions"><button id="populate" class="primary">Populate cell</button><button id="shuffle">New variation</button><button id="clear-fill">Clear massing</button></div>
             <button id="inherit-fill" class="text-button">Use site / program rules</button>
           </details>
@@ -73,18 +94,39 @@
             <ul id="cell-merges" class="cell-merges" aria-label="Saved merges"></ul>
             <details><summary>Span settings</summary><div id="merge-fields"></div></details>
           </details>
-          <details open><summary>Place a landmark</summary>
-            <label for="landmark">Building</label><select id="landmark"></select>
-            <div class="actions"><button id="place" class="primary">Place on cell</button><button id="replace-model">Import OBJ</button><input id="obj-file" type="file" accept=".obj" hidden></div>
+          <div class="actions"><button id="edit-building">Edit building on this cell</button></div>
+          </div>
+        </div>
+      </div>
+      <div id="building-panel" hidden>
+        <h2>Building Design</h2>
+        <div id="building-start">
+          <div class="actions"><button id="start-building" class="primary">Place major building</button><button id="use-arena">Use supplied Arena</button></div>
+          <p class="hint">Upload one OBJ for the whole building, then choose its cells on the plan.</p>
+        </div>
+        <input id="obj-file" type="file" accept=".obj" hidden>
+        <p id="building-import-message" class="hint" role="status" hidden></p>
+        <section id="building-picker" class="building-picker" aria-label="Choose building site" hidden>
+          <h3 id="building-picker-title">Choose the building site</h3>
+          <p id="building-source" class="hint"></p>
+          <div id="building-name-row"><label for="building-name">Building name</label><input id="building-name" type="text" maxlength="70"></div>
+          <p id="building-site-count" class="hint" role="status"></p>
+          <label for="site-cell-choice">Find a cell</label><div class="actions"><select id="site-cell-choice"></select><button id="site-cell-toggle" type="button">Add cell</button></div>
+          <p class="hint">For a building that spans a path, include the bridge or opening in your OBJ.</p>
+          <div class="actions"><button id="place" class="primary">Place building</button><button id="building-site-clear">Clear cells</button><button id="cancel-building">Cancel</button></div>
+        </section>
+        <div id="building-edit">
+          <label for="placed-building">Buildings on the site</label><select id="placed-building"></select>
+          <div id="placement" hidden>
+            <label for="poi-name">Point of interest name</label><input id="poi-name" type="text" maxlength="70">
             <p id="asset-info" class="hint"></p>
-            <div id="placement" hidden>
-              <div id="placement-fields"></div>
-              <label for="connection">Entrance connects to</label><select id="connection"></select>
-              <label class="check"><input type="checkbox" id="keep-massing"> Keep generated massing</label>
-              <p id="placement-info" class="hint"></p>
-              <div class="actions"><button id="fit-model">Fit to parcel</button><button id="remove-model">Remove placement</button></div>
-            </div>
-          </details>
+            <p id="placement-info" class="hint"></p>
+            <div class="actions"><button id="building-site-pick">Edit site cells</button><button id="fit-model">Fit to site</button><button id="replace-model">Replace OBJ</button></div>
+            <div id="placement-fields"></div>
+            <div id="building-connection"><label for="connection">Entrance connects to</label><select id="connection"></select></div>
+            <label class="check"><input type="checkbox" id="keep-massing"> Keep generated massing in the building site</label>
+            <button id="remove-model" class="text-button">Remove building</button>
+          </div>
         </div>
       </div>
       <div id="rules-panel" hidden>
@@ -92,12 +134,21 @@
         <label class="check"><input type="checkbox" id="context-enabled"> Fill the site</label>
         <label for="rule-scope">Edit rules for</label><select id="rule-scope"></select>
         <label class="check" id="rule-fill-row" hidden><input type="checkbox" id="rule-fill"> Populate this program</label>
+        <div id="park-program" hidden>
+          <label for="program-layout">Development type</label><select id="program-layout"><option value="massing">Building massing</option><option value="park">Generative parks</option></select>
+          <div id="program-park-fields" hidden>
+            <label for="program-park-theme">Park mix</label><select id="program-park-theme"></select>
+            <label for="program-park-density">Park feature density</label><input type="range" id="program-park-density" min="20" max="100" step="5">
+            <button id="shuffle-parks">Regenerate park layouts</button>
+          </div>
+        </div>
         <div id="rule-fields"></div>
         <button id="reset-program" class="text-button" hidden>Use site parameters</button>
         <p class="hint">Settings pass from the site to each program, then to parcels. Site changes still reach settings you haven’t overridden.</p>
       </div>
       <div id="network-panel" hidden>
         <h2>Pedestrian network</h2>
+        <details id="building-points-panel" hidden><summary>Building points of interest</summary><ul id="building-points" class="cell-merges"></ul></details>
         <label for="tier">Route hierarchy</label><select id="tier"></select>
         <div class="actions"><button id="trace" class="primary" aria-pressed="false">Trace path</button><button id="undo-route">Undo segment</button><button id="apply-tier" disabled>Set selected tier</button><button id="delete-edge" disabled>Delete selected</button></div>
         <p class="hint">Click points along the Maya network guide. Click a junction to join it. End the path before starting another.</p>
@@ -136,6 +187,7 @@
         </details>
       </div>
       <section class="legend-panel"><h2>Parcel programs</h2><ul id="plan-legend"></ul></section>
+      <details id="park-legend" hidden><summary>Park features</summary><ul id="park-legend-items"></ul></details>
     </aside>
     <aside id="draw-tools" class="plan-tools" aria-label="Drawing tools" hidden>
       <div id="sheet-controls" hidden></div>

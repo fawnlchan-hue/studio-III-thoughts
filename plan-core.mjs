@@ -97,11 +97,14 @@ export const landmarks = {
 
 export const fillDefaults = {
   use: 'residential', envelope: 'contour', split: 'continuous', density: 4,
-  setback: 1, occupancy: 100, roundness: 1.6, courtyards: 'none', courtDepth: 9, moduleCourtDepth: 4,
+  setback: 1, occupancy: 100, roundness: 1.6, pieceRoundness: 1.05, courtyards: 'none', courtDepth: 9, moduleCourtDepth: 4,
   turn: 0, bend: 26, seam: 1.5, diversity: 35, seed: 1,
   height: 12, heightVariation: 25, depthProfile: 'crest', roofFlow: 45,
 };
-export const landmarkDefaults = { kind: 'arena', rotation: 0, scale: 100, x: 0, z: 0, entrance: 0, forecourt: 7, frontage: 14, connection: '' };
+export const landmarkDefaults = {
+  kind:'arena', rotation:0, scale:100, widthScale:100, depthScale:100, heightScale:100,
+  x:0, z:0, ground:'terrain', baseShift:0, access:'auto', entrance:0, forecourt:7, frontage:14, connection:'',
+};
 export const meters = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
 export function trianglesOf(object) {
@@ -148,6 +151,31 @@ export function terrainSampler(model) {
     }
     return top === -Infinity ? fallback : top;
   };
+}
+
+export function riverProximity(model, cells) {
+  const triangles = model.objects.filter(object => object.group === 'river').flatMap(trianglesOf);
+  if (!triangles.length) return new Map();
+  function distanceToEdge(x, z, ax, az, bx, bz) {
+    const dx = bx - ax, dz = bz - az;
+    const length = dx * dx + dz * dz;
+    const t = length ? Math.max(0, Math.min(1, ((x-ax)*dx + (z-az)*dz) / length)) : 0;
+    return Math.hypot(x-ax-t*dx, z-az-t*dz);
+  }
+  const distances = new Map();
+  for (const [id, cell] of cells) {
+    const { x, z } = cell.center;
+    let closest = Infinity;
+    for (const triangle of triangles) {
+      if (heightIn(triangle, x, z) !== undefined) { closest = 0; break; }
+      const [ax,,az,bx,,bz,cx,,cz] = triangle.p;
+      closest = Math.min(closest, distanceToEdge(x,z,ax,az,bx,bz), distanceToEdge(x,z,bx,bz,cx,cz), distanceToEdge(x,z,cx,cz,ax,az));
+    }
+    distances.set(id, closest);
+  }
+  const values = [...distances.values()];
+  const low = Math.min(...values), high = Math.max(...values);
+  return new Map([...distances].map(([id, distance]) => [id, 1 - (distance-low) / Math.max(1, high-low)]));
 }
 
 export function footprint(x, z, w, d, rotation = 0) {

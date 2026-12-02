@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import { createFauna } from './fauna.mjs';
+import { createPeople } from './people.mjs';
 
 export const groups = {
   massing: 'Proposed massing',
@@ -44,7 +45,13 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
 
   const scene = new THREE.Scene();
   const fauna = roamingTracks.length ? createFauna(data, roamingTracks) : null;
+  const people = roamingTracks.length ? createPeople(data, roamingTracks) : null;
+  renderer.domElement.dataset.fauna = fauna?.group.userData.population ?? 0;
+  renderer.domElement.dataset.riverGuests = fauna?.group.userData.riverGuests?.join(', ') ?? '';
+  renderer.domElement.dataset.people = people?.group.userData.population ?? 0;
+  renderer.domElement.dataset.bicycles = people?.group.userData.bicycles ?? 0;
   if (fauna) scene.add(fauna.group);
+  if (people) scene.add(people.group);
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 12000);
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = false;
@@ -68,6 +75,11 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
     const anchor = geometry.boundingBox.getCenter(new THREE.Vector3());
     anchor.y = geometry.boundingBox.min.y;
     geometry.translate(-anchor.x, -anchor.y, -anchor.z);
+    if (object.group === 'network') {
+      const uv = [];
+      for (let i = 0; i < object.positions.length; i += 3) uv.push(object.positions[i] / 6, object.positions[i + 2] / 6);
+      geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    }
     const colors = [];
     const indices = [];
     const materials = object.parts.map((part, index) => {
@@ -128,26 +140,39 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
   }
   function moveFauna(time) {
     animalFrame = 0;
-    if (!fauna?.group.visible || stage.hidden || !stage.clientWidth || document.hidden || reducedMotion.matches) {
+    if (!(fauna?.group.visible || people?.group.visible) || stage.hidden || !stage.clientWidth || document.hidden || reducedMotion.matches) {
       lastAnimalFrame = 0;
       return;
     }
     if (!lastAnimalFrame || time - lastAnimalFrame >= 65) {
       wildlifeTime += lastAnimalFrame ? Math.min(.12, (time - lastAnimalFrame) / 1000) : 0;
       lastAnimalFrame = time;
-      fauna.step(wildlifeTime, true);
+      if (fauna?.group.visible) fauna.step(wildlifeTime, true);
+      if (people?.group.visible) people.step(wildlifeTime, true);
       repaint();
     }
     animalFrame = requestAnimationFrame(moveFauna);
   }
   function wakeFauna() {
-    if (fauna?.group.visible && !animalFrame) animalFrame = requestAnimationFrame(moveFauna);
+    if ((fauna?.group.visible || people?.group.visible) && !animalFrame) animalFrame = requestAnimationFrame(moveFauna);
   }
   function showFauna(visible) {
     if (!fauna) return;
     fauna.group.visible = visible;
     repaint();
     wakeFauna();
+  }
+  function showPeople(visible) {
+    if (!people) return;
+    people.group.visible = visible;
+    repaint();
+    wakeFauna();
+  }
+  function setCourtyardPaths(paths) {
+    if (!people) return;
+    people.setCourtyards(paths);
+    people.step(wildlifeTime, false);
+    repaint();
   }
   document.addEventListener('visibilitychange', wakeFauna);
   reducedMotion.addEventListener('change', wakeFauna);
@@ -241,8 +266,13 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
       mesh.rotation.y = THREE.MathUtils.degToRad(edit?.rotation ?? 0);
       const assigned = programs[edit?.program]?.[1];
       for (const [index, material] of mesh.material.entries()) {
-        if (assigned) material.color.set(assigned);
+        const configured = state.materials?.[id]?.[index];
+        if (assigned || configured?.color) material.color.set(assigned ?? configured.color);
         else material.color.copy(colors[index]);
+        if (material.map !== (configured?.map ?? null)) {
+          material.map = configured?.map ?? null;
+          material.needsUpdate = true;
+        }
         if (id === selected) material.color.lerp(selectColor, 0.42);
         material.clippingPlanes = clip;
       }
@@ -317,7 +347,7 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
   }
 
   return {
-    meshes, bounds, apply, select, setView, exportObj, showFauna, cameraState, restoreCamera,
+    meshes, bounds, apply, select, setView, exportObj, showFauna, showPeople, setCourtyardPaths, cameraState, restoreCamera,
     setStudyObjects(objects) {
       studyObjects?.removeFromParent();
       studyObjects = objects;

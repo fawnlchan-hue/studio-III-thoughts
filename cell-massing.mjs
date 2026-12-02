@@ -168,7 +168,7 @@ export function generateMassing(cell, config, sample, palette) {
   const clipped = splitMasks.length ? splitMasks.flatMap(mask => intersection(parents, [mask]))
     : boolean(parents, [], Clipper.ClipType.ctUnion);
   const seam = config.seam * (config.envelope === 'clusters' ? 1.65 : 1);
-  const softenSeam = config.roundness * .65;
+  const softenSeam = config.pieceRoundness ?? config.roundness * .65;
   const final = [];
   for (const piece of clipped) {
     const raw = ringsOf(piece);
@@ -198,10 +198,11 @@ export function generateMassing(cell, config, sample, palette) {
     const z = outline.reduce((sum, p) => sum + p.z, 0) / outline.length;
     const profile = profileAt(progress({ x, z }));
     const variation = (rand() * 2 - 1) * config.heightVariation / 100;
-    const height = Math.max(2, config.height * profile * (1 + variation));
+    const nominal = config.height * (1 - (config.riverReduction ?? 0));
+    const height = Math.max(2, nominal * profile * (1 + variation));
     const grade = Math.max(...outline.map(point => sample(point.x, point.z, cell.y)));
     for (const loop of loops) for (const point of loop) {
-      point.roof = Math.max(2, height + config.height * (profileAt(progress(point)) - profile) * config.roofFlow / 100);
+      point.roof = Math.max(2, height + nominal * (profileAt(progress(point)) - profile) * config.roofFlow / 100);
     }
     result.builtArea += area;
     result.masses.push({ x, z, y: grade, height: Math.max(...outline.map(point => point.roof)), polygon: outline, holes: loops.slice(1), color: palette[config.use][1] });

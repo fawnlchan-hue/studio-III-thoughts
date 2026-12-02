@@ -1,0 +1,30 @@
+/* Print / PDF output. The sheet prints at its paper size; the floor set prints one page per plan. */
+#drawingPrintPages { display: none; }
+@media print {
+  body.drawings-open.printing-drawing #drawingsPhase { display: none !important; }
+  body.drawings-open.printing-drawing #drawingPrintPages { display: block; }
+  #drawingPrintPages > svg { display: block; break-after: page; }
+  #drawingPrintPages > svg:last-child { break-after: auto; }
+}
+@media print {
+  body.drawings-open { display: block !important; height: auto !important; overflow: visible !important; background: white; }
+  body.drawings-open > .app-header, .drawings-open .drawing-controls, .drawings-open .project-browser,
+ .drawings-open .stage-header, .drawings-open .mobile-view-note,
+ .drawings-open .drawing-toolbar, .drawings-open .sheet-views, .drawings-open #drawingStatus,
+ .drawings-open .nav-stage { display: none !important; }
+  body.drawings-open .drawing-workspace, body.drawings-open .drawing-stage,
+ body.drawings-open .drawing-paper { display: block; min-height: 0; background: white; border: 0; padding: 0; margin: 0; }
+  body.drawings-open .drawing-sheet {
+  width: var(--drawing-paper-width) !important;
+  height: var(--drawing-paper-height) !important;
+  max-width: none;
+  max-height: none;
+  box-shadow: none;
+ }
+}
+
+@media print {
+  body.drawings-open .import-status,
+  body.drawings-open .drop-zone { display: none !important; }
+  body.drawings-open main { display: block; }
+}

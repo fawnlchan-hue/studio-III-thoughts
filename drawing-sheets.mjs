@@ -1,10 +1,18 @@
-const paperSizes = { A4:[210,297], A3:[297,420], A2:[420,594], A1:[594,841] };
+const paperSizes = {
+  letter:[215.9,279.4], tabloid:[279.4,431.8], legal:[215.9,355.6],
+  'arch-c':[457.2,609.6], 'arch-d':[609.6,914.4], 'arch-e':[914.4,1219.2],
+  A5:[148,210], A4:[210,297], A3:[297,420], A2:[420,594], A1:[594,841], A0:[841,1189],
+};
+const paperLabels = {letter:'Letter · 8.5 × 11 in',tabloid:'Tabloid · 11 × 17 in',legal:'Legal · 8.5 × 14 in',
+  'arch-c':'ARCH C · 18 × 24 in','arch-d':'ARCH D · 24 × 36 in','arch-e':'ARCH E · 36 × 48 in'};
+const metricScales = [1,2,5,10,20,25,50,75,100,125,150,200,250,300,400,500,750,1000,1250,1500,2000,2500,5000,10000];
+const archScales = [[384,'1/32'],[192,'1/16'],[128,'3/32'],[96,'1/8'],[64,'3/16'],[48,'1/4'],[32,'3/8'],[24,'1/2'],[16,'3/4'],[12,'1'],[8,'1 1/2'],[4,'3']];
 export const sheetLayers = {
   study:'Generated masses & merges', landmarks:'Landmark models', massing:'Maya massing', detail:'Maya details',
   parcels:'Colored cell boundaries', network:'Source paths', routes:'Study routes', terrain:'Terrain & river', context:'Existing buildings',
 };
 const defaults={
-  view:'plan', side:'south', scope:'project', paper:'A3', orientation:'landscape', scale:'fit',
+  view:'plan', side:'south', scope:'project', paper:'A3', orientation:'landscape', scale:'fit', customScale:200,
   cut:0, planCut:false, occlusion:true, hidden:false, poche:'solid',
   edge:.18, outline:.36, cutPen:.55, pen:'#352337', cutInk:'#57384d', panX:0, panY:0,
   title:'West Village', number:'A-01', layers:{study:true,landmarks:true,massing:true,detail:true,parcels:true,network:true,routes:true},
@@ -13,15 +21,19 @@ const choices={
   view:{plan:'Plan',section:'Section',elevation:'Elevation',axo:'Axonometric'},
   side:{south:'From south (+Z)',north:'From north (−Z)',east:'From east (+X)',west:'From west (−X)'},
   scope:{project:'Project area',site:'Full site'},
-  paper:Object.fromEntries(Object.keys(paperSizes).map(k=>[k,k])),
+  paper:Object.fromEntries(Object.keys(paperSizes).map(k=>[k,paperLabels[k]??k])),
   orientation:{landscape:'Landscape',portrait:'Portrait'},
-  scale:{fit:'Fit to sheet',25:'1:25',50:'1:50',100:'1:100',200:'1:200',500:'1:500',1000:'1:1000',2000:'1:2000'},
+  scale:{fit:'Fit to sheet',custom:'Custom ratio',
+    ...Object.fromEntries(metricScales.map(ratio=>['metric-'+ratio,'1:'+ratio])),
+    ...Object.fromEntries(archScales.map(([ratio,label])=>['arch-'+ratio,label+'" = 1′–0″'])),
+    ...Object.fromEntries([10,20,30,40,50,60,80,100,200,500].map(feet=>['engineering-'+feet*12,'1″ = '+feet+'′'])),
+  },
   poche:{solid:'Solid cut fill',hatch:'Hatched cut fill',none:'Cut outlines only'},
 };
 const fields={
   view:'Projection', side:'Viewing direction', scope:'Framing', cut:'Cut position (m)', planCut:'Cut plan at the specified height',
   occlusion:'Remove hidden lines', hidden:'Show hidden lines dashed', poche:'Cut treatment',
-  paper:'Paper', orientation:'Orientation', scale:'Scale', title:'Drawing title', number:'Sheet number',
+  paper:'Paper', orientation:'Orientation', scale:'Scale', customScale:'Custom scale denominator (1:n)', title:'Drawing title', number:'Sheet number',
   edge:'Object lineweight (mm)',outline:'Outline lineweight (mm)',cutPen:'Cut lineweight (mm)',
   pen:'Drawing ink',cutInk:'Cut ink',
 };
@@ -32,7 +44,10 @@ const options=data=>Object.entries(data).map(([value,label])=>new Option(label,v
 function load(){
   let source;
   try{source=JSON.parse(localStorage.getItem(key));}catch{}
-  return {current:{...defaults,...source?.current,layers:{...defaults.layers,...source?.current?.layers}},
+  const current={...defaults,...source?.current,layers:{...defaults.layers,...source?.current?.layers}};
+  if (/^\d+$/.test(current.scale)) current.scale='metric-'+current.scale;
+  if (!Object.hasOwn(choices.scale,current.scale)) current.scale='fit';
+  return {current,
     saved:source?.saved&&typeof source.saved==='object'?source.saved:{}};
 }
 function save(state){try{localStorage.setItem(key,JSON.stringify(state));}catch{}}
@@ -53,10 +68,11 @@ function layout(drawing,spec){
   const [left,top,right,bottom]=drawing.bounds;
   const box={x:12,y:12,w:w-24,h:h-33};
   const fit=Math.min(box.w/Math.max(1,right-left),box.h/Math.max(1,bottom-top))*.95;
-  const unit=spec.scale==='fit'?fit:1000/Number(spec.scale);
+  const denominator=spec.scale==='custom'?spec.customScale:Number(String(spec.scale).split('-').at(-1));
+  const unit=spec.scale==='fit'?fit:1000/denominator;
   const center=[box.x+box.w/2+spec.panX,box.y+box.h/2+spec.panY];
   const map=([x,y])=>[n(center[0]+(x-(left+right)/2)*unit),n(center[1]+(y-(top+bottom)/2)*unit)];
-  return {w,h,box,map,scale:spec.scale==='fit'?'Fit · approx. 1:'+Math.round(1000/unit):'1:'+spec.scale};
+  return {w,h,box,map,scale:spec.scale==='fit'?'Fit · approx. 1:'+Math.round(1000/unit):spec.scale==='custom'?'1:'+denominator:choices.scale[spec.scale]};
 }
 function stroke(role,spec){
   if(role==='cut')return {ink:spec.cutInk,width:spec.cutPen};
@@ -187,9 +203,17 @@ export function mountSheets(stage, controls, snapshot){
       const value=defaults[name];
       const control=choices[name]?document.createElement('select'):document.createElement('input');
       control.id='sheet-'+name;
-      if(choices[name])control.append(...options(choices[name]));
+      if(name==='scale'){
+        const groups={metric:'Ratio scales',arch:'Architectural (inches / foot)',engineering:'Engineering (feet / inch)'};
+        control.append(new Option(choices.scale.fit,'fit'),new Option(choices.scale.custom,'custom'));
+        for(const [prefix,groupLabel] of Object.entries(groups)){
+          const group=Object.assign(document.createElement('optgroup'),{label:groupLabel});
+          for(const [id,text] of Object.entries(choices.scale))if(id.startsWith(prefix+'-'))group.append(new Option(text,id));
+          control.append(group);
+        }
+      } else if(choices[name])control.append(...options(choices[name]));
       else if(typeof value==='boolean')control.type='checkbox';
-      else if(typeof value==='number')Object.assign(control,{type:'number',step:name==='cut'?'.25':'.01',min:name==='cut'?-1500:.05,max:name==='cut'?1500:3});
+      else if(typeof value==='number')Object.assign(control,{type:'number',step:name==='customScale'?'1':name==='cut'?'.25':'.01',min:name==='cut'?-1500:name==='customScale'?1:.05,max:name==='cut'?1500:name==='customScale'?20000:3});
       else {control.type=name==='pen'||name==='cutInk'?'color':'text';if(control.type==='text')control.maxLength=90;}
       label.htmlFor=control.id;
       label.textContent=fields[name];
@@ -215,10 +239,11 @@ export function mountSheets(stage, controls, snapshot){
     inputs.planCut.disabled=settings.current.view!=='plan';
     inputs.cut.disabled=settings.current.view!=='section'&&!(settings.current.view==='plan'&&settings.current.planCut);
     inputs.hidden.disabled=!settings.current.occlusion;
+    inputs.customScale.disabled=settings.current.scale!=='custom';
   }
   const title=document.createElement('h2');title.textContent='Drawing sheets';controls.append(title);
   showGroup('Projection',['view','side','scope','planCut','cut','occlusion','hidden'],true);
-  showGroup('Paper & scale',['paper','orientation','scale','title','number'],true);
+  showGroup('Paper & scale',['paper','orientation','scale','customScale','title','number'],true);
   showGroup('Pens & section fill',['edge','outline','cutPen','poche','pen','cutInk'],false);
   const layers=document.createElement('details');
   const label=document.createElement('summary');label.textContent='Drawing layers';layers.append(label);
