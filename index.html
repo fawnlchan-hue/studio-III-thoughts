@@ -85,6 +85,12 @@
           <label for="to">Destination</label><select id="to"></select>
           <div class="actions"><button id="test-walk" class="primary">Test route</button><button id="clear-walk">Clear test</button></div>
           <p id="test-result" role="status" class="hint">Trace connected paths to compare walks.</p>
+          <div id="walk-comparison" hidden>
+            <table><caption>Compare the same trip</caption>
+              <thead><tr><th scope="col">Pedestrian</th><th scope="col">Walk</th><th scope="col">High tier</th><th scope="col">Detour</th></tr></thead>
+              <tbody id="comparison-rows"></tbody>
+            </table>
+          </div>
           <p class="hint">Profiles weight the route hierarchy differently. Distances are plan-based and do not predict crowd capacity.</p>
         </details>
       </div>

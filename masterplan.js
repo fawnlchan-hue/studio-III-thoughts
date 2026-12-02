@@ -26,6 +26,7 @@ const placementFields = {
   frontage: ['Forecourt width', 2, 60, 1, ' m'],
 };
 const drawingLayers = { river: 'River', guide: 'Maya network guide', cells: 'Parcel boundaries', massing: 'Proposed massing', routes: 'Route hierarchy', test: 'Tested walk', notes: 'Callouts' };
+const profileLabels = { resident: 'Resident', visitor: 'Visitor', event: 'Event crowd' };
 
 function blankStudy() {
   return { version: 1, fills: {}, placed: {}, nodes: [], edges: [], notes: [], assets: {}, walk: null,
@@ -474,12 +475,12 @@ async function run(model, arenaText) {
     refresh();
   }
 
-  function computeWalk() {
-    if (!walk) return null;
-    const target = walk.to.startsWith('landmark:') ? walk.to.slice(9) : '';
+  function computeWalk(test = walk) {
+    if (!test) return null;
+    const target = test.to.startsWith('landmark:') ? test.to.slice(9) : '';
     const landmark = target && state.placed[target] ? placementFor(target, state.placed[target]) : null;
-    const end = target ? landmark?.node?.id : Number(walk.to);
-    const result = route(state, Number(walk.from), end, walk.profile);
+    const end = target ? landmark?.node?.id : Number(test.to);
+    const result = route(state, Number(test.from), end, test.profile);
     if (!result) return { message: 'No connected walk. Join the paths or attach the entrance to a connected junction.' };
     const points = [...result.points];
     const approach = landmark ? meters(landmark.entrance, landmark.node) : 0;
@@ -487,7 +488,49 @@ async function run(model, arenaText) {
     const distance = result.length + approach;
     const direct = meters(points[0], points.at(-1));
     const detail = Object.entries(result.paths).filter(([, length]) => length > 0.01).map(([tier, length]) => tiers[tier].label + ' ' + Math.round(length) + ' m').join(' · ');
-    return { points, message: Math.round(distance) + ' m walk' + (direct > 1 ? ' · ' + (distance / direct).toFixed(2) + '× direct' : '') + (detail ? ' · ' + detail : '') + (landmark ? ' · ' + Math.round(approach) + ' m approach' : '') };
+    const detour = direct > 1 ? distance / direct : null;
+    return { points, distance, detour, high: result.paths.high, message: Math.round(distance) + ' m walk' + (detour ? ' · ' + detour.toFixed(2) + '× direct' : '') + (detail ? ' · ' + detail : '') + (landmark ? ' · ' + Math.round(approach) + ' m approach' : '') };
+  }
+
+  function compareWalks() {
+    const comparison = $('walk-comparison');
+    comparison.hidden = !walk;
+    if (!walk) return;
+    const rows = [];
+    for (const [profile, label] of Object.entries(profileLabels)) {
+      const result = computeWalk({ ...walk, profile });
+      const row = document.createElement('tr');
+      const title = document.createElement('th');
+      title.scope = 'row';
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.setAttribute('aria-pressed', profile === walk.profile);
+      button.addEventListener('click', () => {
+        walk = state.walk = { ...walk, profile };
+        $('profile').value = profile;
+        refresh(true);
+      });
+      title.append(button);
+      row.append(title);
+      const values = result?.points
+        ? [Math.round(result.distance) + ' m', Math.round(result.high) + ' m', result.detour ? result.detour.toFixed(2) + '×' : '—']
+        : ['No route', '—', '—'];
+      for (const value of values) {
+        const cell = document.createElement('td');
+        cell.textContent = value;
+        row.append(cell);
+      }
+      rows.push(row);
+    }
+    $('comparison-rows').replaceChildren(...rows);
+  }
+
+  function restoreWalkControls() {
+    if (!walk) return;
+    $('from').value = walk.from;
+    $('to').value = walk.to;
+    $('profile').value = walk.profile;
   }
 
   function drawingLayer(name) {
@@ -654,6 +697,7 @@ async function run(model, arenaText) {
     }
     updateCell();
     draw();
+    if (tool === 'network') compareWalks();
     rebuild3D();
     $('apply-tier').disabled = $('delete-edge').disabled = edgeSelection === null || !state.edges[edgeSelection];
     $('readout').textContent = state.edges.length + ' segments · ' + displayed.size + ' populated cells · ' + Object.keys(state.placed).length + ' landmarks';
@@ -823,6 +867,7 @@ async function run(model, arenaText) {
     $('network-panel').hidden = tool !== 'network';
     if (tool === 'parcels' && selected) showFill(effectiveRules(selected, fillDraft));
     if (tool === 'rules') updateRules();
+    if (tool === 'network') compareWalks();
     if (tool === 'network') setView('plan');
     setTracing(false);
   });
@@ -1078,6 +1123,7 @@ async function run(model, arenaText) {
       updateDrawing();
       updateRules();
       selectCell('');
+      restoreWalkControls();
       refresh(true);
     } catch (error) {
       $('status').textContent = error.message;
@@ -1088,6 +1134,7 @@ async function run(model, arenaText) {
   updateDrawing();
   updateRules();
   selectCell('');
+  restoreWalkControls();
   instruction();
   $('status').textContent = database ? 'Masterplan ready' : 'Masterplan ready · download studies to save';
 }
