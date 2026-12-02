@@ -1,93 +1,9 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>West Village | Masterplan</title>
-<link rel="stylesheet" href="./model.css"><link rel="stylesheet" href="./masterplan.css">
-<script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script>
-<script type="module" src="./masterplan.js"></script>
+  <meta charset="utf-8">
+  <meta http-equiv="refresh" content="0; url=./">
+  <title>West Village | Masterplan</title>
 </head>
-<body>
-<header class="masthead">
-  <div class="wordmark"><span class="monogram" aria-hidden="true">III</span><div>Studio III <small>ARCH 606</small></div></div>
-  <nav aria-label="Workspace"><a href="./masterplan.html" aria-current="page">Masterplan</a><a href="./">3D study</a><a href="./redlines.html">Redlines &amp; brief</a></nav>
-</header>
-<main>
-  <div class="intro">
-    <div><p class="eyebrow">WEST VILLAGE / GROUND CONNECTIONS</p><h1>Network &amp; massing</h1></div>
-    <div class="files"><button id="open">Open study</button><input id="open-file" type="file" accept=".json" hidden><button id="save" class="primary">Save study</button></div>
-  </div>
-  <div class="mode-bar"><div class="views" aria-label="Mode"><button data-mode="development" aria-pressed="true">Development</button><button data-mode="drawing" aria-pressed="false">Drawing</button></div><span id="mode-caption">Edit parcels and test pedestrian routes</span></div>
-  <div class="plan-workspace">
-    <section class="map-panel" aria-label="Masterplan viewport">
-      <div class="viewbar">
-        <div class="views" aria-label="View">
-          <button id="plan-view" aria-pressed="true">Plan</button><button id="model-view" aria-pressed="false">3D</button>
-        </div>
-        <div class="views" aria-label="Framing">
-          <button id="project">Project</button><button id="site">Site</button><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-out" aria-label="Zoom out">−</button>
-        </div>
-      </div>
-      <div id="plan-stage"><svg id="map" xmlns="http://www.w3.org/2000/svg" aria-label="Interactive West Village plan"></svg></div>
-      <div id="stage" hidden></div>
-      <div id="map-footer" class="viewport-foot">
-        <span id="instruction">Click or select a parcel to start.</span><span id="readout"></span>
-      </div>
-    </section>
-    <aside id="dev-tools" class="plan-tools" aria-label="Development tools">
-      <div class="views tool-switch" aria-label="Development panels"><button data-tool="parcels" aria-pressed="true">Parcels</button><button data-tool="network" aria-pressed="false">Network</button></div>
-      <div id="parcels-panel">
-        <h2>Parcel study</h2>
-        <label for="cell">Cell</label><select id="cell"><option value="">Choose a cell</option></select>
-        <p class="hint" id="cell-summary">Select a parcel on the plan or in the list.</p>
-        <div id="cell-controls" hidden>
-          <details open><summary>Populate with massing</summary>
-            <div id="fill-fields"></div>
-            <div class="actions"><button id="populate" class="primary">Populate cell</button><button id="shuffle">New variation</button><button id="clear-fill">Clear massing</button></div>
-          </details>
-          <details open><summary>Place a landmark</summary>
-            <label for="landmark">Building</label><select id="landmark"></select>
-            <div class="actions"><button id="place" class="primary">Place on cell</button><button id="replace-model">Import OBJ</button><input id="obj-file" type="file" accept=".obj" hidden></div>
-            <p id="asset-info" class="hint"></p>
-            <div id="placement" hidden>
-              <div id="placement-fields"></div>
-              <label for="connection">Entrance connects to</label><select id="connection"></select>
-              <p id="placement-info" class="hint"></p>
-              <div class="actions"><button id="fit-model">Fit to parcel</button><button id="remove-model">Remove placement</button></div>
-            </div>
-          </details>
-        </div>
-      </div>
-      <div id="network-panel" hidden>
-        <h2>Pedestrian network</h2>
-        <label for="tier">Route hierarchy</label><select id="tier"></select>
-        <div class="actions"><button id="trace" class="primary" aria-pressed="false">Trace path</button><button id="undo-route">Undo segment</button><button id="apply-tier" disabled>Set selected tier</button><button id="delete-edge" disabled>Delete selected</button></div>
-        <p class="hint">Click points along the Maya network guide. Click a junction to join it. End the path before starting another.</p>
-        <label for="junction">Junction or destination</label><select id="junction"></select>
-        <label for="destination">Destination name</label><input id="destination" type="text" maxlength="60">
-        <label for="destination-use">Destination type</label><select id="destination-use"></select>
-        <div class="actions"><button id="rename-node">Save destination</button><button id="delete-node">Delete junction</button></div>
-        <details open><summary>Test a walk</summary>
-          <label for="profile">Pedestrian</label><select id="profile"><option value="resident">Resident</option><option value="visitor">Visitor</option><option value="event">Event crowd</option></select>
-          <label for="from">Start</label><select id="from"></select>
-          <label for="to">Destination</label><select id="to"></select>
-          <div class="actions"><button id="test-walk" class="primary">Test route</button><button id="clear-walk">Clear test</button></div>
-          <p id="test-result" role="status" class="hint">Trace connected paths to compare walks.</p>
-          <p class="hint">Profiles weight the route hierarchy differently. Distances are plan-based and do not predict crowd capacity.</p>
-        </details>
-      </div>
-    </aside>
-    <aside id="draw-tools" class="plan-tools" aria-label="Drawing tools" hidden>
-      <h2>Presentation plan</h2><div id="drawing-layers"></div>
-      <label for="sheet-title">Drawing title</label><input id="sheet-title" type="text" maxlength="90">
-      <label for="note">Callout text</label><input id="note" type="text" maxlength="90">
-      <div class="actions"><button id="add-note" aria-pressed="false">Place callout</button><button id="undo-note">Undo callout</button></div>
-      <p class="hint">Place a callout by clicking its location on the plan.</p>
-      <div class="actions"><button id="export-svg" class="primary">Export SVG</button></div>
-    </aside>
-  </div>
-  <footer><span>West Village · Maya-derived parcel geometry</span><span id="status" role="status">Loading study…</span></footer>
-</main>
-</body>
+<body><a href="./">Open West Village Masterplan</a></body>
 </html>
-

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OBJLoader } from './vendor/OBJLoader.js';
 import { createViewport, groups } from './model-view.mjs';
 import {
-  tiers, profiles, uses, landmarks, fillDefaults, landmarkDefaults, meters,
+  tiers, profiles, uses, parcelUses, landmarks, fillDefaults, landmarkDefaults, meters,
   buildCells, terrainSampler, generateMassing, footprint, fits, groundBase, route,
 } from './plan-core.mjs';
 
@@ -10,7 +10,6 @@ const $ = id => document.getElementById(id);
 const map = $('map');
 const key = 'west-village-masterplan-1';
 const fillFields = {
-  use: ['Program', uses],
   density: ['Density', 1, 7, 1, ''],
   height: ['Typical height', 3, 70, 1, ' m'],
   heightVariation: ['Height variation', 0, 100, 5, '%'],
@@ -29,7 +28,8 @@ const placementFields = {
 const drawingLayers = { river: 'River', guide: 'Maya network guide', cells: 'Parcel boundaries', massing: 'Proposed massing', routes: 'Route hierarchy', test: 'Tested walk', notes: 'Callouts' };
 
 function blankStudy() {
-  return { version: 1, fills: {}, placed: {}, nodes: [], edges: [], notes: [], assets: {}, walk: null, drawing: {
+  return { version: 1, fills: {}, placed: {}, nodes: [], edges: [], notes: [], assets: {}, walk: null,
+    site: { enabled: false, rules: {} }, programRules: {}, classifications: {}, excluded: {}, drawing: {
     title: 'West Village · Ground connections',
     layers: Object.fromEntries(Object.keys(drawingLayers).map(name => [name, true])),
   } };
@@ -75,7 +75,7 @@ function options(select, entries, placeholder) {
   if ([...select.options].some(option => option.value === previous)) select.value = previous;
 }
 
-function bindFields(container, fields, callback) {
+function bindFields(container, fields, callback, live = true) {
   const controls = {};
   for (const [name, [label, values, max, step, suffix]] of Object.entries(fields)) {
     const row = document.createElement('div');
@@ -96,8 +96,9 @@ function bindFields(container, fields, callback) {
       };
       control.addEventListener('input', () => {
         output.textContent = control.value + suffix;
-        callback(name, control.valueAsNumber);
+        if (live) callback(name, control.valueAsNumber);
       });
+      if (!live) control.addEventListener('change', () => callback(name, control.valueAsNumber));
     } else {
       options(control, Object.entries(values).map(([id, value]) => [id, Array.isArray(value) ? value[0] : value]));
       controls[name] = value => { control.value = value; };
@@ -122,6 +123,22 @@ function meshDrawing(meshes) {
       return path.join('');
     }).join('');
   }).join('');
+}
+
+function parcelOutline(cell) {
+  const edges = new Map();
+  for (const { p } of cell.triangles) {
+    const points = [0, 3, 6].map(index => p[index].toFixed(2) + ',' + p[index + 2].toFixed(2));
+    for (let i = 0; i < 3; i++) {
+      const a = points[i], b = points[(i + 1) % 3];
+      if (a === b) continue;
+      const key = a < b ? a + '/' + b : b + '/' + a;
+      const entry = edges.get(key);
+      if (entry) entry.count++;
+      else edges.set(key, { a, b, count: 1 });
+    }
+  }
+  return [...edges.values()].filter(edge => edge.count === 1).map(edge => 'M' + edge.a + 'L' + edge.b).join('');
 }
 
 function parseArena(text) {
@@ -155,18 +172,39 @@ function readStudy(value, cells) {
   result.edges = value.edges.filter(edge => edge && used.has(edge.a) && used.has(edge.b) && edge.a !== edge.b && Object.hasOwn(tiers, edge.tier))
     .map(({ a, b, tier }) => ({ a, b, tier }));
   result.notes = (Array.isArray(value.notes) ? value.notes : []).filter(pointValid).map(note => ({ x: note.x, z: note.z, text: String(note.text ?? '').slice(0, 90) }));
+  function readRules(fill) {
+    const next = {};
+    for (const [name, [, allowed, max]] of Object.entries(fillFields)) {
+      if (typeof allowed === 'number') {
+        if (Number.isFinite(fill?.[name])) next[name] = Math.round(bound(fill[name], allowed, max, fillDefaults[name]));
+      } else if (Object.hasOwn(allowed, fill?.[name])) next[name] = fill[name];
+    }
+    return next;
+  }
+  result.site.enabled = value.site?.enabled === true;
+  result.site.rules = readRules(value.site?.rules);
+  for (const [use, rules] of Object.entries(value.programRules ?? {})) {
+    if (!Object.hasOwn(parcelUses, use) || !rules) continue;
+    result.programRules[use] = readRules(rules);
+    if (typeof rules.enabled === 'boolean') result.programRules[use].enabled = rules.enabled;
+  }
+  for (const [id, use] of Object.entries(value.classifications ?? {})) {
+    if (cells.has(id) && Object.hasOwn(parcelUses, use)) result.classifications[id] = use;
+  }
+  for (const [id, excluded] of Object.entries(value.excluded ?? {})) {
+    if (cells.has(id) && excluded === true) result.excluded[id] = true;
+  }
   for (const [id, fill] of Object.entries(value.fills ?? {})) {
     if (!cells.has(id) || !fill) continue;
-    const next = { ...fillDefaults, seed: bound(Math.round(fill.seed), 1, 2147483647, fillDefaults.seed) };
-    for (const [name, [, allowed, max]] of Object.entries(fillFields)) {
-      next[name] = typeof allowed === 'number' ? Math.round(bound(fill[name], allowed, max, next[name]))
-        : Object.hasOwn(allowed, fill[name]) ? fill[name] : next[name];
-    }
+    const next = readRules(fill);
+    if (Number.isFinite(fill.seed)) next.seed = bound(Math.round(fill.seed), 1, 2147483647, 1);
+    if (Object.hasOwn(parcelUses, fill.use) && !result.classifications[id]) result.classifications[id] = fill.use;
     result.fills[id] = next;
   }
   for (const [id, placed] of Object.entries(value.placed ?? {})) {
     if (!cells.has(id) || !placed || !Object.hasOwn(landmarks, placed.kind)) continue;
     const next = { ...landmarkDefaults, kind: placed.kind };
+    next.keepMassing = placed.keepMassing === true;
     for (const [name, [, min, max]] of Object.entries(placementFields)) next[name] = bound(placed[name], min, max, next[name]);
     next.connection = used.has(Number(placed.connection)) ? String(placed.connection) : '';
     result.placed[id] = next;
@@ -217,6 +255,7 @@ async function run(model, arenaText) {
   let view3D, frame3D = 'project';
   let saveTimer;
   let displayed = new Map();
+  const massingCache = new Map();
   const arena = parseArena(arenaText);
   const assets = new Map();
   const cellGraphics = new Map();
@@ -227,6 +266,18 @@ async function run(model, arenaText) {
   options($('landmark'), Object.entries(landmarks).map(([id, item]) => [id, item[0]]));
   options($('tier'), Object.entries(tiers).map(([id, item]) => [id, item.label]));
   options($('destination-use'), Object.entries(uses).map(([id, item]) => [id, item[0]]), 'Junction');
+  const programItems = Object.entries(parcelUses).map(([id, item]) => [id, item[0]]);
+  options($('cell-use'), programItems);
+  options($('rule-scope'), [['site', 'Entire site'], ...programItems]);
+  for (const [id, [label, color]] of Object.entries(parcelUses)) {
+    const swatch = document.createElement('span');
+    swatch.className = 'swatch';
+    swatch.style.setProperty('--swatch', color);
+    const item = document.createElement('li');
+    item.append(swatch, label);
+    item.dataset.program = id;
+    $('plan-legend').append(item);
+  }
 
   const boundary = [...cells.values()].reduce(([a, b, c, d], { box }) => [Math.min(a, box[0]), Math.min(b, box[1]), Math.max(c, box[2]), Math.max(d, box[3])], [Infinity, Infinity, -Infinity, -Infinity]);
   const frames = { site: [boundary[0] - 80, boundary[1] - 95, boundary[2] - boundary[0] + 160, boundary[3] - boundary[1] + 185], project: [-465, -65, 365, 300] };
@@ -234,7 +285,8 @@ async function run(model, arenaText) {
   const updateFrame = () => map.setAttribute('viewBox', frame.join(' '));
 
   for (const object of model.objects) {
-    if (cells.has(object.path)) cellGraphics.set(object.path, meshDrawing([object]));
+    const cell = cells.get(object.path);
+    if (cell) cellGraphics.set(object.path, { fill: meshDrawing([object]), outline: parcelOutline(cell) });
   }
 
   function stash() {
@@ -319,6 +371,25 @@ async function run(model, arenaText) {
     $('asset-info').textContent = asset?.name ?? (kind === 'arena' ? 'Arena.obj · Maya study scale' : 'Conceptual massing · import your own OBJ when ready');
   }
 
+  function cellUse(id) {
+    return state.classifications[id] ?? cells.get(id).use;
+  }
+
+  function programEnabled(use) {
+    return state.programRules[use]?.enabled ?? (use !== 'public' && use !== 'unassigned');
+  }
+
+  function effectiveRules(id, extra = state.fills[id]) {
+    const use = cellUse(id);
+    const seed = [...id].reduce((hash, char) => (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0, 1) % 2147483647 || 1;
+    return { ...fillDefaults, seed, ...state.site.rules, ...state.programRules[use], ...extra, use };
+  }
+
+  function hasMassing(id) {
+    return !state.excluded[id] && (!state.placed[id] || state.placed[id].keepMassing)
+      && (Object.hasOwn(state.fills, id) || (state.site.enabled && programEnabled(cellUse(id))));
+  }
+
   function updateCell() {
     $('cell').value = selected;
     $('cell-controls').hidden = !selected;
@@ -327,11 +398,15 @@ async function run(model, arenaText) {
       return;
     }
     const cell = cells.get(selected);
+    $('cell-use').value = cellUse(selected);
     const blockCount = displayed.get(selected)?.length ?? 0;
-    $('cell-summary').textContent = cell.label + ' · ' + (state.fills[selected] ? blockCount + ' generated masses' : 'Unpopulated');
     const placed = state.placed[selected];
+    const origin = placed && !placed.keepMassing ? 'Landmark only' : state.excluded[selected] ? 'Kept open'
+      : state.fills[selected] && hasMassing(selected) ? 'Cell override' : hasMassing(selected) ? 'Inherited massing' : 'Unpopulated';
+    $('cell-summary').textContent = cell.label + ' · ' + origin + (hasMassing(selected) ? ' · ' + blockCount + ' masses' : '');
     $('placement').hidden = !placed;
     if (placed) {
+      $('keep-massing').checked = placed.keepMassing === true;
       const result = placementFor(selected, placed);
       const approach = result.node ? Math.round(meters(result.entrance, result.node)) + ' m to ' + nameOf(result.node) : 'No traced connection';
       const fit = result.fit ? 'Inside parcel' : 'Footprint crosses the parcel edge';
@@ -355,7 +430,7 @@ async function run(model, arenaText) {
   const showFill = bindFields($('fill-fields'), fillFields, (name, value) => {
     if (!selected) return;
     fillDraft[name] = value;
-    if (state.fills[selected]) {
+    if (hasMassing(selected)) {
       state.fills[selected] = { ...fillDraft };
       refresh(true);
     }
@@ -367,13 +442,28 @@ async function run(model, arenaText) {
     showPlacement(item);
     refresh(true);
   });
-  let fillDraft = { ...fillDefaults };
+  let fillDraft = {};
+
+  const showRule = bindFields($('rule-fields'), fillFields, (name, value) => {
+    const scope = $('rule-scope').value;
+    const rules = scope === 'site' ? state.site.rules : (state.programRules[scope] ??= {});
+    rules[name] = value;
+    refresh(true);
+  }, false);
+
+  function updateRules() {
+    $('context-enabled').checked = state.site.enabled;
+    const scope = $('rule-scope').value;
+    $('rule-fill-row').hidden = $('reset-program').hidden = scope === 'site';
+    $('rule-fill').checked = programEnabled(scope);
+    showRule({ ...fillDefaults, ...state.site.rules, ...state.programRules[scope] });
+  }
 
   function selectCell(id) {
     selected = cells.has(id) ? id : '';
     if (selected) {
-      fillDraft = { ...fillDefaults, ...state.fills[selected] };
-      showFill(fillDraft);
+      fillDraft = { ...state.fills[selected] };
+      showFill(effectiveRules(selected, fillDraft));
       if (state.placed[selected]) {
         showPlacement(state.placed[selected]);
         $('landmark').value = state.placed[selected].kind;
@@ -416,11 +506,13 @@ async function run(model, arenaText) {
     svgGroup('guide')?.append(svg('path', { d: networkBase, fill: '#c2bccc', 'fill-opacity': '.72' }));
     const parcels = svgGroup('cells', { stroke: '#b4a8ac', 'stroke-width': '0.55', 'stroke-linejoin': 'round' });
     if (parcels) {
-      for (const [id, d] of cellGraphics) {
-        const fill = state.fills[id];
+      for (const [id, graphic] of cellGraphics) {
+        const color = parcelUses[cellUse(id)][1];
         const active = selected === id && mode === 'development';
-        parcels.append(svg('path', { d, fill: active ? '#e6b9d6' : fill ? uses[fill.use][1] : '#e7dfd8',
-          'fill-opacity': active ? '.88' : fill ? '.32' : '.72', 'data-cell': id }));
+        parcels.append(svg('path', { d: graphic.fill, fill: color, 'fill-opacity': active ? '.92' : '.65',
+          stroke: 'none', 'data-cell': id, 'data-program': cellUse(id) }));
+        parcels.append(svg('path', { d: graphic.outline, fill: 'none', stroke: active ? '#251629' : '#f7edeb',
+          'stroke-width': active ? 1.4 : .6, 'pointer-events': 'none' }));
       }
     }
     const massing = svgGroup('massing', { stroke: '#483847', 'stroke-width': '.55' });
@@ -551,12 +643,20 @@ async function run(model, arenaText) {
   }
 
   function refresh(persist = false) {
-    displayed = new Map(Object.entries(state.fills).map(([id, config]) => [id, generateMassing(cells.get(id), config, sample)]));
+    displayed = new Map();
+    for (const [id, cell] of cells) {
+      if (!hasMassing(id)) continue;
+      const config = effectiveRules(id);
+      const key = JSON.stringify(config);
+      if (massingCache.get(id)?.key !== key) massingCache.set(id, { key, masses: generateMassing(cell, config, sample) });
+      const { masses } = massingCache.get(id);
+      if (masses.length) displayed.set(id, masses);
+    }
     updateCell();
     draw();
     rebuild3D();
     $('apply-tier').disabled = $('delete-edge').disabled = edgeSelection === null || !state.edges[edgeSelection];
-    $('readout').textContent = state.edges.length + ' segments · ' + Object.keys(state.fills).length + ' populated cells · ' + Object.keys(state.placed).length + ' landmarks';
+    $('readout').textContent = state.edges.length + ' segments · ' + displayed.size + ' populated cells · ' + Object.keys(state.placed).length + ' landmarks';
     if (persist) stash();
   }
 
@@ -610,19 +710,56 @@ async function run(model, arenaText) {
   }
 
   $('cell').addEventListener('change', event => selectCell(event.target.value));
+  $('cell-use').addEventListener('change', event => {
+    if (!selected) return;
+    if (event.target.value === cells.get(selected).use) delete state.classifications[selected];
+    else state.classifications[selected] = event.target.value;
+    showFill(effectiveRules(selected, fillDraft));
+    refresh(true);
+  });
   $('landmark').addEventListener('change', updateAsset);
   $('populate').addEventListener('click', () => {
     if (!selected) return;
     state.fills[selected] = { ...fillDraft };
+    delete state.excluded[selected];
     refresh(true);
   });
   $('shuffle').addEventListener('click', () => {
     if (!selected) return;
-    fillDraft.seed = fillDraft.seed % 2147483647 + 1;
+    fillDraft.seed = effectiveRules(selected, fillDraft).seed % 2147483647 + 1;
     $('populate').click();
   });
   $('clear-fill').addEventListener('click', () => {
     delete state.fills[selected];
+    state.excluded[selected] = true;
+    fillDraft = {};
+    showFill(effectiveRules(selected));
+    refresh(true);
+  });
+  $('inherit-fill').addEventListener('click', () => {
+    delete state.fills[selected];
+    delete state.excluded[selected];
+    fillDraft = {};
+    showFill(effectiveRules(selected));
+    refresh(true);
+  });
+  $('context-enabled').addEventListener('change', event => {
+    state.site.enabled = event.target.checked;
+    refresh(true);
+  });
+  $('rule-scope').addEventListener('change', updateRules);
+  $('rule-fill').addEventListener('change', event => {
+    const scope = $('rule-scope').value;
+    if (scope === 'site') return;
+    (state.programRules[scope] ??= {}).enabled = event.target.checked;
+    refresh(true);
+  });
+  $('reset-program').addEventListener('click', () => {
+    const scope = $('rule-scope').value;
+    const enabled = state.programRules[scope]?.enabled;
+    if (enabled === undefined) delete state.programRules[scope];
+    else state.programRules[scope] = { enabled };
+    updateRules();
     refresh(true);
   });
   $('place').addEventListener('click', () => {
@@ -648,6 +785,11 @@ async function run(model, arenaText) {
   $('connection').addEventListener('change', event => {
     if (!state.placed[selected]) return;
     state.placed[selected].connection = event.target.value;
+    refresh(true);
+  });
+  $('keep-massing').addEventListener('change', event => {
+    if (!state.placed[selected]) return;
+    state.placed[selected].keepMassing = event.target.checked;
     refresh(true);
   });
   $('replace-model').addEventListener('click', () => $('obj-file').click());
@@ -677,7 +819,10 @@ async function run(model, arenaText) {
     tool = button.dataset.tool;
     for (const item of document.querySelectorAll('[data-tool]')) item.setAttribute('aria-pressed', item === button);
     $('parcels-panel').hidden = tool !== 'parcels';
+    $('rules-panel').hidden = tool !== 'rules';
     $('network-panel').hidden = tool !== 'network';
+    if (tool === 'parcels' && selected) showFill(effectiveRules(selected, fillDraft));
+    if (tool === 'rules') updateRules();
     if (tool === 'network') setView('plan');
     setTracing(false);
   });
@@ -747,9 +892,12 @@ async function run(model, arenaText) {
       refresh(true);
       return;
     }
-    if (tool === 'parcels') {
+    if (tool !== 'network') {
       const id = target.closest('[data-cell]')?.dataset.cell;
-      if (id) selectCell(id);
+      if (id) {
+        if (tool === 'rules') document.querySelector('[data-tool="parcels"]').click();
+        selectCell(id);
+      }
       return;
     }
     let id = Number(target.closest('[data-node]')?.dataset.node) || null;
@@ -878,7 +1026,8 @@ async function run(model, arenaText) {
     const width = 1200, pad = 28, mapWidth = width - pad * 2;
     const [, , w, h] = frame;
     const mapHeight = mapWidth * h / w;
-    const sheet = svg('svg', { xmlns: map.namespaceURI, width, height: mapHeight + 131, viewBox: '0 0 ' + width + ' ' + (mapHeight + 131) });
+    const sheetHeight = mapHeight + 158;
+    const sheet = svg('svg', { xmlns: map.namespaceURI, width, height: sheetHeight, viewBox: '0 0 ' + width + ' ' + sheetHeight });
     sheet.append(svg('rect', { width: '100%', height: '100%', fill: '#fffaf4' }));
     sheet.append(svg('text', { x: pad, y: 31, 'font-size': 23, 'font-family': 'Georgia, serif', fill: '#37283a' }, state.drawing.title || 'West Village'));
     const plan = map.cloneNode(true);
@@ -896,13 +1045,21 @@ async function run(model, arenaText) {
         legendX += 109;
       }
     }
+    if (state.drawing.layers.cells) {
+      let left = pad;
+      for (const [label, color] of Object.values(parcelUses)) {
+        sheet.append(svg('rect', { x: left, y: legendY + 12, width: 10, height: 10, fill: color }));
+        sheet.append(svg('text', { x: left + 15, y: legendY + 22, 'font-size': 12, 'font-family': 'sans-serif', fill: '#37283a' }, label));
+        left += label.length * 6.7 + 32;
+      }
+    }
     const bar = w >= 480 ? 100 : w >= 180 ? 50 : w >= 70 ? 20 : 5;
     const span = bar * (mapWidth / w);
     const end = width - pad;
     sheet.append(svg('path', { d: 'M' + (end - span) + ' ' + (legendY - 4) + 'v7h' + span + 'v-7', fill: 'none', stroke: '#342638' }));
     sheet.append(svg('text', { x: end, y: legendY + 19, 'text-anchor': 'end', fill: '#342638', 'font-size': 13, 'font-family': 'sans-serif' }, bar + ' m'));
     const result = state.drawing.layers.test ? computeWalk() : null;
-    if (result?.points) sheet.append(svg('text', { x: pad, y: legendY + 25, 'font-family': 'sans-serif', 'font-size': 13, fill: '#5e4f5c' }, result.message));
+    if (result?.points) sheet.append(svg('text', { x: pad, y: legendY + 47, 'font-family': 'sans-serif', 'font-size': 13, fill: '#5e4f5c' }, result.message));
     download(new XMLSerializer().serializeToString(sheet), 'image/svg+xml', 'west-village-masterplan.svg');
   });
 
@@ -919,6 +1076,7 @@ async function run(model, arenaText) {
       walk = state.walk;
       setTracing(false);
       updateDrawing();
+      updateRules();
       selectCell('');
       refresh(true);
     } catch (error) {
@@ -928,6 +1086,7 @@ async function run(model, arenaText) {
 
   updateFrame();
   updateDrawing();
+  updateRules();
   selectCell('');
   instruction();
   $('status').textContent = database ? 'Masterplan ready' : 'Masterplan ready · download studies to save';
@@ -944,4 +1103,3 @@ try {
   $('status').textContent = error.message;
   console.error(error);
 }
-

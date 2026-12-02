@@ -9,11 +9,18 @@ export const profiles = {
   event: { high: 0.8, moderate: 1.35, low: 2 },
 };
 export const uses = {
-  residential: ['Residential', '#ad5479'],
-  commercial: ['Commercial', '#7454a0'],
-  amenities: ['Public amenity', '#af6757'],
-  public: ['Public space', '#648169'],
+  residential: ['Residential', '#8f315c'],
+  commercial: ['Commercial', '#6b4986'],
+  amenities: ['Public amenities', '#702943'],
+  public: ['Green / public space', '#795861'],
 };
+export const parcelUses = { ...uses, unassigned: ['Unclassified', '#aaa19d'] };
+const mayaParcelMaterials = new Map([
+  ['0.1693,0.1621,0.0944', 'public'],
+  ['0.1794,0.0452,0.0876', 'amenities'],
+  ['0.2063,0.1714,0.3219', 'commercial'],
+  ['0.214,0.0917,0.1527', 'residential'],
+]);
 export const landmarks = {
   arena: ['Arena', '#b87451', 80, 111, 24],
   casino: ['Casino', '#ab5b82', 50, 45, 14],
@@ -82,7 +89,9 @@ export function buildCells(model) {
     const center = { x: (largest.p[0] + largest.p[3] + largest.p[6]) / 3, z: (largest.p[2] + largest.p[5] + largest.p[8]) / 3 };
     const inCell = (px, pz) => triangles.some(triangle => heightIn(triangle, px, pz) !== undefined);
     const label = object.path.split('|').at(-2).match(/Parcel_\d+(?!.*Parcel_\d+)/)?.[0].replace('_', ' ') ?? object.path.split('|').at(-2);
-    cells.set(object.path, { id: object.path, label, box, center, inCell, triangles, y: largest.p[1] });
+    const material = object.parts.reduce((best, part) => part.triangles.length > best.triangles.length ? part : best);
+    const use = mayaParcelMaterials.get(material.color?.join(',')) ?? 'unassigned';
+    cells.set(object.path, { id: object.path, label, box, center, inCell, triangles, y: largest.p[1], use });
   }
   return cells;
 }
@@ -137,7 +146,7 @@ export function generateMassing(cell, config, sample) {
       const polygon = footprint(x, z, w, d);
       if (Math.min(w, d) >= 2.5 && fits(cell, polygon)) {
         const y = groundBase(sample, cell, x, z, polygon);
-        output.push({ x, z, y, w, d, height, shape, polygon, color: uses[config.use][1] });
+        output.push({ x, z, y, w, d, height, shape, polygon, color: parcelUses[config.use][1] });
       }
     }
   }
@@ -148,7 +157,7 @@ export function generateMassing(cell, config, sample) {
     const polygon = footprint(x, z, w, w);
     if (fits(cell, polygon)) return [{
       x, z, y: groundBase(sample, cell, x, z, polygon), w, d: w,
-      height: config.height, shape: config.shape === 'mixed' ? 'block' : config.shape, polygon, color: uses[config.use][1],
+      height: config.height, shape: config.shape === 'mixed' ? 'block' : config.shape, polygon, color: parcelUses[config.use][1],
     }];
     w *= 0.7;
   }
@@ -193,4 +202,3 @@ export function route(network, from, to, profile) {
   }
   return { points, paths, length };
 }
-

@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 const files = {
   '/': 'index.html',
   '/index.html': 'index.html',
+  '/model.html': 'model.html',
   '/masterplan.html': 'masterplan.html',
   '/masterplan.css': 'masterplan.css',
   '/masterplan.js': 'masterplan.js',

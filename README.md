@@ -1,10 +1,25 @@
 # West Village · Studio III
 
-An adjustable architectural study model for ARCH 606. Run:
+An adjustable architectural study model for ARCH 606. Open the [GitHub Pages app](https://fawnlchan-hue.github.io/studio-III-thoughts/) to use the masterplan online.
+
+To run locally:
 
     node serve.mjs
 
 Open http://127.0.0.1:4173 in a WebGL 2 browser. The app and model are served locally without package installation or a CDN.
+
+## Masterplan
+
+Open **Masterplan** from the masthead for district-scale work.
+
+- **Development → Site rules** fills cells with study massing. Site parameters cascade into program and parcel settings. Residential, commercial, and amenities populate by default. Enable green/public space or unclassified parcels from their program settings when needed.
+- **Development → Parcels** edits the selected cell. Change its program, populate it with masses, or adjust density, height variation, diversity, and footprint. **New variation** changes the seeded arrangement. **Clear massing** holds the parcel open even when its program is enabled. **Use site / program rules** clears the local massing override.
+- Place the supplied Arena OBJ or a casino or tower placeholder. **Import OBJ** replaces that landmark type with your Y-up model. Source units are interpreted at the West Village study scale. Automatically fit the footprint or change its scale, rotation and plan offsets. An imported landmark sits on the sampled terrain. A landmark replaces generated massing in its parcel unless **Keep generated massing** is enabled.
+- Adjust the entrance bearing and forecourt, then choose the junction it connects to. The plan reports the approach length, parcel overlap and estimated entry grade change. The entrance is a conceptual point on the placement envelope. The site has no detailed door locations, graded ramp or accessibility check.
+- **Development → Network** traces high, moderate and low connections over the Maya guide. Click existing nodes to join paths. Select a segment to change its tier or delete it. Name destination nodes, then compare walks for residents, visitors and event crowds. These tests use editable paths and preference weights based on hierarchy. They report distance and detour, with no assessment of capacity or obstacles along an approach.
+- **Drawing** composes plan layers and callouts into an editable SVG with program and hierarchy legends, a scale bar and the tested walk. Save the masterplan as JSON to carry settings, routes, placements and imported OBJ files between browsers.
+
+Parcel categories are inferred from the four Maya parcel material colours and the Phase 2 diagrams. Edit any classification in **Parcel program**. The 3D Study and Masterplan keep independent study files.
 
 ## Model study
 
@@ -27,4 +42,4 @@ To refresh the derived mesh data with Maya 2027, run:
 
 The converter opens the scene with script nodes disabled and resolves no external references. It does not save the Maya file. The source Maya and course slides are kept outside the repository. The derived visible geometry in `data/west-village.json` is part of the app.
 
-The browser renderer uses [Three.js r187](https://github.com/mrdoob/three.js) and its OrbitControls, vendored under the included MIT licence.
+The browser renderer uses [Three.js r187](https://github.com/mrdoob/three.js), OrbitControls and OBJLoader, vendored under the included MIT licence.
