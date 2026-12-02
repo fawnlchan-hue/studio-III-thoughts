@@ -100,6 +100,7 @@ export function createViewport(stage, data, onSelect) {
   }
   projectBounds.expandByVector(new THREE.Vector3(42, 3, 42));
 
+  let studyObjects;
   let view = 'axo';
   let frame = 'project';
   let size = 100;
@@ -261,6 +262,12 @@ export function createViewport(stage, data, onSelect) {
 
   return {
     meshes, bounds, apply, select, setView, exportObj,
+    setStudyObjects(objects) {
+      studyObjects?.removeFromParent();
+      studyObjects = objects;
+      scene.add(objects);
+      repaint();
+    },
     png(callback) {
       render();
       renderer.domElement.toBlob(callback);

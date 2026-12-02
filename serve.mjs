@@ -4,6 +4,12 @@ import { readFile } from 'node:fs/promises';
 const files = {
   '/': 'index.html',
   '/index.html': 'index.html',
+  '/masterplan.html': 'masterplan.html',
+  '/masterplan.css': 'masterplan.css',
+  '/masterplan.js': 'masterplan.js',
+  '/plan-core.mjs': 'plan-core.mjs',
+  '/data/arena.obj': 'data/arena.obj',
+  '/vendor/OBJLoader.js': 'vendor/OBJLoader.js',
   '/redlines.html': 'redlines.html',
   '/model.css': 'model.css',
   '/model.js': 'model.js',
@@ -15,7 +21,7 @@ const files = {
   '/vendor/three.core.js': 'vendor/three.core.js',
   '/vendor/OrbitControls.js': 'vendor/OrbitControls.js',
 };
-const types = { html: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', json: 'application/json' };
+const types = { html: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', json: 'application/json', obj: 'text/plain' };
 
 const server = createServer(async (request, response) => {
   const pathname = new URL(request.url, 'http://localhost').pathname;
