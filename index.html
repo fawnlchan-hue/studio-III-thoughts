@@ -17,7 +17,14 @@
     <div><p class="eyebrow">WEST VILLAGE / GROUND CONNECTIONS</p><h1>Network &amp; massing</h1></div>
     <div class="files"><button id="open">Open study</button><input id="open-file" type="file" accept=".json" hidden><button id="save" class="primary">Save study</button></div>
   </div>
-  <div class="mode-bar"><div class="views" aria-label="Mode"><button data-mode="development" aria-pressed="true">Development</button><button data-mode="drawing" aria-pressed="false">Drawing</button></div><span id="mode-caption">Edit parcels and test pedestrian routes</span></div>
+  <div class="mode-bar">
+    <div class="views" aria-label="Mode"><button data-mode="development" aria-pressed="true">Development</button><button data-mode="drawing" aria-pressed="false">Drawing</button></div>
+    <span id="mode-caption">Edit parcels and test pedestrian routes</span>
+    <div class="settings-search"><label class="visually-hidden" for="settings-search">Find a setting</label>
+      <input id="settings-search" type="search" placeholder="Find a setting…" aria-controls="settings-results" autocomplete="off">
+      <ul id="settings-results" hidden></ul>
+    </div>
+  </div>
   <div class="plan-workspace">
     <section class="map-panel" aria-label="Masterplan viewport">
       <div class="viewbar">
@@ -29,7 +36,11 @@
         </div>
       </div>
       <div id="plan-stage"><svg id="map" xmlns="http://www.w3.org/2000/svg" aria-label="Interactive West Village plan"></svg></div>
-      <div id="stage" hidden></div>
+      <div id="stage" hidden>
+        <div id="selection-marker" class="selection-marker" hidden>
+          <span id="selection-name"></span><button id="frame-cell">Frame parcel</button>
+        </div>
+      </div>
       <div id="map-footer" class="viewport-foot">
         <span id="instruction">Click or select a parcel to start.</span><span id="readout"></span>
       </div>

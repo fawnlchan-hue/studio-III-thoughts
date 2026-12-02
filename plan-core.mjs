@@ -8,6 +8,79 @@ export const profiles = {
   resident: { high: 1.2, moderate: 1, low: 0.85 },
   event: { high: 0.8, moderate: 1.35, low: 2 },
 };
+export const groundDefaults = { condition: 'terrain', elevation: 0, shiftX: 0, shiftZ: 0 };
+export const groundConditions = { terrain: 'Follow terrain', raised: 'Raised above terrain', recessed: 'Recessed below terrain', datum: 'Level datum' };
+export const connectorKinds = { direct: 'At-grade junction', ramp: 'Ramp', stairs: 'Stairs', bridge: 'Bridge' };
+
+export function groundLevel(ground, x, z, terrain) {
+  if (ground.condition === 'datum') return ground.elevation;
+  const offset = ground.condition === 'raised' ? Math.abs(ground.elevation)
+    : ground.condition === 'recessed' ? -Math.abs(ground.elevation) : ground.elevation;
+  return terrain(x, z, 0) + offset;
+}
+
+export function buildLayeredNetwork(network, terrain) {
+  const grounds = Object.fromEntries(Object.keys(tiers).map(tier => [tier, { ...groundDefaults, ...network.grounds?.[tier] }]));
+  const anchors = new Map(network.nodes.map(node => [node.id, node]));
+  const ports = new Map();
+  const byNode = new Map();
+  function portFor(id, tier) {
+    const key = id + ':' + tier;
+    if (ports.has(key)) return ports.get(key);
+    const node = anchors.get(id);
+    if (!node) return null;
+    const ground = grounds[tier];
+    const x = node.x + ground.shiftX, z = node.z + ground.shiftZ;
+    const port = { ...node, id: key, node: id, tier, x, z, y: groundLevel(ground, x, z, terrain) };
+    ports.set(key, port);
+    if (!byNode.has(id)) byNode.set(id, []);
+    byNode.get(id).push(port);
+    return port;
+  }
+  const edges = [];
+  const guides = [];
+  for (const [index, edge] of network.edges.entries()) {
+    const a = portFor(edge.a, edge.tier), b = portFor(edge.b, edge.tier);
+    if (!a || !b) continue;
+    const distance = meters(a, b);
+    const steps = Math.max(1, Math.ceil(distance / 8));
+    let length = 0, previous = a;
+    for (let i = 1; i <= steps; i++) {
+      const fraction = i / steps;
+      const x = a.x + (b.x - a.x) * fraction, z = a.z + (b.z - a.z) * fraction;
+      const y = groundLevel(grounds[edge.tier], x, z, terrain);
+      length += Math.hypot(meters(previous, { x, z }), y - previous.y);
+      previous = { x, z, y };
+    }
+    edges.push({ a: a.id, b: b.id, tier: edge.tier, length });
+    guides.push({ a, b, tier: edge.tier, index });
+  }
+  for (const node of network.nodes) if (!byNode.has(node.id) && node.tier && Object.hasOwn(tiers, node.tier)) portFor(node.id, node.tier);
+
+  const connections = [];
+  function addConnection(a, b, kind, automatic = false) {
+    const run = meters(a, b);
+    const rise = Math.abs(a.y - b.y);
+    const valid = kind !== 'direct' || (run <= 2 && rise <= .6);
+    const record = { a, b, kind, run, rise, valid, automatic };
+    connections.push(record);
+    if (valid) edges.push({ a: a.id, b: b.id, kind, length: Math.hypot(run, rise) });
+  }
+  for (const [id, branches] of byNode) {
+    if (network.separate?.[id]) continue;
+    for (let i = 0; i < branches.length; i++) {
+      for (let j = i + 1; j < branches.length; j++) {
+        const a = branches[i], b = branches[j];
+        if (meters(a, b) < .05 && Math.abs(a.y - b.y) <= .6) addConnection(a, b, 'direct', true);
+      }
+    }
+  }
+  for (const link of network.links ?? []) {
+    const a = ports.get(link.a), b = ports.get(link.b);
+    if (a && b && a.tier !== b.tier && Object.hasOwn(connectorKinds, link.kind)) addConnection(a, b, link.kind);
+  }
+  return { nodes: [...ports.values()], edges, ports, byNode, grounds, guides, connections };
+}
 export const uses = {
   residential: ['Residential', '#8f315c'],
   commercial: ['Commercial', '#6b4986'],
@@ -27,7 +100,11 @@ export const landmarks = {
   tower: ['Residential tower', '#645490', 25, 25, 65],
 };
 
-export const fillDefaults = { use: 'residential', density: 3, height: 12, heightVariation: 45, diversity: 55, shape: 'mixed', seed: 1 };
+export const fillDefaults = {
+  use: 'residential', density: 4, height: 12, heightVariation: 45, diversity: 55, shape: 'organic', seed: 1,
+  envelope: 'petal', split: 'staggered', depthProfile: 'crest', bend: 26, taper: 0, turn: 0,
+  occupancy: 90, aspect: 56, seam: 3,
+};
 export const landmarkDefaults = { kind: 'arena', rotation: 0, scale: 100, x: 0, z: 0, entrance: 0, forecourt: 7, frontage: 14, connection: '' };
 export const meters = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
@@ -119,10 +196,114 @@ export function groundBase(sample, cell, x, z, polygon) {
   return Math.max(...points.map(point => sample(point.x, point.z, cell.y)));
 }
 
+function randomSequence(seed) {
+  return () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+}
+
+function organicMassing(cell, config, sample) {
+  const rand = randomSequence(config.seed >>> 0);
+  const [left, top, right, bottom] = cell.box;
+  const mean = { x: (left + right) / 2, z: (top + bottom) / 2 };
+  let sumXX = 0, sumZZ = 0, sumXZ = 0;
+  for (const { p } of cell.triangles) {
+    for (const index of [0, 3, 6]) {
+      const x = p[index] - mean.x, z = p[index + 2] - mean.z;
+      sumXX += x * x;
+      sumZZ += z * z;
+      sumXZ += x * z;
+    }
+  }
+  const rotation = config.turn * Math.PI / 180 + .5 * Math.atan2(2 * sumXZ, sumXX - sumZZ);
+  const c = Math.cos(rotation), s = Math.sin(rotation);
+  function profile(u) {
+    const shoulder = Math.max(0, Math.sin(Math.PI * u));
+    if (config.envelope === 'ribbon') return shoulder ** .24;
+    if (config.envelope === 'lobed') return shoulder ** .53 * (.88 + .12 * Math.cos((u - .2) * Math.PI * 4));
+    return shoulder ** .72;
+  }
+  function mapPoint(center, length, u, v) {
+    const x = (u - .5) * length;
+    const bend = config.bend / 100 * Math.sin(Math.PI * 2 * (u - .5)) * .32;
+    const radius = config.aspect / 200 * profile(u) * (1 + config.taper / 100 * (u - .5));
+    const z = length * (bend + radius * v);
+    return { x: center.x + c * x - s * z, z: center.z + s * x + c * z };
+  }
+
+  const seeds = [mean, cell.center, ...[...cell.triangles].sort((a, b) => Math.abs(b.det) - Math.abs(a.det)).slice(1, 5).map(({ p }) => ({
+    x: (p[0] + p[3] + p[6]) / 3, z: (p[2] + p[5] + p[8]) / 3,
+  }))].filter(point => cell.inCell(point.x, point.z));
+  let best = { center: cell.center, length: 0 };
+  const limit = Math.hypot(right - left, bottom - top);
+  for (const center of seeds) {
+    let min = 0, max = limit;
+    for (let i = 0; i < 13; i++) {
+      const length = (min + max) / 2;
+      let inside = true;
+      for (let j = 0; j <= 24 && inside; j++) {
+        const u = j / 24;
+        inside = [-1, 0, 1].every(v => {
+          const point = mapPoint(center, length, u, v);
+          return cell.inCell(point.x, point.z);
+        });
+      }
+      if (inside) min = length;
+      else max = length;
+    }
+    if (min > best.length) best = { center, length: min };
+  }
+  const length = best.length * config.occupancy / 100;
+  if (length < 2.5) return { masses: [], envelope: [] };
+  const samplePoint = (u, v) => mapPoint(best.center, length, u, v);
+  function polygonBetween(start, end, lower, upper) {
+    const count = Math.max(6, Math.ceil((end - start) * 48));
+    const points = [];
+    for (let i = 0; i <= count; i++) {
+      const u = start + (end - start) * i / count;
+      points.push(samplePoint(u, lower(u)));
+    }
+    for (let i = count; i >= 0; i--) {
+      const u = start + (end - start) * i / count;
+      points.push(samplePoint(u, upper(u)));
+    }
+    return points;
+  }
+
+  const envelope = polygonBetween(0, 1, () => -1, () => 1);
+  const masses = [];
+  const variation = config.diversity / 100;
+  const centerSeam = u => Math.sin(u * Math.PI * 2 + .4) * variation * .32;
+  const gap = config.seam / 100;
+  const rows = config.split === 'bands' ? 1 : 2;
+  const n = Math.max(1, Math.min(config.density, Math.floor(length / 3)));
+  const cuts = Array.from({ length: n + 1 }, (_, i) => {
+    if (i === 0 || i === n) return i / n;
+    return (i + (rand() - .5) * variation * .65) / n;
+  });
+  for (let row = 0; row < rows; row++) {
+    const rowCuts = row === 1 && config.split === 'staggered'
+      ? cuts.map((u, index) => index > 0 && index < n ? Math.min(u + .36 / n, cuts[index + 1] - .12 / n) : u)
+      : cuts;
+    for (let i = 0; i < n; i++) {
+      const start = rowCuts[i] + (i ? gap / (2 * n) : 0);
+      const end = rowCuts[i + 1] - (i < n - 1 ? gap / (2 * n) : 0);
+      const lo = rows === 1 || row === 0 ? () => -1 : u => centerSeam(u) + gap;
+      const hi = rows === 1 || row === 1 ? () => 1 : u => centerSeam(u) - gap;
+      const polygon = polygonBetween(start, end, lo, hi);
+      const u = (start + end) / 2;
+      const { x, z } = samplePoint(u, (lo(u) + hi(u)) / 2);
+      const profileHeight = config.depthProfile === 'crest' ? .64 + .6 * Math.sin(Math.PI * u)
+        : config.depthProfile === 'terrace' ? .62 + .74 * u : 1;
+      const height = Math.max(2, config.height * profileHeight * (1 + (rand() * 2 - 1) * config.heightVariation / 100));
+      masses.push({ x, z, y: groundBase(sample, cell, x, z, polygon), height, polygon, shape: 'organic', color: parcelUses[config.use][1] });
+    }
+  }
+  return { masses, envelope };
+}
+
 export function generateMassing(cell, config, sample) {
-  if (!config) return [];
-  let seed = config.seed >>> 0;
-  const rand = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+  if (!config) return { masses: [], envelope: [] };
+  if (config.shape === 'organic') return organicMassing(cell, config, sample);
+  const rand = randomSequence(config.seed >>> 0);
   const [left, top, right, bottom] = cell.box;
   const n = config.density;
   const cols = Math.min(16, Math.max(1, Math.round(n * Math.sqrt((right - left) / (bottom - top)))));
@@ -150,18 +331,18 @@ export function generateMassing(cell, config, sample) {
       }
     }
   }
-  if (output.length) return output;
+  if (output.length) return { masses: output, envelope: [] };
   const { x, z } = cell.center;
   let w = Math.min(dx, dz) * 0.56;
   while (w >= 2.5) {
     const polygon = footprint(x, z, w, w);
-    if (fits(cell, polygon)) return [{
+    if (fits(cell, polygon)) return { masses: [{
       x, z, y: groundBase(sample, cell, x, z, polygon), w, d: w,
       height: config.height, shape: config.shape === 'mixed' ? 'block' : config.shape, polygon, color: parcelUses[config.use][1],
-    }];
+    }], envelope: [] };
     w *= 0.7;
   }
-  return [];
+  return { masses: [], envelope: [] };
 }
 
 export function route(network, from, to, profile) {
@@ -169,10 +350,11 @@ export function route(network, from, to, profile) {
   if (!nodes.has(from) || !nodes.has(to)) return null;
   const adjacent = new Map(network.nodes.map(node => [node.id, []]));
   for (const edge of network.edges) {
-    const length = meters(nodes.get(edge.a), nodes.get(edge.b));
-    const cost = length * profiles[profile][edge.tier];
-    adjacent.get(edge.a).push({ id: edge.b, cost, length, tier: edge.tier });
-    adjacent.get(edge.b).push({ id: edge.a, cost, length, tier: edge.tier });
+    const length = edge.length ?? meters(nodes.get(edge.a), nodes.get(edge.b));
+    const factor = edge.kind === 'stairs' ? (profile === 'event' ? 1.45 : 1.2) : profiles[profile][edge.tier] ?? 1;
+    const cost = length * factor;
+    adjacent.get(edge.a).push({ id: edge.b, cost, length, tier: edge.tier, kind: edge.kind });
+    adjacent.get(edge.b).push({ id: edge.a, cost, length, tier: edge.tier, kind: edge.kind });
   }
   const best = new Map([[from, 0]]);
   const previous = new Map();
@@ -191,14 +373,16 @@ export function route(network, from, to, profile) {
   }
   if (!best.has(to)) return null;
   const paths = { high: 0, moderate: 0, low: 0 };
+  const transfers = [];
   const points = [nodes.get(to)];
   let length = 0;
   for (let id = to; id !== from;) {
     const edge = previous.get(id);
     length += edge.length;
-    paths[edge.tier] += edge.length;
+    if (edge.tier) paths[edge.tier] += edge.length;
+    if (edge.kind) transfers.unshift(edge.kind);
     id = edge.from;
     points.unshift(nodes.get(id));
   }
-  return { points, paths, length };
+  return { points, paths, length, transfers, cost: best.get(to) };
 }

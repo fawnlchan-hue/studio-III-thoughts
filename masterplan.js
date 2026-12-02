@@ -10,12 +10,22 @@ const $ = id => document.getElementById(id);
 const map = $('map');
 const key = 'west-village-masterplan-1';
 const fillFields = {
-  density: ['Density', 1, 7, 1, ''],
+  shape: ['Massing family', { organic: 'Organic modules', mixed: 'Mixed blocks', block: 'Block', bar: 'Bar', court: 'Courtyard' }],
+  envelope: ['Parent form', { petal: 'Petal', ribbon: 'Ribbon', lobed: 'Double lobe' }],
+  turn: ['Turn from parcel axis', -90, 90, 1, '°'],
+  bend: ['Spine bend', -75, 75, 1, '%'],
+  taper: ['End taper', -85, 85, 1, '%'],
+  occupancy: ['Parcel fit', 35, 98, 1, '%'],
+  aspect: ['Parent proportions', 22, 95, 1, '%'],
+  split: ['Split pattern', { bands: 'Cross bands', paired: 'Paired rows', staggered: 'Staggered rows' }],
+  density: ['Split count / density', 1, 12, 1, ''],
+  seam: ['Seam spacing', 0, 16, 1, '%'],
   height: ['Typical height', 3, 70, 1, ' m'],
+  depthProfile: ['Height profile', { flat: 'Even', crest: 'Raised centre', terrace: 'Rising terrace' }],
   heightVariation: ['Height variation', 0, 100, 5, '%'],
-  diversity: ['Form diversity', 0, 100, 5, '%'],
-  shape: ['Footprint', { mixed: 'Mixed', block: 'Block', bar: 'Bar', court: 'Courtyard' }],
+  diversity: ['Split diversity', 0, 100, 5, '%'],
 };
+const organicSettings = new Set(['envelope', 'turn', 'bend', 'taper', 'occupancy', 'aspect', 'split', 'seam', 'depthProfile']);
 const placementFields = {
   rotation: ['Rotation', -180, 180, 1, '°'],
   scale: ['Scale', 5, 250, 1, '%'],
@@ -25,14 +35,14 @@ const placementFields = {
   forecourt: ['Forecourt depth', 0, 45, 1, ' m'],
   frontage: ['Forecourt width', 2, 60, 1, ' m'],
 };
-const drawingLayers = { river: 'River', guide: 'Maya network guide', cells: 'Parcel boundaries', massing: 'Proposed massing', routes: 'Route hierarchy', test: 'Tested walk', notes: 'Callouts' };
+const drawingLayers = { river: 'River', guide: 'Maya network guide', cells: 'Parcel boundaries', massing: 'Proposed massing', envelopes: 'Parent form outlines', routes: 'Route hierarchy', test: 'Tested walk', notes: 'Callouts' };
 const profileLabels = { resident: 'Resident', visitor: 'Visitor', event: 'Event crowd' };
 
 function blankStudy() {
   return { version: 1, fills: {}, placed: {}, nodes: [], edges: [], notes: [], assets: {}, walk: null,
     site: { enabled: false, rules: {} }, programRules: {}, classifications: {}, excluded: {}, drawing: {
     title: 'West Village · Ground connections',
-    layers: Object.fromEntries(Object.keys(drawingLayers).map(name => [name, true])),
+    layers: Object.fromEntries(Object.keys(drawingLayers).map(name => [name, name !== 'envelopes'])),
   } };
 }
 
@@ -78,7 +88,18 @@ function options(select, entries, placeholder) {
 
 function bindFields(container, fields, callback, live = true) {
   const controls = {};
+  const show = {};
+  let section = container;
+  const sections = { shape: 'Parent form', split: 'Subdivision', height: 'Height' };
   for (const [name, [label, values, max, step, suffix]] of Object.entries(fields)) {
+    if (fields === fillFields && sections[name]) {
+      section = document.createElement('details');
+      section.open = name !== 'height';
+      const heading = document.createElement('summary');
+      heading.textContent = sections[name];
+      section.append(heading);
+      container.append(section);
+    }
     const row = document.createElement('div');
     row.className = Number.isFinite(values) ? 'range-field' : '';
     const caption = document.createElement('label');
@@ -106,9 +127,13 @@ function bindFields(container, fields, callback, live = true) {
       control.addEventListener('change', () => callback(name, control.value));
     }
     row.append(control);
-    container.append(row);
+    section.append(row);
+    if (organicSettings.has(name)) show[name] = row;
   }
-  return values => { for (const [name, update] of Object.entries(controls)) update(values[name]); };
+  return values => {
+    for (const [name, update] of Object.entries(controls)) update(values[name]);
+    for (const row of Object.values(show)) row.hidden = values.shape !== 'organic';
+  };
 }
 
 function meshDrawing(meshes) {
@@ -139,7 +164,7 @@ function parcelOutline(cell) {
       else edges.set(key, { a, b, count: 1 });
     }
   }
-  return [...edges.values()].filter(edge => edge.count === 1).map(edge => 'M' + edge.a + 'L' + edge.b).join('');
+  return [...edges.values()].filter(edge => edge.count === 1);
 }
 
 function parseArena(text) {
@@ -287,7 +312,13 @@ async function run(model, arenaText) {
 
   for (const object of model.objects) {
     const cell = cells.get(object.path);
-    if (cell) cellGraphics.set(object.path, { fill: meshDrawing([object]), outline: parcelOutline(cell) });
+    if (cell) {
+      const edges = parcelOutline(cell);
+      cellGraphics.set(object.path, {
+        fill: meshDrawing([object]), edges,
+        outline: edges.map(edge => 'M' + edge.a + 'L' + edge.b).join(''),
+      });
+    }
   }
 
   function stash() {
@@ -431,11 +462,12 @@ async function run(model, arenaText) {
   const showFill = bindFields($('fill-fields'), fillFields, (name, value) => {
     if (!selected) return;
     fillDraft[name] = value;
+    if (name === 'shape') showFill(effectiveRules(selected, fillDraft));
     if (hasMassing(selected)) {
       state.fills[selected] = { ...fillDraft };
       refresh(true);
     }
-  });
+  }, false);
   const showPlacement = bindFields($('placement-fields'), placementFields, (name, value) => {
     const item = state.placed[selected];
     if (!item) return;
@@ -449,6 +481,7 @@ async function run(model, arenaText) {
     const scope = $('rule-scope').value;
     const rules = scope === 'site' ? state.site.rules : (state.programRules[scope] ??= {});
     rules[name] = value;
+    if (name === 'shape') updateRules();
     refresh(true);
   }, false);
 
@@ -578,6 +611,14 @@ async function run(model, arenaText) {
         massing.append(svg('text', { x: item.x, y: item.z, 'text-anchor': 'middle', 'font-family': 'sans-serif', 'font-size': 5.5, fill: 'white', stroke: 'none', 'pointer-events': 'none' }, item.label));
       }
     }
+    if (mode === 'development' ? selected && (tool === 'parcels' || tool === 'rules') : drawingLayer('envelopes')) {
+      const envelopes = svgGroup('envelopes', { fill: 'none', stroke: '#44253f', 'stroke-width': 1.1,
+        'stroke-dasharray': '3 2', 'pointer-events': 'none' });
+      for (const id of mode === 'development' ? [selected] : displayed.keys()) {
+        const envelope = displayed.has(id) ? massingCache.get(id)?.envelope : null;
+        if (envelope?.length) envelopes?.append(svg('polygon', { points: outline(envelope) }));
+      }
+    }
     const routes = svgGroup('routes', { fill: 'none', 'stroke-linecap': 'round' });
     const nodes = new Map(state.nodes.map(node => [node.id, node]));
     if (routes) {
@@ -623,8 +664,16 @@ async function run(model, arenaText) {
       parent.add(mesh);
     };
     for (const blocks of displayed.values()) {
-      for (const { x, y, z, w, d, height, shape, color } of blocks) {
-        if (shape !== 'court') addBox(x, y, z, w, height, d, color);
+      for (const { x, y, z, w, d, height, shape, color, polygon } of blocks) {
+        if (shape === 'organic') {
+          const outline = new THREE.Shape(polygon.map(point => new THREE.Vector2(point.x - x, z - point.z)));
+          const geometry = new THREE.ExtrudeGeometry(outline, { depth: height, bevelEnabled: false, steps: 1 });
+          geometry.rotateX(-Math.PI / 2);
+          const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color }));
+          mesh.position.set(x, y, z);
+          mesh.userData = { studyGeometry: true, studyMaterial: true };
+          currentGroup.add(mesh);
+        } else if (shape !== 'court') addBox(x, y, z, w, height, d, color);
         else {
           for (const sign of [-1, 1]) {
             addBox(x, y, z + sign * d * .37, w, height, d * .26, color);
@@ -682,6 +731,22 @@ async function run(model, arenaText) {
       line.renderOrder = 5;
       currentGroup.add(line);
     }
+    if (selected) {
+      const cell = cells.get(selected);
+      const points = cellGraphics.get(selected).edges.flatMap(edge => {
+        return [edge.a, edge.b].map(position => {
+          const [x, z] = position.split(',').map(Number);
+          return new THREE.Vector3(x, sample(x, z, cell.y) + .6, z);
+        });
+      });
+      const geometry = new THREE.BufferGeometry().setFromPoints(points);
+      const outline = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: '#ffed70', depthTest: false, depthWrite: false }));
+      outline.userData = { studyGeometry: true, studyMaterial: true };
+      outline.renderOrder = 20;
+      currentGroup.add(outline);
+    }
+    $('selection-marker').hidden = !selected;
+    if (selected) $('selection-name').textContent = cells.get(selected).label + ' · ' + parcelUses[cellUse(selected)][0];
     view3D.setStudyObjects(currentGroup);
   }
 
@@ -691,7 +756,7 @@ async function run(model, arenaText) {
       if (!hasMassing(id)) continue;
       const config = effectiveRules(id);
       const key = JSON.stringify(config);
-      if (massingCache.get(id)?.key !== key) massingCache.set(id, { key, masses: generateMassing(cell, config, sample) });
+      if (massingCache.get(id)?.key !== key) massingCache.set(id, { key, ...generateMassing(cell, config, sample) });
       const { masses } = massingCache.get(id);
       if (masses.length) displayed.set(id, masses);
     }
@@ -716,7 +781,7 @@ async function run(model, arenaText) {
         try {
           view3D = createViewport($('stage'), model, id => {
             if (tool === 'parcels' && cells.has(id)) selectCell(id);
-          });
+          }, { pickGroups: ['parcels'] });
           view3D.apply({ layers: Object.fromEntries(Object.keys(groups).map(group => [group, true])), cut: { axis: 'off', level: 0 }, edits: {} });
         } catch {
           $('status').textContent = '3D preview needs WebGL 2.';
@@ -885,6 +950,20 @@ async function run(model, arenaText) {
   });
   $('plan-view').addEventListener('click', () => setView('plan'));
   $('model-view').addEventListener('click', () => setView('3d'));
+  $('frame-cell').addEventListener('click', () => {
+    const record = view3D?.meshes.get(selected);
+    if (!record) return;
+    const box = new THREE.Box3().setFromObject(record.mesh);
+    const masses = displayed.get(selected) ?? [];
+    for (const block of masses) box.max.y = Math.max(box.max.y, block.y + block.height);
+    const placed = state.placed[selected];
+    if (placed) {
+      const position = placementFor(selected, placed);
+      box.max.y = Math.max(box.max.y, position.y + position.height);
+    }
+    box.expandByVector(new THREE.Vector3(10, 4, 10));
+    view3D.setView('axo', frame3D, box);
+  });
   $('project').addEventListener('click', () => setFrame('project'));
   $('site').addEventListener('click', () => setFrame('site'));
 
@@ -1128,6 +1207,85 @@ async function run(model, arenaText) {
     } catch (error) {
       $('status').textContent = error.message;
     }
+  });
+
+  const searchItems = [
+    ['context-enabled', 'Fill the site', 'Site rules', 'rules', 'context populate all master plan'],
+    ['rule-scope', 'Program rules', 'Site rules', 'rules', 'use category scope overrides'],
+    ['cell-use', 'Parcel program', 'Selected parcel', 'parcels', 'land use colour color'],
+    ['landmark', 'Place a landmark', 'Selected parcel', 'parcels', 'arena stadium casino residential tower obj import'],
+    ['replace-model', 'Import OBJ', 'Selected parcel', 'parcels', 'replace upload custom mesh'],
+    ['connection', 'Connect the entrance', 'Selected parcel', 'parcels', 'landmark threshold approach junction'],
+    ['tier', 'Route hierarchy', 'Network', 'network', 'high moderate low trace tiers'],
+    ['profile', 'Compare pedestrians', 'Network', 'network', 'resident visitor event crowd testing route access'],
+    ['sheet-title', 'Drawing title', 'Drawing', 'drawing', 'sheet presentation'],
+    ['note', 'Drawing callout', 'Drawing', 'drawing', 'label annotations'],
+    ['export-svg', 'Export SVG', 'Drawing', 'drawing', 'vector plan download'],
+  ];
+  for (const [name, [label]] of Object.entries(fillFields)) {
+    const keywords = name === 'turn' ? 'rotation orientation' : name === 'density' ? 'number count segmentation' : '';
+    searchItems.push(['rule-fields-' + name, label, 'Site or program', 'rules', keywords]);
+    searchItems.push(['fill-fields-' + name, label, 'Selected parcel', 'parcels', keywords]);
+  }
+  for (const [name, [label]] of Object.entries(placementFields)) {
+    searchItems.push(['placement-fields-' + name, label, 'Landmark placement', 'parcels', 'arena casino tower ground entrance']);
+  }
+  const search = $('settings-search');
+  const results = $('settings-results');
+  function searchSettings() {
+    const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    results.replaceChildren();
+    results.hidden = !words.length;
+    if (results.hidden) return;
+    const ordered = searchItems.map(item => {
+      const [, name, context, , keywords] = item;
+      const haystack = (name + ' ' + context + ' ' + keywords).toLowerCase();
+      return { item, match: words.every(word => haystack.includes(word)), rank: words.filter(word => name.toLowerCase().includes(word)).length };
+    }).filter(value => value.match).sort((a, b) => b.rank - a.rank).slice(0, 10);
+    for (const { item: [id, label, context, panel] } of ordered) {
+      const row = document.createElement('li');
+      const button = Object.assign(document.createElement('button'), { type: 'button', textContent: label });
+      const scope = document.createElement('small');
+      scope.textContent = context;
+      button.append(scope);
+      button.addEventListener('click', () => {
+        if (panel === 'drawing') document.querySelector('[data-mode="drawing"]').click();
+        else {
+          if (mode !== 'development') document.querySelector('[data-mode="development"]').click();
+          document.querySelector('[data-tool="' + panel + '"]').click();
+        }
+        results.hidden = true;
+        let target = $(id);
+        if (panel === 'parcels' && !selected) target = $('cell');
+        else if (id.startsWith('placement-fields') && !state.placed[selected]) target = $('place');
+        else if (target.closest('[hidden]') && id.startsWith('rule-fields')) target = $('rule-fields-shape');
+        else if (target.closest('[hidden]') && id.startsWith('fill-fields')) target = $('fill-fields-shape');
+        for (let parent = target.parentElement; parent; parent = parent.parentElement) if (parent.tagName === 'DETAILS') parent.open = true;
+        target.focus();
+        target.scrollIntoView({ block: 'nearest' });
+      });
+      row.append(button);
+      results.append(row);
+    }
+    if (!ordered.length) {
+      const row = document.createElement('li');
+      row.textContent = 'No matching settings.';
+      results.append(row);
+    }
+  }
+  search.addEventListener('input', searchSettings);
+  search.addEventListener('focus', searchSettings);
+  search.addEventListener('keydown', event => {
+    if (event.key === 'Escape') results.hidden = true;
+    if (event.key === 'Enter' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      const first = results.querySelector('button');
+      if (event.key === 'Enter') first?.click();
+      else first?.focus();
+    }
+  });
+  document.addEventListener('pointerdown', event => {
+    if (!event.target.closest('.settings-search')) results.hidden = true;
   });
 
   updateFrame();

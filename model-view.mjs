@@ -33,7 +33,7 @@ export function meshLabel(path) {
   return path.split('|').at(-2).replaceAll('_', ' ');
 }
 
-export function createViewport(stage, data, onSelect) {
+export function createViewport(stage, data, onSelect, { pickGroups = editableGroups } = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.localClippingEnabled = true;
@@ -87,7 +87,7 @@ export function createViewport(stage, data, onSelect) {
     const editable = editableGroups.includes(object.group);
     const record = { mesh, colors, anchor, group: object.group, editable, label: meshLabel(object.path) };
     meshes.set(object.path, record);
-    if (editable) pickable.push(mesh);
+    if (pickGroups.includes(object.group)) pickable.push(mesh);
     scene.add(mesh);
   }
 
@@ -136,10 +136,10 @@ export function createViewport(stage, data, onSelect) {
   }
   new ResizeObserver(resize).observe(stage);
 
-  function setView(nextView, nextFrame = frame) {
+  function setView(nextView, nextFrame = frame, focusBox) {
     view = nextView;
     frame = nextFrame;
-    const box = frame === 'site' ? bounds : projectBounds;
+    const box = focusBox ?? (frame === 'site' ? bounds : projectBounds);
     const center = box.getCenter(new THREE.Vector3());
     const direction = {
       axo: new THREE.Vector3(-0.42, 0.72, 1),
