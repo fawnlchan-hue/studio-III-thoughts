@@ -62,11 +62,16 @@ function download(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(address), 1000);
 }
 
-function init(data) {
+function init(data, roamingTracks) {
   let selected = '';
   let view = 'axo';
   let state = initialState();
-  const viewport = createViewport($('stage'), data, setSelection);
+  const viewport = createViewport($('stage'), data, setSelection, { roamingTracks });
+  $('show-fauna').addEventListener('click', event => {
+    const visible = event.target.getAttribute('aria-pressed') !== 'true';
+    event.target.setAttribute('aria-pressed', visible);
+    viewport.showFauna(visible);
+  });
   const layerInputs = new Map();
 
   try {
@@ -283,9 +288,12 @@ function init(data) {
 }
 
 try {
-  const response = await fetch(new URL('./data/west-village.json', import.meta.url));
+  const [response, partition] = await Promise.all([
+    fetch(new URL('./data/west-village.json', import.meta.url)),
+    fetch(new URL('./data/path-cells.json', import.meta.url)).then(result => result.ok ? result.json() : {}).catch(() => ({})),
+  ]);
   if (!response.ok) throw new Error('Could not load the Maya mesh data');
-  init(await response.json());
+  init(await response.json(), partition.roamingTracks ?? []);
 } catch (error) {
   $('loading').textContent = 'The model could not open. Serve the project over HTTP and use a browser with WebGL 2.';
   console.error(error);

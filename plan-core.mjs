@@ -89,12 +89,6 @@ export const uses = {
   public: ['Green / public space', '#795861'],
 };
 export const parcelUses = { ...uses, unassigned: ['Unclassified', '#aaa19d'] };
-const mayaParcelMaterials = new Map([
-  ['0.1693,0.1621,0.0944', 'public'],
-  ['0.1794,0.0452,0.0876', 'amenities'],
-  ['0.2063,0.1714,0.3219', 'commercial'],
-  ['0.214,0.0917,0.1527', 'residential'],
-]);
 export const landmarks = {
   arena: ['Arena', '#b87451', 80, 111, 24],
   casino: ['Casino', '#ab5b82', 50, 45, 14],
@@ -102,9 +96,10 @@ export const landmarks = {
 };
 
 export const fillDefaults = {
-  use: 'residential', density: 4, height: 12, heightVariation: 25, diversity: 55, shape: 'organic', seed: 1,
-  envelope: 'petal', split: 'staggered', depthProfile: 'crest', bend: 26, taper: 0, turn: 0,
-  occupancy: 90, aspect: 56, seam: 3, roofFlow: 45,
+  use: 'residential', envelope: 'contour', split: 'continuous', density: 4,
+  setback: 1, occupancy: 100, roundness: 1.6, courtyards: 'none', courtDepth: 9, moduleCourtDepth: 4,
+  turn: 0, bend: 26, seam: 1.5, diversity: 35, seed: 1,
+  height: 12, heightVariation: 25, depthProfile: 'crest', roofFlow: 45,
 };
 export const landmarkDefaults = { kind: 'arena', rotation: 0, scale: 100, x: 0, z: 0, entrance: 0, forecourt: 7, frontage: 14, connection: '' };
 export const meters = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
@@ -155,25 +150,6 @@ export function terrainSampler(model) {
   };
 }
 
-export function buildCells(model) {
-  const cells = new Map();
-  for (const object of model.objects.filter(item => item.group === 'parcels')) {
-    const triangles = trianglesOf(object);
-    if (!triangles.length) continue;
-    const x = triangles.flatMap(({ p }) => [p[0], p[3], p[6]]);
-    const z = triangles.flatMap(({ p }) => [p[2], p[5], p[8]]);
-    const box = [Math.min(...x), Math.min(...z), Math.max(...x), Math.max(...z)];
-    const largest = triangles.reduce((best, triangle) => Math.abs(triangle.det) > Math.abs(best.det) ? triangle : best);
-    const center = { x: (largest.p[0] + largest.p[3] + largest.p[6]) / 3, z: (largest.p[2] + largest.p[5] + largest.p[8]) / 3 };
-    const inCell = (px, pz) => triangles.some(triangle => heightIn(triangle, px, pz) !== undefined);
-    const label = object.path.split('|').at(-2).match(/Parcel_\d+(?!.*Parcel_\d+)/)?.[0].replace('_', ' ') ?? object.path.split('|').at(-2);
-    const material = object.parts.reduce((best, part) => part.triangles.length > best.triangles.length ? part : best);
-    const use = mayaParcelMaterials.get(material.color?.join(',')) ?? 'unassigned';
-    cells.set(object.path, { id: object.path, label, box, center, inCell, triangles, y: largest.p[1], use });
-  }
-  return cells;
-}
-
 export function footprint(x, z, w, d, rotation = 0) {
   const c = Math.cos(rotation), s = Math.sin(rotation);
   return [[-1,-1],[0,-1],[1,-1],[1,0],[1,1],[0,1],[-1,1],[-1,0]].map(([u, v]) => ({
@@ -195,159 +171,6 @@ export function groundBase(sample, cell, x, z, polygon) {
     points.push({ x: (point.x + x) / 2, z: (point.z + z) / 2 });
   }
   return Math.max(...points.map(point => sample(point.x, point.z, cell.y)));
-}
-
-function randomSequence(seed) {
-  return () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
-}
-
-function organicMassing(cell, config, sample) {
-  const rand = randomSequence(config.seed >>> 0);
-  const [left, top, right, bottom] = cell.box;
-  const mean = { x: (left + right) / 2, z: (top + bottom) / 2 };
-  let sumXX = 0, sumZZ = 0, sumXZ = 0;
-  for (const { p } of cell.triangles) {
-    for (const index of [0, 3, 6]) {
-      const x = p[index] - mean.x, z = p[index + 2] - mean.z;
-      sumXX += x * x;
-      sumZZ += z * z;
-      sumXZ += x * z;
-    }
-  }
-  const rotation = config.turn * Math.PI / 180 + .5 * Math.atan2(2 * sumXZ, sumXX - sumZZ);
-  const c = Math.cos(rotation), s = Math.sin(rotation);
-  function profile(u) {
-    const shoulder = Math.max(0, Math.sin(Math.PI * u));
-    if (config.envelope === 'ribbon') return shoulder ** .24;
-    if (config.envelope === 'lobed') return shoulder ** .53 * (.88 + .12 * Math.cos((u - .2) * Math.PI * 4));
-    return shoulder ** .72;
-  }
-  function mapPoint(center, length, u, v) {
-    const x = (u - .5) * length;
-    const bend = config.bend / 100 * Math.sin(Math.PI * 2 * (u - .5)) * .32;
-    const radius = config.aspect / 200 * profile(u) * (1 + config.taper / 100 * (u - .5));
-    const z = length * (bend + radius * v);
-    return { x: center.x + c * x - s * z, z: center.z + s * x + c * z };
-  }
-
-  const seeds = [mean, cell.center, ...[...cell.triangles].sort((a, b) => Math.abs(b.det) - Math.abs(a.det)).slice(1, 5).map(({ p }) => ({
-    x: (p[0] + p[3] + p[6]) / 3, z: (p[2] + p[5] + p[8]) / 3,
-  }))].filter(point => cell.inCell(point.x, point.z));
-  let best = { center: cell.center, length: 0 };
-  const limit = Math.hypot(right - left, bottom - top);
-  for (const center of seeds) {
-    let min = 0, max = limit;
-    for (let i = 0; i < 13; i++) {
-      const length = (min + max) / 2;
-      let inside = true;
-      for (let j = 0; j <= 24 && inside; j++) {
-        const u = j / 24;
-        inside = [-1, 0, 1].every(v => {
-          const point = mapPoint(center, length, u, v);
-          return cell.inCell(point.x, point.z);
-        });
-      }
-      if (inside) min = length;
-      else max = length;
-    }
-    if (min > best.length) best = { center, length: min };
-  }
-  const length = best.length * config.occupancy / 100;
-  if (length < 2.5) return { masses: [], envelope: [] };
-  const samplePoint = (u, v) => mapPoint(best.center, length, u, v);
-  function polygonBetween(start, end, lower, upper) {
-    const count = Math.max(6, Math.ceil((end - start) * 48));
-    const points = [];
-    for (let i = 0; i <= count; i++) {
-      const u = start + (end - start) * i / count;
-      points.push({ ...samplePoint(u, lower(u)), u });
-    }
-    for (let i = count; i >= 0; i--) {
-      const u = start + (end - start) * i / count;
-      points.push({ ...samplePoint(u, upper(u)), u });
-    }
-    return points;
-  }
-
-  const envelope = polygonBetween(0, 1, () => -1, () => 1);
-  const masses = [];
-  const variation = config.diversity / 100;
-  const centerSeam = u => Math.sin(u * Math.PI * 2 + .4) * variation * .32;
-  const gap = config.seam / 100;
-  const rows = config.split === 'bands' ? 1 : 2;
-  const n = Math.max(1, Math.min(config.density, Math.floor(length / 3)));
-  const cuts = Array.from({ length: n + 1 }, (_, i) => {
-    if (i === 0 || i === n) return i / n;
-    return (i + (rand() - .5) * variation * .65) / n;
-  });
-  for (let row = 0; row < rows; row++) {
-    const rowCuts = row === 1 && config.split === 'staggered'
-      ? cuts.map((u, index) => index > 0 && index < n ? Math.min(u + .36 / n, cuts[index + 1] - .12 / n) : u)
-      : cuts;
-    for (let i = 0; i < n; i++) {
-      const start = rowCuts[i] + (i ? gap / (2 * n) : 0);
-      const end = rowCuts[i + 1] - (i < n - 1 ? gap / (2 * n) : 0);
-      const lo = rows === 1 || row === 0 ? () => -1 : u => centerSeam(u) + gap;
-      const hi = rows === 1 || row === 1 ? () => 1 : u => centerSeam(u) - gap;
-      const polygon = polygonBetween(start, end, lo, hi);
-      const u = (start + end) / 2;
-      const { x, z } = samplePoint(u, (lo(u) + hi(u)) / 2);
-      const profileAt = t => config.depthProfile === 'crest' ? .64 + .6 * Math.sin(Math.PI * t)
-        : config.depthProfile === 'terrace' ? .62 + .74 * t : 1;
-      const profile = profileAt(u);
-      const height = Math.max(2, config.height * profile * (1 + (rand() * 2 - 1) * config.heightVariation / 100));
-      for (const point of polygon) {
-        point.roof = Math.max(2, height + config.height * (profileAt(point.u) - profile) * config.roofFlow / 100);
-      }
-      masses.push({ x, z, y: groundBase(sample, cell, x, z, polygon), height: Math.max(...polygon.map(point => point.roof)), polygon, shape: 'organic', color: parcelUses[config.use][1] });
-    }
-  }
-  return { masses, envelope };
-}
-
-export function generateMassing(cell, config, sample) {
-  if (!config) return { masses: [], envelope: [] };
-  if (config.shape === 'organic') return organicMassing(cell, config, sample);
-  const rand = randomSequence(config.seed >>> 0);
-  const [left, top, right, bottom] = cell.box;
-  const n = config.density;
-  const cols = Math.min(16, Math.max(1, Math.round(n * Math.sqrt((right - left) / (bottom - top)))));
-  const rows = Math.min(16, Math.max(1, Math.round(n * Math.sqrt((bottom - top) / (right - left)))));
-  const dx = (right - left) / cols, dz = (bottom - top) / rows;
-  const output = [];
-  const diversity = config.diversity / 100;
-  for (let i = 0; i < cols; i++) {
-    for (let j = 0; j < rows; j++) {
-      const x = left + dx * (i + 0.5 + (rand() - 0.5) * 0.18 * diversity);
-      const z = top + dz * (j + 0.5 + (rand() - 0.5) * 0.18 * diversity);
-      const types = ['block', 'bar', 'court'];
-      const shape = config.shape === 'mixed' ? types[rand() <= diversity ? Math.floor(rand() * types.length) : 0] : config.shape;
-      const height = Math.max(2, config.height * (1 + (rand() * 2 - 1) * config.heightVariation / 100));
-      let w = dx * (0.71 - diversity * rand() * 0.26);
-      let d = dz * (0.71 - diversity * rand() * 0.26);
-      if (shape === 'bar') {
-        if (rand() > 0.5) w *= 0.5;
-        else d *= 0.5;
-      }
-      const polygon = footprint(x, z, w, d);
-      if (Math.min(w, d) >= 2.5 && fits(cell, polygon)) {
-        const y = groundBase(sample, cell, x, z, polygon);
-        output.push({ x, z, y, w, d, height, shape, polygon, color: parcelUses[config.use][1] });
-      }
-    }
-  }
-  if (output.length) return { masses: output, envelope: [] };
-  const { x, z } = cell.center;
-  let w = Math.min(dx, dz) * 0.56;
-  while (w >= 2.5) {
-    const polygon = footprint(x, z, w, w);
-    if (fits(cell, polygon)) return { masses: [{
-      x, z, y: groundBase(sample, cell, x, z, polygon), w, d: w,
-      height: config.height, shape: config.shape === 'mixed' ? 'block' : config.shape, polygon, color: parcelUses[config.use][1],
-    }], envelope: [] };
-    w *= 0.7;
-  }
-  return { masses: [], envelope: [] };
 }
 
 export function route(network, from, to, profile) {

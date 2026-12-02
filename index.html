@@ -2,14 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>West Village | Masterplan</title>
+<title>Mega Fawna's Studio III | West Village</title>
 <link rel="stylesheet" href="./model.css"><link rel="stylesheet" href="./masterplan.css">
 <script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script>
 <script type="module" src="./masterplan.js"></script>
 </head>
 <body>
 <header class="masthead">
-  <div class="wordmark"><span class="monogram" aria-hidden="true">III</span><div>Studio III <small>ARCH 606</small></div></div>
+  <div class="wordmark"><span class="monogram fauna-mark" aria-hidden="true">MF</span><div>Mega Fawna's Studio III</div></div>
   <nav aria-label="Workspace"><a href="./" aria-current="page">Masterplan</a><a href="./model.html">3D study</a><a href="./redlines.html">Redlines &amp; brief</a></nav>
 </header>
 <main>
@@ -35,7 +35,7 @@
           <button id="project">Project</button><button id="site">Site</button><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-out" aria-label="Zoom out">−</button>
         </div>
         <div class="views" id="model-layers" aria-label="3D context" hidden>
-          <button id="show-terrain" aria-pressed="true">Terrain</button><button id="show-guide" aria-pressed="true">Maya guide</button>
+          <button id="show-terrain" aria-pressed="true">Terrain</button><button id="show-guide" aria-pressed="true">Maya guide</button><button id="show-fauna" aria-pressed="true">Fauna</button>
         </div>
       </div>
       <div id="plan-stage"><svg id="map" xmlns="http://www.w3.org/2000/svg" aria-label="Interactive West Village plan"></svg></div>
@@ -51,15 +51,22 @@
     <aside id="dev-tools" class="plan-tools" aria-label="Development tools">
       <div class="views tool-switch" aria-label="Development panels"><button data-tool="parcels" aria-pressed="true">Parcels</button><button data-tool="rules" aria-pressed="false">Site rules</button><button data-tool="network" aria-pressed="false">Network</button></div>
       <div id="parcels-panel">
-        <h2>Parcel study</h2>
+        <h2>Cell study</h2>
         <label for="cell">Cell</label><select id="cell"><option value="">Choose a cell</option></select>
-        <p class="hint" id="cell-summary">Select a parcel on the plan or in the list.</p>
+        <p class="hint" id="cell-summary">Select a colored area between paths.</p>
         <div id="cell-controls" hidden>
           <label for="cell-use">Parcel program</label><select id="cell-use"></select>
           <details open><summary>Populate with massing</summary>
             <div id="fill-fields"></div>
             <div class="actions"><button id="populate" class="primary">Populate cell</button><button id="shuffle">New variation</button><button id="clear-fill">Clear massing</button></div>
             <button id="inherit-fill" class="text-button">Use site / program rules</button>
+          </details>
+          <details>
+            <summary>Merge across a path</summary>
+            <label for="merge-neighbor">Neighboring cell</label><select id="merge-neighbor"></select>
+            <div id="merge-fields"></div>
+            <div class="actions"><button id="merge-apply" class="primary">Merge above path</button><button id="merge-remove" disabled>Remove merge</button></div>
+            <p id="merge-info" class="hint" role="status">Choose a nearby cell across a mapped path.</p>
           </details>
           <details open><summary>Place a landmark</summary>
             <label for="landmark">Building</label><select id="landmark"></select>

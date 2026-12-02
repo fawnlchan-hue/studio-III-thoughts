@@ -7,6 +7,7 @@ h1, h2, p { margin: 0; }
 .wordmark { font-weight: 650; white-space: nowrap; }
 .wordmark small { color: #ded0dc; padding-left: 7px; font-weight: 400; }
 .monogram { display: grid; place-items: center; border: 1px solid #b79dac; width: 32px; height: 32px; font: 19px Georgia, serif; }
+.fauna-mark { border-color:#d1aa79; color:#f0d2a7; border-radius:40% 40% 18% 18%; font-size:15px; }
 .masthead a { color: #e1d7df; padding: 20px 3px 17px; text-decoration: none; font-size: .875rem; }
 .masthead a[aria-current] { color: white; border-bottom: 2px solid #deb0cc; }
 main { padding: 24px clamp(12px, 3vw, 46px) 10px; }
@@ -33,6 +34,7 @@ summary { cursor: pointer; font-size: .875rem; font-weight: 650; }
 #palette li { display: flex; align-items: center; gap: 7px; font-size: .875rem; margin: 7px 0; }
 .swatch { background: var(--swatch); width: 11px; height: 11px; border-radius: 2px; flex: none; }
 .viewport { min-width: 0; display: flex; flex-direction: column; border-inline: 1px solid var(--line); }
+.workspace > .viewport { position:sticky; top:8px; z-index:2; align-self:start; background:#fffdfa; }
 .viewbar, .viewport-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px; flex-wrap: wrap; }
 .viewbar { border-bottom: 1px solid var(--line); }
 .viewport-foot { color: var(--muted); font-size: .8rem; border-top: 1px solid var(--line); }
@@ -53,3 +55,5 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8p
 @media (max-width: 1050px) { .workspace { grid-template-columns: 145px minmax(0,1fr) 220px; } }
 @media (max-width: 780px) { .workspace { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .viewport { grid-column: 1/-1; grid-row: 1; border-inline: 0; border-bottom: 1px solid var(--line); } .inspector { border-left: 1px solid var(--line); } #stage { min-height: 54vh; } }
 @media (max-width: 400px) { .wordmark small { display: none; } .masthead a { font-size: .8125rem; } .layers, .inspector { padding: 10px; } .parameter { grid-template-columns: 1fr 62px; } }
+@media (max-width: 550px) { .masthead .wordmark { white-space:normal; font-size:.85rem; line-height:1.2; } .masthead .fauna-mark { display:none; } }
+@media (max-width:780px) { .workspace > .viewport { top:0; } .workspace > .viewport #stage { min-height:clamp(175px,37svh,330px); } }

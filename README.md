@@ -1,4 +1,4 @@
-# West Village · Studio III
+# Mega Fawna's Studio III
 
 An adjustable architectural study model for ARCH 606. Open the [GitHub Pages app](https://fawnlchan-hue.github.io/studio-III-thoughts/) to use the masterplan online.
 
@@ -14,13 +14,15 @@ Open **Masterplan** from the masthead for district-scale work.
 
 - **Development → Site rules** fills cells with study massing. Site parameters cascade into program and parcel settings. Residential, commercial, and amenities populate by default. Enable green/public space or unclassified parcels from their program settings when needed.
 - **Development → Parcels** edits the selected cell. Change its program, populate it with masses, or adjust density, height variation, diversity, and footprint. **New variation** changes the seeded arrangement. **Clear massing** holds the parcel open even when its program is enabled. **Use site / program rules** clears the local massing override.
-- **Organic modules** start from a shared parent form. Set its silhouette, bend, taper, orientation and parcel fit, then divide it into cross bands, paired rows or staggered rows. Adjust seams, split diversity, height profile and roof flow separately. In plan, the selected parent is outlined. In 3D, the selected parcel is highlighted and **Frame parcel** zooms to its geometry.
+- Organic massing follows the actual colored pieces between the three path surfaces. Under **Boundary & fill**, set the inward setback, coverage and corner radius. Choose a continuous form or split it with curved bands, paired or staggered ribbons, radial cuts or wider-spaced clusters. Courtyards can be carved in the whole cell, in individual modules or at both scales. The coverage readout measures the generated footprint against the land left after the setback. In 3D, the selected cell is outlined and **Frame parcel** zooms to the piece.
+- **Merge across a path** connects nearby cell masses with an upper volume. Choose a neighbor, then set the connecting volume's width, depth and overlap and the clearance underneath. The crossing responds to the source path and terrain elevations. A translucent dashed outline shows the overhead volume on the plan. The three inherited path colors remain visible.
 - Place the supplied Arena OBJ or a casino or tower placeholder. **Import OBJ** replaces that landmark type with your Y-up model. Source units are interpreted at the West Village study scale. Automatically fit the footprint or change its scale, rotation and plan offsets. An imported landmark sits on the sampled terrain. A landmark replaces generated massing in its parcel unless **Keep generated massing** is enabled.
 - Adjust the entrance bearing and forecourt, then choose the junction it connects to. The plan reports the approach length, parcel overlap and estimated entry grade change. The entrance is a conceptual point on the placement envelope. The site has no detailed door locations, graded ramp or accessibility check.
 - **Development → Network** traces high, moderate and low connections over the Maya guide. Click existing nodes to join paths. Select a segment to change its tier or delete it. Name destination nodes, then compare the same trip for residents, visitors and event crowds. Select a comparison row to see its route on the plan. Results show distance, detour and use of the high tier. These tests use hierarchy preferences and do not assess crowd capacity or obstacles along an approach.
 - **Layered ground & transfers** sets each tier's ground width, elevation or level datum, and X/Z offset. Compare tiers together or hide and test them independently. A shared node at the same level can join tiers automatically unless you keep it separate. To connect shifted or stacked tiers, choose their endpoints and add a ramp, stairs, bridge or at-grade junction. The transfer readout shows plan run and rise. A drawn crossing without a junction stays separate.
 - **Drawing** composes plan layers and callouts into an editable SVG with program and hierarchy legends, a scale bar and the tested walk. Save the masterplan as JSON to carry settings, routes, placements and imported OBJ files between browsers.
 - **Find a setting** searches labels and common terms and opens the matching inspector. For parcel settings, select a parcel first.
+- The canvas stays in view while you scroll through settings. In 3D, use **Fauna** to show or hide roaming mammoths, bison and giant elk.
 
 Parcel categories are inferred from the four Maya parcel material colours and the Phase 2 diagrams. Edit any classification in **Parcel program**. The 3D Study and Masterplan keep independent study files.
 
@@ -44,5 +46,11 @@ To refresh the derived mesh data with Maya 2027, run:
     mayapy tools/export_maya.py path/to/source.ma data/west-village.json --meters-per-unit 1
 
 The converter opens the scene with script nodes disabled and resolves no external references. It does not save the Maya file. The source Maya and course slides are kept outside the repository. The derived visible geometry in `data/west-village.json` is part of the app.
+
+After replacing the Maya export, regenerate the path-bounded plan cells with Python and Shapely:
+
+    python tools/build_cells.py data/west-village.json data/path-cells.json
+
+The script subtracts the projected blue, light-blue and white path materials from colored land, removes overlapping copies, and keeps each connected piece with at least 5 m² of plan area. Runtime polygon offsets and clipping use the vendored Clipper 6.4.2 module under its Boost licence.
 
 The browser renderer uses [Three.js r187](https://github.com/mrdoob/three.js), OrbitControls and OBJLoader, vendored under the included MIT licence.

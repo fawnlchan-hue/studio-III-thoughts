@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
+import { createFauna } from './fauna.mjs';
 
 export const groups = {
   massing: 'Proposed massing',
@@ -33,7 +34,7 @@ export function meshLabel(path) {
   return path.split('|').at(-2).replaceAll('_', ' ');
 }
 
-export function createViewport(stage, data, onSelect, { pickGroups = editableGroups } = {}) {
+export function createViewport(stage, data, onSelect, { pickGroups = editableGroups, roamingTracks = [] } = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.localClippingEnabled = true;
@@ -42,6 +43,8 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
   stage.append(renderer.domElement);
 
   const scene = new THREE.Scene();
+  const fauna = roamingTracks.length ? createFauna(data, roamingTracks) : null;
+  if (fauna) scene.add(fauna.group);
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 12000);
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = false;
@@ -108,6 +111,10 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
   let currentState;
   let outline;
   let queued = false;
+  let animalFrame = 0;
+  let lastAnimalFrame = 0;
+  let wildlifeTime = 0;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   function render() {
     renderer.render(scene, camera);
   }
@@ -119,6 +126,31 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
       render();
     });
   }
+  function moveFauna(time) {
+    animalFrame = 0;
+    if (!fauna?.group.visible || stage.hidden || !stage.clientWidth || document.hidden || reducedMotion.matches) {
+      lastAnimalFrame = 0;
+      return;
+    }
+    if (!lastAnimalFrame || time - lastAnimalFrame >= 65) {
+      wildlifeTime += lastAnimalFrame ? Math.min(.12, (time - lastAnimalFrame) / 1000) : 0;
+      lastAnimalFrame = time;
+      fauna.step(wildlifeTime, true);
+      repaint();
+    }
+    animalFrame = requestAnimationFrame(moveFauna);
+  }
+  function wakeFauna() {
+    if (fauna?.group.visible && !animalFrame) animalFrame = requestAnimationFrame(moveFauna);
+  }
+  function showFauna(visible) {
+    if (!fauna) return;
+    fauna.group.visible = visible;
+    repaint();
+    wakeFauna();
+  }
+  document.addEventListener('visibilitychange', wakeFauna);
+  reducedMotion.addEventListener('change', wakeFauna);
   controls.addEventListener('change', repaint);
 
   function resize() {
@@ -133,6 +165,7 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
     camera.updateProjectionMatrix();
     renderer.setSize(width, height, false);
     repaint();
+    wakeFauna();
   }
   new ResizeObserver(resize).observe(stage);
 
@@ -232,9 +265,10 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
       1 - (event.clientY - rect.top) / rect.height * 2,
     ), camera);
     scene.updateMatrixWorld(true);
-    const hits = ray.intersectObjects(pickable.filter(mesh => mesh.visible), false);
+    const studyCells = studyObjects?.children.filter(mesh => mesh.userData.cellId) ?? [];
+    const hits = ray.intersectObjects([...pickable.filter(mesh => mesh.visible), ...studyCells], false);
     const hit = hits.find(item => currentState.cut.axis === 'off' || clipPlane.distanceToPoint(item.point) >= 0);
-    if (hit) onSelect(hit.object.name);
+    if (hit) onSelect(hit.object.userData.cellId ?? hit.object.name, hit.point);
   });
   renderer.domElement.addEventListener('pointercancel', () => { pointerStart = undefined; });
 
@@ -261,7 +295,7 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
   }
 
   return {
-    meshes, bounds, apply, select, setView, exportObj,
+    meshes, bounds, apply, select, setView, exportObj, showFauna,
     setStudyObjects(objects) {
       studyObjects?.removeFromParent();
       studyObjects = objects;

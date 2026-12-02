@@ -1,33 +1,36 @@
 import * as THREE from 'three';
 import { OBJLoader } from './vendor/OBJLoader.js';
 import { createViewport, groups } from './model-view.mjs';
+import { buildCells, generateMassing, pathOracle, mergeAcrossPath, mergeDefaults } from './cell-massing.mjs';
 import {
   tiers, profiles, uses, parcelUses, landmarks, fillDefaults, landmarkDefaults, meters,
   tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
-  buildCells, terrainSampler, generateMassing, footprint, fits, groundBase, route,
+  trianglesOf, terrainSampler, footprint, fits, groundBase, route,
 } from './plan-core.mjs';
 
 const $ = id => document.getElementById(id);
 const map = $('map');
 const key = 'west-village-masterplan-1';
 const fillFields = {
-  shape: ['Massing family', { organic: 'Organic modules', mixed: 'Mixed blocks', block: 'Block', bar: 'Bar', court: 'Courtyard' }],
-  envelope: ['Parent form', { petal: 'Petal', ribbon: 'Ribbon', lobed: 'Double lobe' }],
-  turn: ['Turn from parcel axis', -90, 90, 1, '°'],
-  bend: ['Spine bend', -75, 75, 1, '%'],
-  taper: ['End taper', -85, 85, 1, '%'],
-  occupancy: ['Parcel fit', 35, 98, 1, '%'],
-  aspect: ['Parent proportions', 22, 95, 1, '%'],
-  split: ['Split pattern', { bands: 'Cross bands', paired: 'Paired rows', staggered: 'Staggered rows' }],
-  density: ['Split count / density', 1, 12, 1, ''],
-  seam: ['Seam spacing', 0, 16, 1, '%'],
+  envelope: ['Fill pattern', { contour: 'Follow cell edges', clusters: 'Space out clusters' }],
+  setback: ['Setback from paths', 0, 18, .5, ' m'],
+  occupancy: ['Interior coverage', 45, 100, 1, '%'],
+  roundness: ['Corner radius', .2, 10, .2, ' m'],
+  courtyards: ['Courtyards', { none: 'None', cell: 'Whole cell', modules: 'Individual modules', both: 'Cell and modules' }],
+  courtDepth: ['Cell courtyard edge depth', 2, 26, .5, ' m'],
+  moduleCourtDepth: ['Module courtyard edge depth', 1, 14, .5, ' m'],
+  split: ['Split pattern', { continuous: 'Single continuous form', bands: 'Curved bands', paired: 'Paired ribbons', staggered: 'Staggered ribbons', fan: 'Radial fan' }],
+  density: ['Split count', 1, 12, 1, ''],
+  turn: ['Split rotation', -90, 90, 1, '°'],
+  bend: ['Seam curvature', -100, 100, 1, '%'],
+  seam: ['Seam width', 0, 12, .25, ' m'],
+  diversity: ['Split diversity', 0, 100, 5, '%'],
   height: ['Typical height', 3, 70, 1, ' m'],
   depthProfile: ['Height profile', { flat: 'Even', crest: 'Raised centre', terrace: 'Rising terrace' }],
   roofFlow: ['Roof flow', 0, 100, 5, '%'],
   heightVariation: ['Height variation', 0, 100, 5, '%'],
-  diversity: ['Split diversity', 0, 100, 5, '%'],
 };
-const organicSettings = new Set(['envelope', 'turn', 'bend', 'taper', 'occupancy', 'aspect', 'split', 'seam', 'depthProfile', 'roofFlow']);
+const subdivisionSettings = new Set(['density', 'turn', 'bend', 'seam', 'diversity']);
 const placementFields = {
   rotation: ['Rotation', -180, 180, 1, '°'],
   scale: ['Scale', 5, 250, 1, '%'],
@@ -44,12 +47,18 @@ const groundFields = {
   shiftX: ['Plan shift X', -100, 100, 1, ' m'],
   shiftZ: ['Plan shift Z', -100, 100, 1, ' m'],
 };
-const drawingLayers = { river: 'River', guide: 'Maya network guide', cells: 'Parcel boundaries', massing: 'Proposed massing', envelopes: 'Parent form outlines', routes: 'Route hierarchy', test: 'Tested walk', notes: 'Callouts' };
+const mergeFields = {
+  width: ['Span width', 3, 30, .5, ' m'],
+  clearance: ['Passage clearance', 2.5, 12, .25, ' m'],
+  roofDepth: ['Connecting mass depth', 1.5, 10, .5, ' m'],
+  landing: ['Overlap into each cell', 1, 8, .5, ' m'],
+};
+const drawingLayers = { river: 'River', guide: 'Maya network guide', cells: 'Parcel boundaries', massing: 'Proposed massing', merges: 'Overhead merges', envelopes: 'Parent form outlines', routes: 'Route hierarchy', test: 'Tested walk', notes: 'Callouts' };
 const profileLabels = { resident: 'Resident', visitor: 'Visitor', event: 'Event crowd' };
 
 function blankStudy() {
-  return { version: 1, fills: {}, placed: {}, nodes: [], edges: [], grounds: {}, links: [], separate: {}, notes: [], assets: {}, walk: null,
-    context3D: { terrain: true, network: true },
+  return { version: 2, fills: {}, placed: {}, merges: [], nodes: [], edges: [], grounds: {}, links: [], separate: {}, notes: [], assets: {}, walk: null,
+    context3D: { terrain: true, network: true, fauna: true },
     site: { enabled: false, rules: {} }, programRules: {}, classifications: {}, excluded: {}, drawing: {
     title: 'West Village · Ground connections',
     layers: Object.fromEntries(Object.keys(drawingLayers).map(name => [name, name !== 'envelopes'])),
@@ -100,7 +109,7 @@ function bindFields(container, fields, callback, live = true) {
   const controls = {};
   const show = {};
   let section = container;
-  const sections = { shape: 'Parent form', split: 'Subdivision', height: 'Height' };
+  const sections = { envelope: 'Boundary & fill', split: 'Subdivision', height: 'Height' };
   for (const [name, [label, values, max, step, suffix]] of Object.entries(fields)) {
     if (fields === fillFields && sections[name]) {
       section = document.createElement('details');
@@ -138,11 +147,15 @@ function bindFields(container, fields, callback, live = true) {
     }
     row.append(control);
     section.append(row);
-    if (organicSettings.has(name)) show[name] = row;
+    if (name === 'courtDepth' || name === 'moduleCourtDepth' || subdivisionSettings.has(name)) show[name] = row;
   }
   return values => {
     for (const [name, update] of Object.entries(controls)) update(values[name]);
-    for (const row of Object.values(show)) row.hidden = values.shape !== 'organic';
+    for (const [name, row] of Object.entries(show)) {
+      row.hidden = name === 'courtDepth' ? !['cell', 'both'].includes(values.courtyards)
+        : name === 'moduleCourtDepth' ? !['modules', 'both'].includes(values.courtyards)
+          : values.split === 'continuous' && values.envelope !== 'clusters';
+    }
   };
 }
 
@@ -161,21 +174,8 @@ function meshDrawing(meshes) {
   }).join('');
 }
 
-function parcelOutline(cell) {
-  const edges = new Map();
-  for (const { p } of cell.triangles) {
-    const points = [0, 3, 6].map(index => p[index].toFixed(2) + ',' + p[index + 2].toFixed(2));
-    for (let i = 0; i < 3; i++) {
-      const a = points[i], b = points[(i + 1) % 3];
-      if (a === b) continue;
-      const key = a < b ? a + '/' + b : b + '/' + a;
-      const entry = edges.get(key);
-      if (entry) entry.count++;
-      else edges.set(key, { a, b, count: 1 });
-    }
-  }
-  return [...edges.values()].filter(edge => edge.count === 1);
-}
+const ringPath = rings => rings.map(ring => 'M' + ring.map(point => point.join(',')).join('L') + 'Z').join('');
+const massPath = rings => ringPath(rings.map(ring => ring.map(point => [point.x.toFixed(3), point.z.toFixed(3)])));
 
 function parseArena(text) {
   const model = new OBJLoader().parse(text);
@@ -191,22 +191,25 @@ function parseArena(text) {
   return { source, width: size.x, depth: size.z, height: size.y };
 }
 
-function organicGeometry(polygon, x, z) {
-  const unique = polygon.filter((point, index) => meters(point, polygon[(index + polygon.length - 1) % polygon.length]) > 1e-5);
-  if (unique.length < 3) return null;
-  const points = unique.map(point => new THREE.Vector2(point.x - x, point.z - z));
-  const clockwise = THREE.ShapeUtils.isClockWise(points);
-  const caps = THREE.ShapeUtils.triangulateShape(points, []);
+function organicGeometry(polygon, holes, x, z) {
+  const loops = [polygon, ...holes];
+  const rings = loops.map(loop => loop.map(point => new THREE.Vector2(point.x - x, point.z - z)));
+  const caps = THREE.ShapeUtils.triangulateShape(rings[0], rings.slice(1));
   if (!caps.length) return null;
+  const points = rings.flat();
+  const roof = loops.flat();
   const count = points.length;
   const positions = points.flatMap(point => [point.x, 0, point.y]);
-  for (const [index, point] of points.entries()) positions.push(point.x, unique[index].roof, point.y);
+  for (const [index, point] of points.entries()) positions.push(point.x, roof[index].roof, point.y);
   const triangles = [];
   for (const [a, b, c] of caps) triangles.push(a, b, c, c + count, b + count, a + count);
-  for (let i = 0; i < count; i++) {
-    const j = (i + 1) % count;
-    if (clockwise) triangles.push(i, j, j + count, i, j + count, i + count);
-    else triangles.push(i, j + count, j, i, i + count, j + count);
+  let start = 0;
+  for (const ring of rings) {
+    for (let index = 0; index < ring.length; index++) {
+      const i = start + index, j = start + (index + 1) % ring.length;
+      triangles.push(i, j + count, j, i, i + count, j + count);
+    }
+    start += ring.length;
   }
   const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setIndex(triangles);
@@ -220,8 +223,8 @@ const pointValid = point => Number.isFinite(point?.x) && Number.isFinite(point?.
 const bound = (value, min, max, fallback) => Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
 const nameOf = node => node.name || 'Junction ' + (node.node ?? node.id);
 
-function readStudy(value, cells) {
-  if (value?.version !== 1 || !Array.isArray(value.nodes) || !Array.isArray(value.edges)) throw new Error('Choose a West Village masterplan study.');
+function readStudy(value, cells, legacyCenters) {
+  if (![1, 2].includes(value?.version) || !Array.isArray(value.nodes) || !Array.isArray(value.edges)) throw new Error('Choose a West Village masterplan study.');
   const result = blankStudy();
   const used = new Set();
   result.nodes = value.nodes.filter(node => pointValid(node) && Number.isSafeInteger(node.id) && node.id > 0 && !used.has(node.id) && used.add(node.id)).map(node => ({
@@ -253,13 +256,17 @@ function readStudy(value, cells) {
     const next = {};
     for (const [name, [, allowed, max]] of Object.entries(fillFields)) {
       if (typeof allowed === 'number') {
-        if (Number.isFinite(fill?.[name])) next[name] = Math.round(bound(fill[name], allowed, max, fillDefaults[name]));
+        if (Number.isFinite(fill?.[name])) {
+          const input = name === 'seam' && value.version === 1 ? fill[name] * .3 : fill[name];
+          next[name] = bound(input, allowed, max, fillDefaults[name]);
+        }
       } else if (Object.hasOwn(allowed, fill?.[name])) next[name] = fill[name];
     }
+    if (fill?.envelope === 'courtyard' && !next.courtyards) next.courtyards = 'cell';
     return next;
   }
   result.site.enabled = value.site?.enabled === true;
-  result.context3D = { terrain: value.context3D?.terrain !== false, network: value.context3D?.network !== false };
+  result.context3D = { terrain: value.context3D?.terrain !== false, network: value.context3D?.network !== false, fauna: value.context3D?.fauna !== false };
   result.site.rules = readRules(value.site?.rules);
   for (const [use, rules] of Object.entries(value.programRules ?? {})) {
     if (!Object.hasOwn(parcelUses, use) || !rules) continue;
@@ -267,7 +274,11 @@ function readStudy(value, cells) {
     if (typeof rules.enabled === 'boolean') result.programRules[use].enabled = rules.enabled;
   }
   for (const [id, use] of Object.entries(value.classifications ?? {})) {
-    if (cells.has(id) && Object.hasOwn(parcelUses, use)) result.classifications[id] = use;
+    if (!Object.hasOwn(parcelUses, use)) continue;
+    if (cells.has(id)) result.classifications[id] = use;
+    if (value.version === 1) {
+      for (const cell of cells.values()) if (cell.source === id) result.classifications[cell.id] = use;
+    }
   }
   for (const [id, excluded] of Object.entries(value.excluded ?? {})) {
     if (cells.has(id) && excluded === true) result.excluded[id] = true;
@@ -279,13 +290,39 @@ function readStudy(value, cells) {
     if (Object.hasOwn(parcelUses, fill.use) && !result.classifications[id]) result.classifications[id] = fill.use;
     result.fills[id] = next;
   }
+  const moved = new Map();
   for (const [id, placed] of Object.entries(value.placed ?? {})) {
-    if (!cells.has(id) || !placed || !Object.hasOwn(landmarks, placed.kind)) continue;
+    if (!placed || !Object.hasOwn(landmarks, placed.kind)) continue;
     const next = { ...landmarkDefaults, kind: placed.kind };
     next.keepMassing = placed.keepMassing === true;
     for (const [name, [, min, max]] of Object.entries(placementFields)) next[name] = bound(placed[name], min, max, next[name]);
     next.connection = used.has(Number(placed.connection)) || portKeys.has(placed.connection) ? String(placed.connection) : '';
-    result.placed[id] = next;
+    let target = cells.get(id);
+    if (value.version === 1 && legacyCenters.has(id)) {
+      const old = legacyCenters.get(id);
+      const world = { x: old.x + next.x, z: old.z + next.z };
+      target = [...cells.values()].find(cell => cell.source === id && cell.inCell(world.x, world.z)) ?? target;
+      if (target) {
+        next.x = bound(world.x - target.center.x, -120, 120, next.x);
+        next.z = bound(world.z - target.center.z, -120, 120, next.z);
+      }
+    }
+    if (target) {
+      result.placed[target.id] = next;
+      moved.set(id, target.id);
+    }
+  }
+  if (Array.isArray(value.merges)) {
+    const pairs = new Set();
+    for (const item of value.merges) {
+      if (!item || !cells.has(item.a) || !cells.has(item.b) || item.a === item.b) continue;
+      const key = JSON.stringify([item.a, item.b].sort());
+      if (pairs.has(key)) continue;
+      pairs.add(key);
+      const merge = { a: item.a, b: item.b };
+      for (const [name, [, min, max]] of Object.entries(mergeFields)) merge[name] = bound(item[name], min, max, mergeDefaults[name]);
+      result.merges.push(merge);
+    }
   }
   for (const [id, asset] of Object.entries(value.assets ?? {})) {
     if (Object.hasOwn(landmarks, id) && typeof asset?.text === 'string' && asset.text.length <= 12_000_000 && typeof asset.name === 'string') {
@@ -298,7 +335,8 @@ function readStudy(value, cells) {
     if (typeof value.drawing?.layers?.[name] === 'boolean') result.drawing.layers[name] = value.drawing.layers[name];
   }
   if (value.walk && (used.has(Number(value.walk.from)) || portKeys.has(value.walk.from)) && Object.hasOwn(profiles, value.walk.profile) && typeof value.walk.to === 'string') {
-    const target = value.walk.to;
+    const raw = value.walk.to;
+    const target = raw.startsWith('landmark:') && moved.has(raw.slice(9)) ? 'landmark:' + moved.get(raw.slice(9)) : raw;
     if (used.has(Number(target)) || portKeys.has(target) || (target.startsWith('landmark:') && Object.hasOwn(result.placed, target.slice(9)))) {
       result.walk = { from: String(value.walk.from), to: target, profile: value.walk.profile };
     }
@@ -307,15 +345,30 @@ function readStudy(value, cells) {
 }
 
 
-async function run(model, arenaText) {
-  const cells = buildCells(model);
+async function run(model, partition, arenaText) {
+  const cells = buildCells(partition);
+  const legacyCenters = new Map();
+  for (const object of model.objects.filter(item => item.group === 'parcels')) {
+    const largest = trianglesOf(object).reduce((best, triangle) => !best || Math.abs(triangle.det) > Math.abs(best.det) ? triangle : best, null);
+    if (largest) {
+      const { p } = largest;
+      legacyCenters.set(object.path, { x: (p[0] + p[3] + p[6]) / 3, z: (p[2] + p[5] + p[8]) / 3 });
+    }
+  }
+  const piecesBySource = Map.groupBy(cells.values(), cell => cell.source);
   const sample = terrainSampler(model);
+  const corridorObjects = model.objects.filter(object => object.group === 'network');
+  const samplePath = terrainSampler({ objects: [
+    ...model.objects.filter(object => object.group === 'terrain'),
+    ...corridorObjects.map(object => ({ ...object, group: 'terrain' })),
+  ] });
+  const onPath = pathOracle(partition);
   const database = await loadDatabase().catch(() => null);
   let state = blankStudy();
   if (database) {
     try {
       const saved = await withStudy(database, 'readonly', store => store.get('active'));
-      if (saved) state = readStudy(saved, cells);
+      if (saved) state = readStudy(saved, cells, legacyCenters);
     } catch {
       $('status').textContent = 'Saved study could not be read.';
     }
@@ -335,10 +388,15 @@ async function run(model, arenaText) {
   let displayed = new Map();
   let graph = buildLayeredNetwork(state, sample);
   const massingCache = new Map();
+  const spanCache = new Map();
+  const groundGeometry = new Map();
+  let mergeDraft = { ...mergeDefaults };
+  let spans = [];
   const arena = parseArena(arenaText);
   const assets = new Map();
   const cellGraphics = new Map();
-  const networkBase = meshDrawing(model.objects.filter(object => object.group === 'network'));
+  const networkBase = Object.entries({ blue: '#6879ad', lightBlue: '#adbfe4', white: '#fffefa' })
+    .map(([name, color]) => [ringPath(partition.paths[name].flat()), color]);
   const riverBase = meshDrawing(model.objects.filter(object => object.group === 'river'));
   const named = [...cells].map(([id, cell]) => [id, cell.label]);
   options($('cell'), named, 'Choose a cell');
@@ -366,16 +424,7 @@ async function run(model, arenaText) {
   let frame = [...frames.project];
   const updateFrame = () => map.setAttribute('viewBox', frame.join(' '));
 
-  for (const object of model.objects) {
-    const cell = cells.get(object.path);
-    if (cell) {
-      const edges = parcelOutline(cell);
-      cellGraphics.set(object.path, {
-        fill: meshDrawing([object]), edges,
-        outline: edges.map(edge => 'M' + edge.a + 'L' + edge.b).join(''),
-      });
-    }
-  }
+  for (const [id, cell] of cells) cellGraphics.set(id, ringPath(cell.rings));
 
   function stash() {
     clearTimeout(saveTimer);
@@ -487,11 +536,14 @@ async function run(model, arenaText) {
     }
     const cell = cells.get(selected);
     $('cell-use').value = cellUse(selected);
-    const blockCount = displayed.get(selected)?.length ?? 0;
+    const generated = massingCache.get(selected);
+    const count = displayed.get(selected)?.length ?? 0;
+    const coverage = generated?.availableArea ? Math.round(generated.builtArea / generated.availableArea * 100) : 0;
     const placed = state.placed[selected];
     const origin = placed && !placed.keepMassing ? 'Landmark only' : state.excluded[selected] ? 'Kept open'
       : state.fills[selected] && hasMassing(selected) ? 'Cell override' : hasMassing(selected) ? 'Inherited massing' : 'Unpopulated';
-    $('cell-summary').textContent = cell.label + ' · ' + origin + (hasMassing(selected) ? ' · ' + blockCount + ' masses' : '');
+    $('cell-summary').textContent = cell.label + ' · ' + origin + ' · ' + Math.round(cell.area) + ' m²'
+      + (hasMassing(selected) ? count ? ' · ' + count + ' forms · ' + coverage + '% of setback area covered' : ' · No footprint fits these settings' : '');
     $('placement').hidden = !placed;
     if (placed) {
       $('keep-massing').checked = placed.keepMassing === true;
@@ -530,7 +582,7 @@ async function run(model, arenaText) {
   const showFill = bindFields($('fill-fields'), fillFields, (name, value) => {
     if (!selected) return;
     fillDraft[name] = value;
-    if (name === 'shape') showFill(effectiveRules(selected, fillDraft));
+    if (name === 'envelope' || name === 'split' || name === 'courtyards') showFill(effectiveRules(selected, fillDraft));
     if (hasMassing(selected)) {
       state.fills[selected] = { ...fillDraft };
       refresh(true);
@@ -595,9 +647,64 @@ async function run(model, arenaText) {
     const scope = $('rule-scope').value;
     const rules = scope === 'site' ? state.site.rules : (state.programRules[scope] ??= {});
     rules[name] = value;
-    if (name === 'shape') updateRules();
+    if (name === 'envelope' || name === 'split' || name === 'courtyards') updateRules();
     refresh(true);
   }, false);
+
+  function mergePair() {
+    const neighbor = $('merge-neighbor').value;
+    return state.merges.find(item => (item.a === selected && item.b === neighbor) || (item.b === selected && item.a === neighbor));
+  }
+
+  const showMerge = bindFields($('merge-fields'), mergeFields, (name, value) => {
+    mergeDraft[name] = value;
+    const pair = mergePair();
+    if (pair) {
+      pair[name] = value;
+      refresh(true);
+    }
+  }, false);
+
+  function loadMerge() {
+    const pair = mergePair();
+    mergeDraft = { ...mergeDefaults, ...pair };
+    showMerge(mergeDraft);
+    updateMergeStatus();
+  }
+
+  function updateMergeStatus() {
+    const pair = mergePair();
+    const span = pair && spans.find(item => item.config === pair);
+    $('merge-remove').disabled = !pair;
+    $('merge-apply').disabled = !$('merge-neighbor').value;
+    $('merge-info').textContent = span?.error ?? (span
+      ? Math.round(span.distance) + ' m crossing · ' + pair.clearance.toFixed(2).replace(/0+$/, '').replace(/\.$/, '') + ' m clear above the path.'
+      : 'Choose a nearby cell across a mapped path.');
+  }
+
+  function chooseNeighbors() {
+    const cell = cells.get(selected);
+    if (!cell) return;
+    const [x0, z0, x1, z1] = cell.box;
+    const candidates = [];
+    for (const [id, neighbor] of cells) {
+      if (id === selected) continue;
+      const [a, b, c, d] = neighbor.box;
+      const distance = Math.hypot(Math.max(0, a - x1, x0 - c), Math.max(0, b - z1, z0 - d));
+      if (distance <= 58 || state.merges.some(item => (item.a === selected && item.b === id) || (item.b === selected && item.a === id))) {
+        candidates.push({ id, label: neighbor.label, distance, center: meters(cell.center, neighbor.center) });
+      }
+    }
+    candidates.sort((a, b) => a.distance - b.distance || a.center - b.center);
+    options($('merge-neighbor'), candidates.map(({ id, label }) => [id, label]), 'Choose a cell');
+    const prior = state.merges.find(item => item.a === selected || item.b === selected);
+    $('merge-neighbor').value = prior ? prior.a === selected ? prior.b : prior.a : '';
+    loadMerge();
+  }
+
+  function computeSpan(pair, formsA = displayed.get(pair.a), formsB = displayed.get(pair.b)) {
+    return mergeAcrossPath(formsA, formsB, pair, onPath, (x, z) => samplePath(x, z, 0));
+  }
 
   function updateRules() {
     $('context-enabled').checked = state.site.enabled;
@@ -620,6 +727,7 @@ async function run(model, arenaText) {
     updateAsset();
     updateNodes();
     refresh();
+    chooseNeighbors();
   }
 
   function computeWalk(test = walk) {
@@ -701,28 +809,22 @@ async function run(model, arenaText) {
     };
     map.replaceChildren(svg('rect', { x: -10000, y: -10000, width: 20000, height: 20000, fill: '#f4efe7' }));
     svgGroup('river')?.append(svg('path', { d: riverBase, fill: '#c6d7d9' }));
-    svgGroup('guide')?.append(svg('path', { d: networkBase, fill: '#c2bccc', 'fill-opacity': '.72' }));
+    const guide = svgGroup('guide');
+    if (guide) for (const [d, color] of networkBase) guide.append(svg('path', { d, fill: color, 'fill-rule': 'evenodd' }));
     const parcels = svgGroup('cells', { stroke: '#b4a8ac', 'stroke-width': '0.55', 'stroke-linejoin': 'round' });
     if (parcels) {
-      for (const [id, graphic] of cellGraphics) {
+      for (const [id, d] of cellGraphics) {
         const color = parcelUses[cellUse(id)][1];
         const active = selected === id && mode === 'development';
-        parcels.append(svg('path', { d: graphic.fill, fill: color, 'fill-opacity': active ? '.92' : '.65',
-          stroke: 'none', 'data-cell': id, 'data-program': cellUse(id) }));
-        parcels.append(svg('path', { d: graphic.outline, fill: 'none', stroke: active ? '#251629' : '#f7edeb',
-          'stroke-width': active ? 1.4 : .6, 'pointer-events': 'none' }));
+        parcels.append(svg('path', { d, fill: color, 'fill-rule': 'evenodd', 'fill-opacity': active ? '.92' : '.65',
+          stroke: active ? '#251629' : 'none', 'stroke-width': active ? 1.4 : 0, 'data-cell': id, 'data-program': cellUse(id) }));
       }
     }
     const massing = svgGroup('massing', { stroke: '#483847', 'stroke-width': '.55' });
     if (massing) {
-      for (const [id, blocks] of displayed) {
-        for (const block of blocks) {
-          if (block.shape === 'court') {
-            const inner = footprint(block.x, block.z, block.w * .48, block.d * .48);
-            const path = 'M' + outline(block.polygon) + 'ZM' + outline(inner) + 'Z';
-            massing.append(svg('path', { d: path, 'fill-rule': 'evenodd', fill: block.color, 'data-cell': id }));
-          } else massing.append(svg('polygon', { points: outline(block.polygon), fill: block.color, 'data-cell': id }));
-        }
+      for (const [id, forms] of displayed) for (const form of forms) {
+        massing.append(svg('path', { d: massPath([form.polygon, ...form.holes]), 'fill-rule': 'evenodd',
+          fill: form.color, 'stroke-linejoin': 'round', 'data-cell': id, 'data-mass': id }));
       }
       for (const [id, config] of Object.entries(state.placed)) {
         const item = placementFor(id, config);
@@ -733,12 +835,20 @@ async function run(model, arenaText) {
         massing.append(svg('text', { x: item.x, y: item.z, 'text-anchor': 'middle', 'font-family': 'sans-serif', 'font-size': 5.5, fill: 'white', stroke: 'none', 'pointer-events': 'none' }, item.label));
       }
     }
+    const overhead = svgGroup('merges', { 'stroke-linejoin': 'round' });
+    if (overhead) for (const span of spans) {
+      if (span.error) continue;
+      overhead.append(svg('path', {
+        d: massPath([span.polygon]), fill: span.color, 'fill-opacity': '.42',
+        stroke: '#4b2c4a', 'stroke-width': 1.15, 'stroke-dasharray': '3 2', 'data-overpath': span.config.a,
+      }));
+    }
     if (mode === 'development' ? selected && (tool === 'parcels' || tool === 'rules') : drawingLayer('envelopes')) {
       const envelopes = svgGroup('envelopes', { fill: 'none', stroke: '#44253f', 'stroke-width': 1.1,
         'stroke-dasharray': '3 2', 'pointer-events': 'none' });
       for (const id of mode === 'development' ? [selected] : displayed.keys()) {
         const envelope = displayed.has(id) ? massingCache.get(id)?.envelope : null;
-        if (envelope?.length) envelopes?.append(svg('polygon', { points: outline(envelope) }));
+        if (envelope?.length) envelopes?.append(svg('path', { d: massPath(envelope) }));
       }
     }
     const routes = svgGroup('routes', { fill: 'none', 'stroke-linecap': 'round' });
@@ -790,8 +900,10 @@ async function run(model, arenaText) {
     if (!view3D || view !== '3d') return;
     $('show-terrain').setAttribute('aria-pressed', state.context3D.terrain);
     $('show-guide').setAttribute('aria-pressed', state.context3D.network);
+    $('show-fauna').setAttribute('aria-pressed', state.context3D.fauna);
+    view3D.showFauna(state.context3D.fauna);
     view3D.apply({
-      layers: { ...Object.fromEntries(Object.keys(groups).map(group => [group, true])), ...state.context3D },
+      layers: { ...Object.fromEntries(Object.keys(groups).map(group => [group, true])), ...state.context3D, parcels: false },
       cut: { axis: 'off', level: 0 }, edits: {},
     });
     if (currentGroup) {
@@ -801,30 +913,31 @@ async function run(model, arenaText) {
       });
     }
     currentGroup = new THREE.Group();
-    const addBox = (x, y, z, w, height, d, color, parent = currentGroup) => {
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, height, d), new THREE.MeshLambertMaterial({ color }));
-      mesh.position.set(x, y + height / 2, z);
+    for (const [id, cell] of cells) {
+      if (!groundGeometry.has(id)) {
+        const rings = cell.rings.map(ring => ring.map(([x, z]) => new THREE.Vector2(x, z)));
+        const faces = THREE.ShapeUtils.triangulateShape(rings[0], rings.slice(1));
+        const positions = rings.flat().flatMap(({ x, y: z }) => [x, sample(x, z, cell.y) + .15, z]);
+        const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        geometry.setIndex(faces.flat());
+        geometry.computeVertexNormals();
+        groundGeometry.set(id, geometry);
+      }
+      const material = new THREE.MeshLambertMaterial({ color: parcelUses[cellUse(id)][1], side: THREE.DoubleSide, transparent: true, opacity: .57 });
+      const surface = new THREE.Mesh(groundGeometry.get(id), material);
+      surface.userData = { cellId: id, studyMaterial: true };
+      currentGroup.add(surface);
+    }
+    const addSoftMass = ({ x, y, z, color, polygon, holes }, parent = currentGroup) => {
+      const geometry = organicGeometry(polygon, holes, x, z);
+      if (!geometry) return;
+      const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide }));
+      mesh.position.set(x, y, z);
       mesh.userData = { studyGeometry: true, studyMaterial: true };
       parent.add(mesh);
     };
-    for (const blocks of displayed.values()) {
-      for (const { x, y, z, w, d, height, shape, color, polygon } of blocks) {
-        if (shape === 'organic') {
-          const geometry = organicGeometry(polygon, x, z);
-          if (!geometry) continue;
-          const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide }));
-          mesh.position.set(x, y, z);
-          mesh.userData = { studyGeometry: true, studyMaterial: true };
-          currentGroup.add(mesh);
-        } else if (shape !== 'court') addBox(x, y, z, w, height, d, color);
-        else {
-          for (const sign of [-1, 1]) {
-            addBox(x, y, z + sign * d * .37, w, height, d * .26, color);
-            addBox(x + sign * w * .37, y, z, w * .26, height, d * .48, color);
-          }
-        }
-      }
-    }
+    for (const forms of displayed.values()) for (const form of forms) addSoftMass(form);
+    for (const span of spans) if (!span.error) addSoftMass(span);
     for (const [id, config] of Object.entries(state.placed)) {
       const item = placementFor(id, config);
       const pivot = new THREE.Group();
@@ -838,7 +951,13 @@ async function run(model, arenaText) {
         geometry.material = material;
         geometry.scale.setScalar(item.scale);
         pivot.add(geometry);
-      } else addBox(0, 0, 0, item.w, item.height, item.d, item.color, pivot);
+      } else {
+        const polygon = Array.from({ length: 44 }, (_, index) => {
+          const angle = index / 44 * Math.PI * 2;
+          return { x: Math.cos(angle) * item.w / 2, z: Math.sin(angle) * item.d / 2, roof: item.height };
+        });
+        addSoftMass({ x: 0, y: 0, z: 0, color: item.color, polygon, holes: [] }, pivot);
+      }
       currentGroup.add(pivot);
       if (item.plaza.length) {
         const vertices = item.plaza.flatMap(point => [point.x, sample(point.x, point.z, item.grade) + .18, point.z]);
@@ -907,12 +1026,9 @@ async function run(model, arenaText) {
     }
     if (selected) {
       const cell = cells.get(selected);
-      const points = cellGraphics.get(selected).edges.flatMap(edge => {
-        return [edge.a, edge.b].map(position => {
-          const [x, z] = position.split(',').map(Number);
-          return new THREE.Vector3(x, sample(x, z, cell.y) + .6, z);
-        });
-      });
+      const points = cell.rings.flatMap(ring => ring.flatMap((point, index) => {
+        return [point, ring[(index + 1) % ring.length]].map(([x, z]) => new THREE.Vector3(x, sample(x, z, cell.y) + .6, z));
+      }));
       const geometry = new THREE.BufferGeometry().setFromPoints(points);
       const outline = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: '#ffed70', depthTest: false, depthWrite: false }));
       outline.userData = { studyGeometry: true, studyMaterial: true };
@@ -931,11 +1047,22 @@ async function run(model, arenaText) {
       if (!hasMassing(id)) continue;
       const config = effectiveRules(id);
       const key = JSON.stringify(config);
-      if (massingCache.get(id)?.key !== key) massingCache.set(id, { key, ...generateMassing(cell, config, sample) });
+      if (massingCache.get(id)?.key !== key) massingCache.set(id, { key, ...generateMassing(cell, config, sample, parcelUses) });
       const { masses } = massingCache.get(id);
       if (masses.length) displayed.set(id, masses);
     }
+    spans = state.merges.map(config => {
+      const a = displayed.has(config.a) ? massingCache.get(config.a).key : '';
+      const b = displayed.has(config.b) ? massingCache.get(config.b).key : '';
+      const key = JSON.stringify([config, a, b]);
+      if (!spanCache.has(key)) {
+        if (spanCache.size > 70) spanCache.clear();
+        spanCache.set(key, computeSpan(config));
+      }
+      return { ...spanCache.get(key), config };
+    });
     updateCell();
+    if (selected) updateMergeStatus();
     draw();
     if (tool === 'network') compareWalks();
     if (tool === 'network') updateTransfers();
@@ -956,9 +1083,13 @@ async function run(model, arenaText) {
     if (view === '3d') {
       if (!view3D) {
         try {
-          view3D = createViewport($('stage'), model, id => {
-            if (tool === 'parcels' && cells.has(id)) selectCell(id);
-          }, { pickGroups: ['parcels'] });
+          view3D = createViewport($('stage'), model, (id, { x, z }) => {
+            if (tool !== 'parcels') return;
+            if (cells.has(id) && cells.get(id).inCell(x, z)) { selectCell(id); return; }
+            const pieces = piecesBySource.get(id) ?? [];
+            const match = pieces.find(cell => cell.inCell(x, z)) ?? [...cells.values()].find(cell => cell.inCell(x, z));
+            selectCell(match?.id ?? '');
+          }, { pickGroups: ['parcels', 'network'], roamingTracks: partition.roamingTracks ?? [] });
         } catch {
           $('status').textContent = '3D preview needs WebGL 2.';
           setView('plan');
@@ -1027,6 +1158,37 @@ async function run(model, arenaText) {
     fillDraft = {};
     showFill(effectiveRules(selected));
     refresh(true);
+  });
+  $('merge-neighbor').addEventListener('change', loadMerge);
+  $('merge-apply').addEventListener('click', () => {
+    const a = selected, b = $('merge-neighbor').value;
+    if (!cells.has(a) || !cells.has(b) || a === b) return;
+    if ([a, b].some(id => state.placed[id] && !state.placed[id].keepMassing)) {
+      $('merge-info').textContent = 'Enable Keep generated massing for the landmark cell before merging.';
+      return;
+    }
+    const config = { ...mergeDraft, a, b };
+    const forms = id => displayed.get(id) ?? generateMassing(cells.get(id), effectiveRules(id), sample, parcelUses).masses;
+    const proposal = computeSpan(config, forms(a), forms(b));
+    if (proposal.error) {
+      $('merge-info').textContent = proposal.error;
+      return;
+    }
+    for (const id of [a, b]) {
+      if (!hasMassing(id)) state.fills[id] ??= {};
+      delete state.excluded[id];
+    }
+    const previous = mergePair();
+    if (previous) Object.assign(previous, config);
+    else state.merges.push(config);
+    refresh(true);
+  });
+  $('merge-remove').addEventListener('click', () => {
+    const pair = mergePair();
+    if (!pair) return;
+    state.merges = state.merges.filter(item => item !== pair);
+    refresh(true);
+    loadMerge();
   });
   $('context-enabled').addEventListener('change', event => {
     state.site.enabled = event.target.checked;
@@ -1126,16 +1288,18 @@ async function run(model, arenaText) {
   });
   $('plan-view').addEventListener('click', () => setView('plan'));
   $('model-view').addEventListener('click', () => setView('3d'));
-  for (const [id, group] of [['show-terrain', 'terrain'], ['show-guide', 'network']]) {
+  for (const [id, group] of [['show-terrain', 'terrain'], ['show-guide', 'network'], ['show-fauna', 'fauna']]) {
     $(id).addEventListener('click', () => {
       state.context3D[group] = !state.context3D[group];
       refresh(true);
     });
   }
   $('frame-cell').addEventListener('click', () => {
-    const record = view3D?.meshes.get(selected);
-    if (!record) return;
-    const box = new THREE.Box3().setFromObject(record.mesh);
+    const cell = cells.get(selected);
+    if (!cell || !view3D) return;
+    const [x0, z0, x1, z1] = cell.box;
+    const heights = cell.rings.flat().map(([x, z]) => sample(x, z, cell.y));
+    const box = new THREE.Box3(new THREE.Vector3(x0, Math.min(...heights), z0), new THREE.Vector3(x1, Math.max(...heights), z1));
     const masses = displayed.get(selected) ?? [];
     for (const block of masses) box.max.y = Math.max(box.max.y, block.y + block.height);
     const placed = state.placed[selected];
@@ -1372,7 +1536,7 @@ async function run(model, arenaText) {
     sheet.append(plan);
     const legendY = mapHeight + 82;
     let legendX = pad;
-    if (state.drawing.layers.routes) {
+    if (state.drawing.layers.routes && state.edges.length) {
       for (const [tier, style] of Object.entries(tiers)) {
         if (!graph.grounds[tier].visible) continue;
         sheet.append(svg('line', { x1: legendX, y1: legendY - 4, x2: legendX + 29, y2: legendY - 4,
@@ -1406,7 +1570,7 @@ async function run(model, arenaText) {
     event.target.value = '';
     if (!file) return;
     try {
-      state = readStudy(JSON.parse(await file.text()), cells);
+      state = readStudy(JSON.parse(await file.text()), cells, legacyCenters);
       assets.clear();
       edgeSelection = null;
       walk = state.walk;
@@ -1429,6 +1593,7 @@ async function run(model, arenaText) {
     ['landmark', 'Place a landmark', 'Selected parcel', 'parcels', 'arena stadium casino residential tower obj import'],
     ['replace-model', 'Import OBJ', 'Selected parcel', 'parcels', 'replace upload custom mesh'],
     ['connection', 'Connect the entrance', 'Selected parcel', 'parcels', 'landmark threshold approach junction'],
+    ['merge-neighbor', 'Merge across a path', 'Selected cell', 'parcels', 'tunnel bridge join adjacent neighboring cell'],
     ['tier', 'Route hierarchy', 'Network', 'network', 'high moderate low trace tiers'],
     ['ground-tier', 'Network layers', 'Network', 'network', 'stack vertical horizontal elevated recessed underlying'],
     ['ground-visible', 'Show a network layer', 'Network', 'network', 'hide visibility tier isolate'],
@@ -1447,6 +1612,9 @@ async function run(model, arenaText) {
   }
   for (const [name, [label]] of Object.entries(placementFields)) {
     searchItems.push(['placement-fields-' + name, label, 'Landmark placement', 'parcels', 'arena casino tower ground entrance']);
+  }
+  for (const [name, [label]] of Object.entries(mergeFields)) {
+    searchItems.push(['merge-fields-' + name, label, 'Cell merge', 'parcels', 'tunnel overhead span bridge clearance']);
   }
   for (const [name, [label]] of Object.entries(groundFields)) {
     searchItems.push(['ground-fields-' + name, label, 'Network layers', 'network', 'ground vertical horizontal offset stack']);
@@ -1479,8 +1647,8 @@ async function run(model, arenaText) {
         let target = $(id);
         if (panel === 'parcels' && !selected) target = $('cell');
         else if (id.startsWith('placement-fields') && !state.placed[selected]) target = $('place');
-        else if (target.closest('[hidden]') && id.startsWith('rule-fields')) target = $('rule-fields-shape');
-        else if (target.closest('[hidden]') && id.startsWith('fill-fields')) target = $('fill-fields-shape');
+        else if (target.closest('[hidden]') && id.startsWith('rule-fields')) target = $(/CourtDepth|courtDepth/.test(id) ? 'rule-fields-courtyards' : 'rule-fields-split');
+        else if (target.closest('[hidden]') && id.startsWith('fill-fields')) target = $(/CourtDepth|courtDepth/.test(id) ? 'fill-fields-courtyards' : 'fill-fields-split');
         for (let parent = target.parentElement; parent; parent = parent.parentElement) if (parent.tagName === 'DETAILS') parent.open = true;
         target.focus();
         target.scrollIntoView({ block: 'nearest' });
@@ -1520,12 +1688,13 @@ async function run(model, arenaText) {
 }
 
 try {
-  const [model, arena] = await Promise.all([
+  const [model, partition, arena] = await Promise.all([
     fetch(new URL('./data/west-village.json', import.meta.url)),
+    fetch(new URL('./data/path-cells.json', import.meta.url)),
     fetch(new URL('./data/arena.obj', import.meta.url)),
   ]);
-  if (!model.ok || !arena.ok) throw new Error('The parcel or arena data could not load.');
-  await run(await model.json(), await arena.text());
+  if (!model.ok || !partition.ok || !arena.ok) throw new Error('The path, cell, or arena data could not load.');
+  await run(await model.json(), await partition.json(), await arena.text());
 } catch (error) {
   $('status').textContent = error.message;
   console.error(error);
