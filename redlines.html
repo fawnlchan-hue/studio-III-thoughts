@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Studio III — Drawing Workspace</title>
+  <link rel="stylesheet" href="studio.css">
+  <script src="studio.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div><div class="eyebrow">ARCH 606 / West Village</div><h1>Studio III</h1></div>
+    <a class="edition" href="./" style="color:inherit">Back to 3D study</a>
+  </header>
+  <main>
+    <section aria-labelledby="board-title" class="workspace">
+      <div class="section-head"><h2 id="board-title">Redline board</h2><span id="status" role="status">Local workspace</span></div>
+      <div class="toolbar" aria-label="Drawing tools">
+        <button id="underlay">Underlay</button>
+        <input id="image" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+        <button data-tool="pen" aria-pressed="true">Pen</button>
+        <button data-tool="line" aria-pressed="false">Line</button>
+        <button data-tool="rectangle" aria-pressed="false">Rectangle</button>
+        <button id="undo" disabled>Undo</button>
+        <button id="export" class="primary">Export SVG</button>
+      </div>
+      <svg id="board" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 700" aria-label="Drawing surface">
+        <defs><pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse"><path d="M25 0H0V25" fill="none" stroke="#d9dfd9" stroke-width="1"/></pattern></defs>
+        <rect width="1000" height="700" fill="#fffef9"/>
+        <rect width="1000" height="700" fill="url(#grid)"/>
+        <image id="base" width="1000" height="700"/>
+        <g id="ink" fill="none" stroke="#bb342c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></g>
+      </svg>
+    </section>
+    <aside>
+      <div class="eyebrow">Phase 3 brief</div>
+      <h2>Final review</h2>
+      <p>Submit printed panels and models by <strong>Dec 14 at 6 pm</strong>. Final review is <strong>Dec 15</strong>.</p>
+      <h3>Drawing &amp; model checklist</h3>
+      <div id="checklist"></div>
+    </aside>
+  </main>
+</body>
+</html>

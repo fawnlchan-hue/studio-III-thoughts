@@ -1,0 +1,269 @@
+import * as THREE from 'three';
+import { OrbitControls } from './vendor/OrbitControls.js';
+
+export const groups = {
+  massing: 'Proposed massing',
+  detail: 'Building details',
+  network: 'Site network',
+  parcels: 'Parcels',
+  terrain: 'Terrain',
+  river: 'River',
+  context: 'Existing buildings',
+  figures: 'Scale figures',
+};
+
+export const programs = {
+  original: ['Maya material', null],
+  public: ['Green / public space', '#607757'],
+  residential: ['Residential', '#9d436a'],
+  commercial: ['Commercial', '#75529d'],
+  amenities: ['Public amenities', '#65334b'],
+  attraction: ['Attraction point', '#dbad46'],
+};
+
+const fixedColors = {
+  terrain: '#bdbf9f',
+  river: '#8cadb8',
+  context: '#bdb7b5',
+  massing: '#a38d9c',
+};
+const editableGroups = ['massing', 'detail', 'parcels', 'network'];
+
+export function meshLabel(path) {
+  return path.split('|').at(-2).replaceAll('_', ' ');
+}
+
+export function createViewport(stage, data, onSelect) {
+  const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.localClippingEnabled = true;
+  renderer.setClearColor('#e9e5df');
+  renderer.domElement.setAttribute('aria-label', 'West Village model');
+  stage.append(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 12000);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = false;
+  controls.zoomToCursor = true;
+  controls.minZoom = 0.07;
+  controls.maxZoom = 1000;
+
+  const sun = new THREE.DirectionalLight('#fff6ed', 1.75);
+  sun.position.set(-420, 700, 450);
+  scene.add(sun, new THREE.HemisphereLight('#fff8f4', '#a29caa', 1.5));
+
+  const clipPlane = new THREE.Plane();
+  const clipPlanes = [clipPlane];
+  const meshes = new Map();
+  const pickable = [];
+  const selectColor = new THREE.Color('#c55391');
+
+  for (const object of data.objects) {
+    const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(object.positions, 3));
+    geometry.computeBoundingBox();
+    const anchor = geometry.boundingBox.getCenter(new THREE.Vector3());
+    anchor.y = geometry.boundingBox.min.y;
+    geometry.translate(-anchor.x, -anchor.y, -anchor.z);
+    const colors = [];
+    const indices = [];
+    const materials = object.parts.map((part, index) => {
+      geometry.addGroup(indices.length, part.triangles.length, index);
+      for (const entry of part.triangles) indices.push(entry);
+      const fixed = fixedColors[object.group];
+      const color = fixed ? new THREE.Color(fixed)
+        : part.color ? new THREE.Color(...part.color)
+        : new THREE.Color('#a59da1');
+      colors.push(color);
+      return new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide });
+    });
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    geometry.computeBoundingBox();
+    const mesh = new THREE.Mesh(geometry, materials);
+    mesh.name = object.path;
+    mesh.position.copy(anchor);
+
+    const editable = editableGroups.includes(object.group);
+    const record = { mesh, colors, anchor, group: object.group, editable, label: meshLabel(object.path) };
+    meshes.set(object.path, record);
+    if (editable) pickable.push(mesh);
+    scene.add(mesh);
+  }
+
+  scene.updateMatrixWorld(true);
+  const bounds = new THREE.Box3();
+  const projectBounds = new THREE.Box3();
+  for (const { mesh, group } of meshes.values()) {
+    bounds.expandByObject(mesh);
+    if (group === 'massing' || group === 'detail') projectBounds.expandByObject(mesh);
+  }
+  projectBounds.expandByVector(new THREE.Vector3(42, 3, 42));
+
+  let view = 'axo';
+  let frame = 'project';
+  let size = 100;
+  let selected = '';
+  let currentState;
+  let outline;
+  let queued = false;
+  function render() {
+    renderer.render(scene, camera);
+  }
+  function repaint() {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => {
+      queued = false;
+      render();
+    });
+  }
+  controls.addEventListener('change', repaint);
+
+  function resize() {
+    const width = Math.max(stage.clientWidth, 1);
+    const height = Math.max(stage.clientHeight, 1);
+    const radius = size / 2;
+    const aspect = width / height;
+    camera.left = -radius * aspect;
+    camera.right = radius * aspect;
+    camera.top = radius;
+    camera.bottom = -radius;
+    camera.updateProjectionMatrix();
+    renderer.setSize(width, height, false);
+    repaint();
+  }
+  new ResizeObserver(resize).observe(stage);
+
+  function setView(nextView, nextFrame = frame) {
+    view = nextView;
+    frame = nextFrame;
+    const box = frame === 'site' ? bounds : projectBounds;
+    const center = box.getCenter(new THREE.Vector3());
+    const direction = {
+      axo: new THREE.Vector3(-0.42, 0.72, 1),
+      plan: new THREE.Vector3(0, 1, 0.00001),
+      elevation: new THREE.Vector3(0, 0, 1),
+    }[view];
+    camera.position.copy(center).addScaledVector(direction.normalize(), 3300);
+    controls.target.copy(center);
+    camera.lookAt(center);
+    camera.updateMatrixWorld(true);
+    const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+    const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+    let w = 0;
+    let h = 0;
+    for (const x of [box.min.x, box.max.x]) {
+      for (const y of [box.min.y, box.max.y]) {
+        for (const z of [box.min.z, box.max.z]) {
+          const corner = new THREE.Vector3(x, y, z).sub(center);
+          w = Math.max(w, Math.abs(right.dot(corner)));
+          h = Math.max(h, Math.abs(up.dot(corner)));
+        }
+      }
+    }
+    const aspect = Math.max(stage.clientWidth, 1) / Math.max(stage.clientHeight, 1);
+    size = Math.max(h, w / aspect) * 2.14;
+    camera.zoom = 1;
+    resize();
+    controls.update();
+  }
+
+  function apply(state) {
+    currentState = state;
+    const { axis, level, flipped } = state.cut;
+    const clip = axis === 'off' ? [] : clipPlanes;
+    clipPlane.normal.set(0, 0, 0);
+    if (axis !== 'off') clipPlane.normal[axis] = flipped ? -1 : 1;
+    clipPlane.constant = -level * (flipped ? -1 : 1);
+
+    for (const [id, record] of meshes) {
+      const { mesh, anchor, group, colors } = record;
+      const edit = state.edits[id];
+      mesh.visible = state.layers[group];
+      mesh.position.set(anchor.x + (edit?.offsetX ?? 0), anchor.y + (edit?.lift ?? 0), anchor.z + (edit?.offsetZ ?? 0));
+      mesh.scale.set((edit?.width ?? 100) / 100, (edit?.height ?? 100) / 100, (edit?.depth ?? 100) / 100);
+      mesh.rotation.y = THREE.MathUtils.degToRad(edit?.rotation ?? 0);
+      const assigned = programs[edit?.program]?.[1];
+      for (const [index, material] of mesh.material.entries()) {
+        if (assigned) material.color.set(assigned);
+        else material.color.copy(colors[index]);
+        if (id === selected) material.color.lerp(selectColor, 0.42);
+        material.clippingPlanes = clip;
+      }
+    }
+    if (outline) outline.material.clippingPlanes = clip;
+    repaint();
+  }
+
+  function select(id) {
+    if (outline) {
+      outline.removeFromParent();
+      outline.geometry.dispose();
+      outline.material.dispose();
+      outline = undefined;
+    }
+    selected = id;
+    const mesh = meshes.get(id)?.mesh;
+    if (mesh) {
+      const edges = new THREE.EdgesGeometry(mesh.geometry, 28);
+      outline = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({
+        color: '#8c285c', clippingPlanes: currentState.cut.axis === 'off' ? [] : clipPlanes,
+      }));
+      mesh.add(outline);
+    }
+    apply(currentState);
+  }
+
+  let pointerStart;
+  const ray = new THREE.Raycaster();
+  renderer.domElement.addEventListener('pointerdown', event => {
+    if (event.button === 0 && event.isPrimary) pointerStart = [event.clientX, event.clientY];
+  });
+  renderer.domElement.addEventListener('pointerup', event => {
+    if (event.button !== 0 || !event.isPrimary || !pointerStart) return;
+    const movement = Math.hypot(event.clientX - pointerStart[0], event.clientY - pointerStart[1]);
+    pointerStart = undefined;
+    if (movement > 4) return;
+    const rect = renderer.domElement.getBoundingClientRect();
+    ray.setFromCamera(new THREE.Vector2(
+      (event.clientX - rect.left) / rect.width * 2 - 1,
+      1 - (event.clientY - rect.top) / rect.height * 2,
+    ), camera);
+    scene.updateMatrixWorld(true);
+    const hits = ray.intersectObjects(pickable.filter(mesh => mesh.visible), false);
+    const hit = hits.find(item => currentState.cut.axis === 'off' || clipPlane.distanceToPoint(item.point) >= 0);
+    if (hit) onSelect(hit.object.name);
+  });
+  renderer.domElement.addEventListener('pointercancel', () => { pointerStart = undefined; });
+
+  function exportObj() {
+    scene.updateMatrixWorld(true);
+    const lines = ['# West Village | Studio III', '# Units: meters. Up: Y. Visible geometry, before section clipping.'];
+    const point = new THREE.Vector3();
+    let offset = 1;
+    for (const [id, { mesh }] of meshes) {
+      if (!mesh.visible) continue;
+      lines.push('o ' + id.slice(1).replaceAll(/[^a-z0-9_-]/gi, '_'));
+      const vertices = mesh.geometry.attributes.position;
+      for (let vertex = 0; vertex < vertices.count; vertex++) {
+        point.fromBufferAttribute(vertices, vertex).applyMatrix4(mesh.matrixWorld);
+        lines.push('v ' + point.toArray().map(value => value.toFixed(5)).join(' '));
+      }
+      const indices = mesh.geometry.index.array;
+      for (let face = 0; face < indices.length; face += 3) {
+        lines.push('f ' + [indices[face], indices[face + 1], indices[face + 2]].map(index => index + offset).join(' '));
+      }
+      offset += vertices.count;
+    }
+    return new Blob([lines.join('\n'), '\n'], { type: 'text/plain' });
+  }
+
+  return {
+    meshes, bounds, apply, select, setView, exportObj,
+    png(callback) {
+      render();
+      renderer.domElement.toBlob(callback);
+    },
+  };
+}
