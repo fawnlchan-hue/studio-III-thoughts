@@ -49,14 +49,14 @@ const podiumKind = value => ['columns', 'diagrid', 'plinth'].includes(value) ? '
 const fillFields = {
   envelope: ['Fill pattern', { contour: 'Follow cell edges', clusters: 'Space out clusters' }],
   detail: ['Geometry detail', { faceted: 'Low-poly blocks', rounded: 'Smooth curves' }],
-  setback: ['Setback from paths', 0, 18, .5, ' m'],
-  occupancy: ['Interior coverage', 45, 100, 1, '%'],
+  occupancy: ['Upper-floor coverage', 45, 100, 1, '%'],
   roundness: ['Overall fillet radius', 0, 12, .25, ' m'],
   courtyards: ['Courtyards', { none: 'None', cell: 'Whole cell', modules: 'Individual modules', both: 'Cell and modules' }],
   courtDepth: ['Cell courtyard edge depth', 2, 26, .5, ' m'],
   moduleCourtDepth: ['Module courtyard edge depth', 1, 14, .5, ' m'],
   split: ['Split pattern', { balanced: 'Proportional pieces', continuous: 'Single continuous form', bands: 'Curved bands', paired: 'Paired ribbons', staggered: 'Staggered ribbons', fan: 'Radial fan' }],
   density: ['Split count', 1, 12, 1, ''],
+  minModuleWidth: ['Minimum module width', 4, 14, .5, ' m'],
   turn: ['Split rotation', -90, 90, 1, '°'],
   bend: ['Seam curvature', -100, 100, 1, '%'],
   seam: ['Seam width', 0, 12, .25, ' m'],
@@ -71,12 +71,13 @@ const fillFields = {
   screen: ['Edge screen', screenKinds],
   openness: ['Screen openness', 15, 85, 5, '%'],
   podium: ['Ground condition', podiumKinds],
+  frontageHeight: ['Street frontage height', 2.5, 6, .1, ' m'],
   ...podiumFields,
   openingWidth: ['Passage width', 2, 20, .5, ' m'],
   openingTurn: ['Passage direction', -90, 90, 1, '°'],
   openingShift: ['Passage offset', -30, 30, .5, ' m'],
 };
-const subdivisionSettings = new Set(['density', 'turn', 'bend', 'seam', 'pieceRoundness', 'diversity']);
+const subdivisionSettings = new Set(['density', 'minModuleWidth', 'turn', 'bend', 'seam', 'pieceRoundness', 'diversity']);
 const placementFields = {
   rotation: ['Rotation', -180, 180, 1, '°'],
   scale: ['Scale', 5, 250, 1, '%'],
@@ -234,7 +235,7 @@ function bindFields(container, fields, callback, live = true) {
     }
     row.append(control);
     section.append(row);
-    if (['courtDepth', 'moduleCourtDepth', 'roofFlow', 'roofTwist', 'openness', ...openingFields].includes(name) || Object.hasOwn(podiumFields, name)
+    if (['courtDepth', 'moduleCourtDepth', 'roofFlow', 'roofTwist', 'openness', 'frontageHeight', ...openingFields].includes(name) || Object.hasOwn(podiumFields, name)
       || subdivisionSettings.has(name)) show[name] = row;
   }
   return values => {
@@ -249,6 +250,7 @@ function bindFields(container, fields, callback, live = true) {
       row.hidden = name === 'courtDepth' ? !['cell', 'both'].includes(values.courtyards)
         : name === 'moduleCourtDepth' ? !['modules', 'both'].includes(values.courtyards)
           : name === 'roofFlow' || name === 'roofTwist' ? values.roofStyle === 'level'
+            : name === 'frontageHeight' ? ground === 'layered'
             : Object.hasOwn(podiumFields, name) ? ground !== 'layered' && !(name === 'podiumHeight' && ground === 'passage')
               : openingFields.includes(name) ? ground !== 'passage'
                 : name === 'openness' ? values.screen === 'none' : values.split === 'continuous' && values.envelope !== 'clusters';
@@ -274,6 +276,7 @@ function meshDrawing(meshes) {
 const ringPath = rings => rings.map(ring => 'M' + ring.map(point => point.join(',')).join('L') + 'Z').join('');
 const massPath = rings => ringPath(rings.map(ring => ring.map(point => [point.x.toFixed(3), point.z.toFixed(3)])));
 const podiumTone = (color, tier) => '#' + new THREE.Color(color).lerp(new THREE.Color('#eee0ce'), .16 + .065 * tier).getHexString();
+const frontageTone = color => podiumTone(color, 1);
 
 const validBuildingAsset = id => Object.hasOwn(landmarks, id) || /^obj-[a-f0-9-]{36}$/.test(id);
 const buildingFileName = name => name.replace(/\.obj$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 70) || 'Building';
@@ -1000,7 +1003,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     const origin = owner && !state.placed[owner].keepMassing ? 'Building site' : state.excluded[selected] ? 'Kept open'
       : state.fills[selected] && hasMassing(selected) ? 'Cell override' : hasMassing(selected) ? 'Inherited massing' : 'Unpopulated';
     const gap = hasMassing(selected) && !count && !park
-      ? generated?.availableArea < 3 ? ' · The setback leaves too little room' : ' · Subdivision leaves no usable footprint' : '';
+      ? generated?.availableArea < 3 ? ' · This parcel is too small for massing' : ' · Subdivision leaves no usable footprint' : '';
     const off = state.site.enabled && !programEnabled(cellUse(selected)) && !state.fills[selected] && !state.excluded[selected]
       ? ' · This program is turned off in Site rules' : '';
     const countLabel = effectiveRules(selected).detail === 'faceted' ? ' blocks' : ' forms';
@@ -1011,7 +1014,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       + (namedType ? ' · ' + namedType : '')
       + (park ? ' · ' + (park.walks[0]?.entries.length ?? 0) + ' deck connections · ' + parkLinks.filter(link => link.a === selected || link.b === selected).length + ' underpasses'
         + (park.landing ? ' · ' + park.landing.rise.toFixed(1) + ' m rise to walkway' : '')
-        : count ? ' · ' + count + countLabel + ' · ' + coverage + '% of setback area covered' : '')
+        : count ? ' · ' + count + countLabel + ' · ' + coverage + '% ground coverage' : '')
       + (shaped ? ' · ' + (shaped.high - shaped.low).toFixed(1) + ' m ground variation · ' + shaped.entries.length + ' walkway landings' : '')
       + (count && draft.podium === 'passage' ? ' · ' + (openingCount ? openingCount + ' lifted openings' : 'Try a narrower passage or a different direction') : '');
     $('edit-building').textContent = owner ? 'Edit building on this cell' : 'Open Building Design';
@@ -1761,7 +1764,11 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
           'data-cell': id, 'data-podium-tier': slab.tier }));
       }
       for (const [id, forms] of displayed) {
-        drawPodium(id, massingCache.get(id).podiums);
+        const { frontages, podiums } = massingCache.get(id);
+        for (const base of frontages) massing.append(svg('path', { d: massPath([base.polygon, ...base.holes]), 'fill-rule': 'evenodd',
+          fill: frontageTone(state.appearance.programs[cellUse(id)].color), 'stroke-linejoin': 'round', 'stroke-width': '.45',
+          'data-cell': id, 'data-frontage': id }));
+        drawPodium(id, podiums);
         for (const form of forms) {
           massing.append(svg('path', { d: massPath([form.polygon, ...form.holes]), 'fill-rule': 'evenodd',
             fill: planPaint(state.appearance, 'programs', cellUse(id)), 'stroke-linejoin': 'round', 'data-cell': id, 'data-mass': id,
@@ -1927,8 +1934,10 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     for (const [id, forms] of displayed) {
       if (paths.length >= limit) break;
       const cell = cells.get(id);
-      const passable = point => cell.inCell(point.x, point.z) && forms.every(form => !inside(point,form.polygon) || form.holes.some(hole=>inside(point,hole)));
-      for (const form of forms) for (const loop of form.holes) {
+      const { frontages, podiums } = massingCache.get(id);
+      const occupied = [...frontages, ...podiums.filter(slab => slab.tier === 0), ...forms.flatMap(form => form.groundParts)];
+      const passable = point => cell.inCell(point.x, point.z) && occupied.every(form => !inside(point,form.polygon) || form.holes.some(hole=>inside(point,hole)));
+      for (const form of occupied) for (const loop of form.holes) {
         const center=loop.reduce((p,v)=>({x:p.x+v.x/loop.length,z:p.z+v.z/loop.length}),{x:0,z:0});
         const inner=loop.map(p=>({x:p.x*.84+center.x*.16,z:p.z*.84+center.z*.16}));
         if(inner.length<4||!inner.every(passable))continue;
@@ -1938,8 +1947,8 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
         });
         if(continuous) paths.push({points:[...inner,inner[0]].map(p=>[p.x,p.z,parcelGround(id,p.x,p.z,cell.y) + .035]),closed:true});
       }
-      if(forms.length<2||paths.length>=limit)continue;
-      for(const form of forms.slice(0,2)){
+      if(occupied.length<2||paths.length>=limit)continue;
+      for(const form of occupied.slice(0,2)){
         const points=form.polygon;
         let found=false;
         for(let i=0;i<points.length&&!found;i++){
@@ -2020,12 +2029,13 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       cut: { axis: 'off', level: 0 }, edits: {}, materials: networkMaterials,
     });
     yield;
-    function addSurface({ positions, indices }, color, flatShading = false, overlay = 0) {
+    function addSurface({ positions, indices, uv }, color, flatShading = false, overlay = 0, map = null) {
       if (!indices.length) return;
       const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      if (uv) geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
       geometry.setIndex(indices);
       geometry.computeVertexNormals();
-      const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, flatShading,
+      const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color, map, side: THREE.DoubleSide, flatShading,
         polygonOffset: overlay !== 0, polygonOffsetFactor: -overlay, polygonOffsetUnits: -overlay }));
       mesh.userData = { studyGeometry: true, studyMaterial: true };
       scene.add(mesh);
@@ -2115,17 +2125,35 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       for (const slab of slabs) addSoftMass(slab, scene, { ...style, color: podiumTone(style.color, slab.tier) });
     };
     if (state.context3D.generated) {
+      const streetMeshes = new Map();
       for (const [id, forms] of displayed) {
         const program = cellUse(id);
         const style = state.appearance.programs[program];
         const glazed = program === 'residential' && effectiveRules(id).residentialType === 'apartments';
-        addPodium(massingCache.get(id).podiums, style);
+        const { frontages, podiums } = massingCache.get(id);
+        if (!streetMeshes.has(program)) streetMeshes.set(program, { positions: [], indices: [], uv: [] });
+        const buffer = streetMeshes.get(program);
+        for (const frontage of frontages) {
+          const geometry = organicGeometry(frontage);
+          if (!geometry) continue;
+          const vertices = geometry.getAttribute('position').array;
+          const offset = buffer.positions.length / 3;
+          for (let i = 0; i < vertices.length; i += 3) buffer.positions.push(vertices[i] + frontage.x, vertices[i + 1] + frontage.y, vertices[i + 2] + frontage.z);
+          for (const index of geometry.index.array) buffer.indices.push(index + offset);
+          for (const coord of geometry.getAttribute('uv').array) buffer.uv.push(coord);
+          geometry.dispose();
+        }
+        addPodium(podiums, style);
         for (const form of forms) {
           for (const support of form.groundParts) addSoftMass(support, scene, style);
           addSoftMass(form, scene, style, glazed);
           addStructure(form, style.color);
         }
         yield;
+      }
+      for (const [program, buffer] of streetMeshes) {
+        const style = state.appearance.programs[program];
+        addSurface(buffer, frontageTone(style.color), true, 0, textureFor(style));
       }
       for (const span of spans) if (!span.error) addSoftMass(span, scene, state.appearance.programs[cellUse(span.config.a)]);
       const byKind = new Map();
@@ -2466,6 +2494,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     if (spec.layers.routes && state.context3D.deckGround) for (const part of terrainConnections().traced) addMesh(part.positions, part.indices, 'routes');
     if (spec.layers.study) {
       for (const [id, forms] of displayed) {
+        for (const base of massingCache.get(id).frontages) solid(base, 'study');
         for (const slab of massingCache.get(id).podiums) solid(slab, 'study');
         for (const item of forms) {
           for (const support of item.groundParts) solid(support, 'study');
@@ -3308,7 +3337,9 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     const keywords = name === 'turn' ? 'rotation orientation' : name === 'density' ? 'number count segmentation'
       : name === 'roofStyle' ? 'flowing form canopy ridge crest saddle organic top' : name === 'roofFlow' ? 'roof flow amplitude variation'
         : name === 'detail' ? 'block low poly six faces vertices roof corners'
-          : name === 'podium' || Object.hasOwn(podiumFields, name) || openingFields.includes(name) ? 'ground podium slabs stepped layered terrace floors podium height ground clearance opening underpass' : '';
+          : name === 'frontageHeight' ? 'ground floor human scale street edge pedestrian'
+            : name === 'minModuleWidth' ? 'human scale minimum building size small fragments subdivision'
+            : name === 'podium' || Object.hasOwn(podiumFields, name) || openingFields.includes(name) ? 'ground podium slabs stepped layered terrace floors podium height ground clearance opening underpass' : '';
     searchItems.push(['rule-fields-' + name, label, 'Site or program', 'rules', keywords]);
     searchItems.push(['fill-fields-' + name, label, 'Selected parcel', 'parcels', keywords]);
   }
@@ -3437,6 +3468,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
   updateAppearance();
   if (selected && restored.fillDraft) {
     fillDraft = { ...fillDraft, ...restored.fillDraft };
+    delete fillDraft.setback;
     if (fillDraft.podium !== undefined) fillDraft.podium = podiumKind(fillDraft.podium);
     showFill(effectiveRules(selected, fillDraft));
   }
