@@ -576,7 +576,10 @@ export function generateMassing(cell, config, sample, palette) {
         groundParts.push({ polygon, holes, x, z, y: base, height: roof, color: palette[config.use][1], block, faceted: block });
       }
     }
-    for (const loop of loops) for (const point of loop) point.roof = roofAt?.(point) ?? height;
+    for (const loop of loops) for (const point of loop) {
+      point.roof = roofAt?.(point) ?? height;
+      if (config.followGround && !hasPodium && !raised) point.base = sample(point.x, point.z, grade) - grade - .08;
+    }
     result.builtArea += area;
     result.masses.push({ x, z, y: podiumTop ?? grade + openingHeight, height: Math.max(roofAt?.({ x, z }) ?? height, ...loops.flat().map(point => point.roof)),
       polygon: outline, holes: loops.slice(1), roofAt, color: palette[config.use][1], faceted: block, block,

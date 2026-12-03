@@ -252,7 +252,7 @@ export function shapePark(cell, config, random, context) {
     for (const [i, gate] of ends.entries()) if (gate !== landing?.gate && !atGrade.includes(gate)) openEnds.push({ gate, i });
   }
   const ground = (x, z) => context.sample(x, z, cell.y);
-  const sidewalls = parkSidewalls(surface, ground, (x, z) => shortfall(x, z) < .005);
+  const sidewalls = landscapeSidewalls(surface, ground, (x, z) => shortfall(x, z) < .005);
   const contours = reliefContours(surface);
   return { id: cell.id, cell, y: cell.y, features, turn, elevation, surface, sidewalls, contours, pond, walks, landing, gates, openEnds, width, parkLinks, trunk };
 }
@@ -356,7 +356,7 @@ function weightsAt(a, b, c, x, z) {
   return [u, v, 1 - u - v];
 }
 
-function landscapeSampler({ positions, indices }) {
+export function landscapeSampler({ positions, indices }) {
   const points = [];
   for (let i = 0; i < positions.length; i += 3) points.push({ x: positions[i], y: positions[i + 2], height: positions[i + 1] });
   const faces = [];
@@ -401,7 +401,7 @@ function reliefContours({ positions, indices }) {
   return lines;
 }
 
-function parkSidewalls(surface, ground, atRim) {
+export function landscapeSidewalls(surface, ground, atRim, kind = 'parkEdge') {
   const { positions: top, indices: faces } = surface;
   const edges = new Map();
   for (let i = 0; i < faces.length; i += 3) for (let j = 0; j < 3; j++) {
@@ -420,7 +420,7 @@ function parkSidewalls(surface, ground, atRim) {
     positions.push(...a, ...b, b[0], gb, b[2], a[0], ga, a[2]);
     indices.push(offset, offset + 1, offset + 2, offset, offset + 2, offset + 3);
   }
-  return { positions, indices, kind: 'parkEdge' };
+  return { positions, indices, kind };
 }
 
 export function landscapeSurface(rings, height, kind, spacing = 0, controls = []) {

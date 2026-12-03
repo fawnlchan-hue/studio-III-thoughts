@@ -13,6 +13,7 @@ Open http://127.0.0.1:4173 in a WebGL 2 browser. The app and model are served lo
 Open **Masterplan** from the masthead for district-scale work.
 
 - **Masterplan → Site rules** fills every program with study massing by default. Site parameters cascade into program and parcel settings. Turn off a program or clear a cell to keep it open. Selecting an empty cell shows if its current setback or subdivision leaves no usable footprint.
+- **Site rules → Site grading** terraces parcels toward nearby walkway elevations. Adjust maximum grade rise and terrace reach to compare ground profiles. **Parcels → Parcel ground** can use the imported grade or favor a lower or upper adjacent walkway. Generated massing and landmark foundations meet the local ground, and the elevated decks retain the lower terrain beneath their spans.
 - **Site rules → Residential → Residential type** sets high-rise apartments, stacked row housing, or single-detached homes across the program. Each starts with its own height, coverage, and subdivision settings. High-rise walls use glazed panels with a mix of lit and dark windows in 3D. In **Parcels**, a residential cell can use a different type and still take individual parameter edits.
 - Under **Site rules → Green / public space**, choose **Generative parks**. Broad, low-poly landforms fill each park parcel. **Landform relief** controls the free rise above the existing ground. Each park has one continuous walk where the parcel can fit one. Where there's room to grade a connection, the walk meets the adjacent deck at its modeled height. Underpasses link the ends of park paths where there is at least 2.5 m of modeled clearance. People in 3D follow the elevation of the walks. Adjust path curvature, water frequency, and park connections in the same inspector, or override the program on an individual parcel.
 - **Masterplan → Parcels** edits the selected cell. Change its program, populate it with masses, or adjust density, height variation, diversity, footprint and fillet radii. **New variation** changes the seeded arrangement. **Clear massing** holds the parcel open even when its program is enabled. **Use site / program rules** clears the local massing override.
@@ -67,8 +68,12 @@ Import a named, material-assigned parcel OBJ against the previous parcel snapsho
 
 After the parcel update, **Previous parcel study** downloads the earlier study from browsers that had saved one. It retains edits tied to parcels omitted from the new source.
 
-The 3D decks use the supplied `Network_Smooth.obj`. Regenerate the compact deck geometry after an OBJ revision with:
+The 3D decks use the supplied `Network_Smooth.obj`. Keep revision exports Y-up and aligned to the terrain and parcels. The network OBJ can identify the three walkway surfaces with `high`, `moderate`, and `low` object, group, or material names. Regenerate the compact deck geometry after an OBJ revision with:
 
     node tools/prepare_network.mjs path/to/Network_Smooth.obj data/networks-layered.json
+
+Regenerate the exposed parcel ground footprints after changing the walkway or parcel geometry:
+
+    python tools/build_grading_areas.py
 
 The browser renderer uses [Three.js r187](https://github.com/mrdoob/three.js), OrbitControls and OBJLoader, vendored under the included MIT licence.

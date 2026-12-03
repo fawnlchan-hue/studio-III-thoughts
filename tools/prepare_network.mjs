@@ -2,16 +2,24 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { ShapeUtils, Vector2 } from '../vendor/three.module.js';
 
 const materials = { lambert3SG: 'high', lambert4SG: 'moderate', lambert5SG: 'low' };
+const names = { high: 'high', darkblue: 'high', moderate: 'moderate', lightblue: 'moderate', low: 'low', white: 'low' };
+const tierName = value => names[value?.toLowerCase().replace(/[^a-z]/g, '')];
 const [input, output] = process.argv.slice(2);
 if (!input || !output) throw new Error('Usage: node tools/prepare_network.mjs source.obj data/networks-layered.json');
 const vertices = [];
 const faces = Object.fromEntries(Object.values(materials).map(tier => [tier, []]));
-let tier;
+let objectTier, groupTier, materialTier;
 
 for (const line of (await readFile(input, 'utf8')).split(/\r?\n/)) {
   const [type, ...args] = line.trim().split(/\s+/);
   if (type === 'v') vertices.push(args.slice(0, 3).map(Number));
-  if (type === 'usemtl') tier = materials[args[0]];
+  if (type === 'o') {
+    objectTier = tierName(args.join(' '));
+    groupTier = undefined;
+  }
+  if (type === 'g') groupTier = tierName(args.join(' '));
+  if (type === 'usemtl') materialTier = materials[args[0]] ?? tierName(args.join(' '));
+  const tier = groupTier ?? objectTier ?? materialTier;
   if (type === 'f' && tier) faces[tier].push(args.map(arg => {
     const index = Number(arg.split('/')[0]);
     return vertices[index < 0 ? vertices.length + index : index - 1];
