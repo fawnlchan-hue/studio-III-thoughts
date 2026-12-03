@@ -93,7 +93,7 @@ const profileLabels = { resident: 'Resident', visitor: 'Visitor', event: 'Event 
 const parkFields = {
   parkLinks: ['Park connections', { passages:'Adjacent paths & underpasses', adjacent:'Adjacent paths', internal:'Internal walks only' }],
   parkFlow: ['Path curvature', 0, 100, 5, '%'],
-  parkRelief: ['Landform relief', 0, 5, .10, ' m'],
+  parkRelief: ['Landform relief', 0, 12, .10, ' m'],
   parkWater: ['Water frequency', 0, 100, 1, '%'],
 };
 const walkPriorities = { direct: 'Direct', elevated: 'Elevated walk', public: 'Via public stops' };
@@ -892,6 +892,7 @@ async function run(model, partition, arenaText, decks) {
     const openingCount = displayed.get(selected)?.filter(form => form.opening.length).length ?? 0;
     $('cell-summary').textContent = cell.label + ' · ' + origin + ' · ' + Math.round(cell.area) + ' m²' + off + gap
       + (park ? ' · ' + (park.walks.filter(walk => walk.entry).length) + ' path entries · ' + parkLinks.filter(link => link.a === selected || link.b === selected).length + ' underpasses'
+        + (park.landing ? ' · ' + park.landing.rise.toFixed(1) + ' m rise to walkway' : '')
         : count ? ' · ' + count + countLabel + ' · ' + coverage + '% of setback area covered' : '')
       + (count && draft.podium === 'passage' ? ' · ' + (openingCount ? openingCount + ' lifted openings' : 'Try a narrower passage or a different direction') : '');
     $('edit-building').textContent = owner ? 'Edit building on this cell' : 'Open Building Design';
@@ -1529,18 +1530,18 @@ async function run(model, partition, arenaText, decks) {
         massing.append(svg('path', { d: cellGraphics.get(id), fill: parkPalette.grass, 'fill-rule': 'evenodd',
           stroke: selected === id && mode !== 'drawing' ? '#37264e' : '#789360', 'stroke-width': selected === id && mode !== 'drawing' ? 1.5 : .55,
           'data-cell': id, 'data-park': id }));
-        for (const mound of park.mounds) {
-          massing.append(svg('path', { d: ringPath([mound.loop]), fill: parkPalette.mound, stroke: 'none', 'data-cell': id, 'data-park-mound': id }));
-          if (mound.h > .15) for (const scale of [.71, .48]) {
-            const contour = mound.loop.map(([x, z]) => [mound.x + (x - mound.x) * scale, mound.z + (z - mound.z) * scale]);
-            massing.append(svg('path', { d: ringPath([contour]), fill: 'none', stroke: '#6d8450', 'stroke-width': .38, 'data-cell': id }));
-          }
-        }
+        if (park.contours.length) massing.append(svg('path', { d: park.contours.map(line => 'M' + line.map(point =>
+          point.map(value => value.toFixed(2)).join(',')).join('L')).join(''), fill: 'none', stroke: parkPalette.relief,
+          'stroke-width': .46, 'stroke-linecap': 'round', 'pointer-events': 'none', 'data-park-relief': id }));
         if (park.pond) massing.append(svg('path', { d: ringPath([park.pond.loop]), fill: parkPalette.pool, stroke: '#548e8e',
           'stroke-width': .55, 'data-cell': id, 'data-park-feature': 'pool' }));
-        for (const walk of park.walks) massing.append(svg('polyline', { points: outline(walk.points), fill: 'none', stroke: parkPalette.walk,
-          'stroke-width': walk.width, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'data-cell': id, 'data-park-walk': id,
-          ...(walk.entry ? { 'data-park-entry': walk.entry } : {}) }));
+        for (const walk of park.walks) {
+          const drawn = svg('polyline', { points: outline(walk.points), fill: 'none', stroke: parkPalette.walk,
+            'stroke-width': walk.width, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'data-cell': id, 'data-park-walk': id,
+            ...(walk.entry ? { 'data-park-entry': walk.entry } : {}), ...(walk.ramp ? { 'data-park-landing': walk.entry } : {}) });
+          if (walk.ramp) drawn.append(svg('title', {}, 'Graded walk rises ' + park.landing.rise.toFixed(1) + ' m to the network deck'));
+          massing.append(drawn);
+        }
         for (const item of park.features) {
           const feature = svg('path', { d: ringPath([parkFeatureRing(item)]), fill: parkPalette[item.kind], stroke: '#69734f',
             'stroke-width': '.35', 'data-cell': id, 'data-park-feature': item.kind });
@@ -1785,12 +1786,12 @@ async function run(model, partition, arenaText, decks) {
       });
     }
     currentGroup = new THREE.Group();
-    function addSurface({ positions, indices }, color) {
+    function addSurface({ positions, indices }, color, flatShading = false) {
       if (!indices.length) return;
       const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
       geometry.setIndex(indices);
       geometry.computeVertexNormals();
-      const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide }));
+      const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, flatShading }));
       mesh.userData = { studyGeometry: true, studyMaterial: true };
       currentGroup.add(mesh);
     }
@@ -1874,7 +1875,7 @@ async function run(model, partition, arenaText, decks) {
         for (const point of surface.positions) buffer.positions.push(point);
         for (const index of surface.indices) buffer.indices.push(index + offset);
       }
-      for (const [kind, surface] of byKind) addSurface(surface, parkPalette[kind]);
+      for (const [kind, surface] of byKind) addSurface(surface, parkPalette[kind], kind === 'grass' || kind === 'parkEdge');
       addParkObjects(currentGroup, displayedParks.values());
     }
     for (const [id, config] of state.context3D.generated ? Object.entries(state.placed) : []) {
@@ -2917,7 +2918,7 @@ async function run(model, partition, arenaText, decks) {
     ['program-layout', 'Generate parks for public space', 'Site rules', 'parks', 'greenspace lawn playground fountain benches trees park mix'],
     ['program-park-density', 'Park feature density', 'Site rules', 'parks', 'density playground fountain benches trees park mix'],
     ['program-park-landscape-parkLinks', 'Park connections', 'Site rules', 'parks', 'greenspace trails adjacent network underpass'],
-    ['program-park-landscape-parkRelief', 'Park landform relief', 'Site rules', 'parks', 'terrain height berm undulation'],
+    ['program-park-landscape-parkRelief', 'Park landform relief', 'Site rules', 'parks', 'terrain height grade low poly slopes raised walkway landing contours'],
     ['program-park-landscape-parkWater', 'Park water frequency', 'Site rules', 'parks', 'pond pool water landscape'],
     ['show-deck-ground', 'Deck supports & grading', 'Masterplan 3D', 'scene', 'floating paths terrain ground connections piers shoulders underpass'],
     ['start-building', 'Place major building', 'Building Design', 'building', 'arena stadium casino residential tower obj import upload multi cell'],

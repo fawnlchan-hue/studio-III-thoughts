@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 
-export const parkLandscapeDefaults = { parkFlow: 55, parkRelief: 2, parkWater: 24, parkLinks: 'passages' };
 export const passageClearance = 2.5;
 const gap = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const blend = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t });
+const unit = t => Math.max(0, Math.min(1, t));
+const smooth = t => t * t * (3 - 2 * t);
 
 export function trailDistance(points, x, z) {
   let distance = Infinity;
@@ -66,17 +67,19 @@ function rimGates(cell, width, context) {
       const inside = { x: edge.x - nx * margin, z: edge.z - nz * margin };
       if (!cell.inCell(inside.x, inside.z)) continue;
       const gate = { edge, inside };
+      const ground = context.sample(inside.x, inside.z, cell.y);
       for (const reach of [1.0, 2.1, 3.7, 5.4]) {
         const point = { x: edge.x + nx * reach, z: edge.z + nz * reach };
         if (cell.inCell(point.x, point.z)) continue;
-        const ground = context.sample(inside.x, inside.z, cell.y);
-        const deck = context.decksAt(point.x, point.z).filter(item => item.walkable !== false)
-          .sort((a, b) => Math.abs(a.y - ground) - Math.abs(b.y - ground))[0];
-        if (!deck) continue;
-        const rise = Math.abs(deck.y - ground);
-        if (rise <= Math.max(.34, gap(inside, point) * .19)) gate.join = { ...point, y: deck.y, tier: deck.tier };
-        else if (deck.y > ground && rise <= 3.8) gate.ramp = { ...point, y: deck.y, tier: deck.tier };
-        break;
+        const decks = context.decksAt(point.x, point.z).filter(item => item.walkable !== false)
+          .sort((a, b) => Math.abs(a.y - ground) - Math.abs(b.y - ground));
+        for (const deck of decks) {
+          const rise = deck.y - ground;
+          const join = { ...point, y: deck.y, tier: deck.tier };
+          if (!gate.join && Math.abs(rise) <= Math.max(.38, gap(inside, point) * .16)) gate.join = join;
+          if (!gate.ramp && rise >= 1.1) gate.ramp = join;
+        }
+        if (gate.join && gate.ramp) break;
       }
       gates.push(gate);
     }
@@ -107,6 +110,50 @@ function parcelAxes(cell, trunk) {
   return Math.atan2(longest.z - cell.center.z, longest.x - cell.center.x);
 }
 
+function raisedLanding(cell, gates, trunk, width, direction, context) {
+  const candidates = [];
+  for (const gate of gates.filter(gate => gate.ramp && !gate.join)) {
+    for (const [i, start] of trunk.entries()) {
+      if (i % 3) continue;
+      const ground = context.sample(start.x, start.z, cell.y);
+      const rise = gate.ramp.y - ground;
+      const length = gap(start, gate.inside) + gap(gate.inside, gate.ramp);
+      if (rise >= 1.1 && length >= rise * 4.7) candidates.push({ gate, start, length, ground, rise });
+    }
+  }
+  for (const { gate, start, ground, rise } of candidates.sort((a, b) => b.rise - a.rise || a.length - b.length).slice(0, 75)) {
+    const line = internalTrail(cell, start, gate.inside, width, Math.min(5.2, gap(start, gate.inside) * .17) * direction);
+    if (!line) continue;
+    const route = [...line, ...curved(gate.inside, gate.ramp, 0, 1.3).slice(1)];
+    let length = 0;
+    const distances = route.map((p, i) => length += i ? gap(p, route[i - 1]) : 0);
+    const points = route.map((p, i) => ({ ...p, y: ground + rise * distances[i] / length }));
+    if (points.some((p, i) => {
+      if (context.blocked?.(p.x, p.z, cell.id) || context.sample(p.x, p.z, cell.y) > p.y + .1) return true;
+      return i < line.length - 1 && context.decksAt(p.x, p.z).some(deck => {
+        const clearance = deck.bottom - p.y;
+        return deck.y >= p.y - .3 && clearance < passageClearance;
+      });
+    })) continue;
+    return { points, width, entry: gate.ramp.tier, rise, gate };
+  }
+  return null;
+}
+
+function landingGrade(landing, x, z, reach) {
+  let nearest = Infinity, height = -Infinity;
+  for (let i = 1; i < landing.points.length; i++) {
+    const a = landing.points[i - 1], b = landing.points[i];
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const t = unit(((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz || 1));
+    const distance = Math.hypot(x - a.x - t * dx, z - a.z - t * dz);
+    if (distance >= nearest) continue;
+    nearest = distance;
+    height = a.y + (b.y - a.y) * t;
+  }
+  return { height, blend: smooth(unit(1 - (nearest - landing.width * .58) / reach)) };
+}
+
 export function shapePark(cell, config, random, context) {
   const { parkFlow, parkRelief, parkWater, parkLinks } = config;
   const width = Math.min(3.4, Math.max(1.35, Math.sqrt(cell.area) * .098));
@@ -126,82 +173,80 @@ export function shapePark(cell, config, random, context) {
   }
 
   const turn = parcelAxes(cell, trunk);
-  const features = [], mounds = [];
-  let pond;
+  const features = [];
+  const boundaries = cell.rings.map(ring => [...ring, ring[0]].map(([x, z]) => ({ x, z })));
+  const landing = trunk && parkLinks !== 'internal' ? raisedLanding(cell, gates, trunk, width * .88, direction, context) : null;
   const [x0, z0, x1, z1] = cell.box;
-  function findPatch(radius, stretch, margin) {
+  const falloff = Math.max(.6, Math.min(Math.sqrt(cell.area) * .17, Math.min(x1 - x0, z1 - z0) * .19));
+  const shoulder = Math.max(width * 2.65, Math.sqrt(cell.area) * .50);
+  const across = p => -(p.x - cell.center.x) * Math.sin(turn) + (p.z - cell.center.z) * Math.cos(turn);
+  const breadth = Math.max(1, ...boundaries[0].map(p => Math.abs(across(p))));
+  const shortfall = (x, z) => Math.min(...boundaries.map(ring => trailDistance(ring, x, z)));
+  const atGrade = parkLinks === 'internal' ? [] : (ends ?? []).filter(gate => gate.join);
+  function landHeight(x, z) {
+    const ground = context.sample(x, z, cell.y);
+    const rim = smooth(unit(shortfall(x, z) / falloff));
+    const shoulderHeight = .72 + .27 * unit(.5 + across({ x, z }) * direction / breadth);
+    const entryBlend = smooth(unit(Math.min(...atGrade.map(gate => gap(gate.inside, { x, z }))) / (width * 2.2)));
+    const crest = parkRelief * rim * shoulderHeight * entryBlend;
+    if (!landing) return ground + crest;
+    const upper = landingGrade(landing, x, z, shoulder);
+    return ground + crest * (1 - upper.blend) + Math.max(0, upper.height - ground) * upper.blend;
+  }
+
+  let pond;
+  function findPond(radius) {
     for (let i = 0; i < 70; i++) {
       const x = x0 + (x1 - x0) * random(), z = z0 + (z1 - z0) * random();
       if (!cell.inCell(x, z)) continue;
       const angle = turn + (random() - .5) * .68;
-      const loop = organicLoop(x, z, radius, stretch, angle);
-      if (loop.every(([x, z]) => cell.inCell(x, z) && (!trunk || trailDistance(trunk, x, z) > width * .55 + margin))
-        && mounds.every(other => gap({ x, z }, other) > (radius + other.r) * 1.42)
-        && (!pond || gap({ x, z }, pond) > (radius + pond.r) * 1.45)) return { x, z, loop, turn: angle, r: radius, stretch };
+      const loop = organicLoop(x, z, radius, 1.85, angle).filter((_, i) => i % 2 === 0);
+      if (!loop.every(([x, z]) => cell.inCell(x, z) && shortfall(x, z) > .45
+        && (!trunk || trailDistance(trunk, x, z) > width * .65 + .5)
+        && (!landing || trailDistance(landing.points, x, z) > landing.width * .7 + .65))) continue;
+      const grades = loop.map(([x, z]) => landHeight(x, z));
+      if (Math.max(...grades) - Math.min(...grades) > 1.6) continue;
+      return { x, z, loop, r: radius, y: grades.reduce((sum, h) => sum + h, 0) / grades.length + .13 };
     }
     return null;
   }
-
   if (random() * 100 < parkWater && cell.area >= 95) {
     const radius = Math.min(5.6, Math.max(1.8, Math.sqrt(cell.area) * .136));
-    for (const size of [radius, radius * .68]) {
-      const basin = findPatch(size, 1.85, .65);
-      if (!basin) continue;
-      const grades = [...basin.loop, [basin.x, basin.z]].map(([x, z]) => context.sample(x, z, cell.y));
-      if (Math.max(...grades) - Math.min(...grades) > 1.5) continue;
-      pond = { ...basin, y: Math.max(...grades) + .21 };
-      break;
-    }
+    pond = findPond(radius) ?? findPond(radius * .68);
   }
-  const radius = Math.min(7.8, Math.max(1.8, Math.sqrt(cell.area) * .17));
-  for (let i = 0; i < (cell.area > 520 ? 3 : cell.area > 110 ? 2 : 1); i++) {
-    const mound = findPatch(radius * (.95 - i * .20), 1.70, .35);
-    if (mound) mounds.push({ ...mound, h: parkRelief * (.52 + random() * .48) });
-  }
-  const elevation = (x, z) => {
-    const distance = trunk ? trailDistance(trunk, x, z) : Infinity;
-    let rise = 0;
-    for (const mound of mounds) {
-      const c = Math.cos(mound.turn), s = Math.sin(mound.turn), dx = x - mound.x, dz = z - mound.z;
-      const r = Math.hypot((c * dx + s * dz) / (mound.r * mound.stretch), (c * dz - s * dx) / mound.r);
-      if (r < 1.1) rise = Math.max(rise, mound.h * Math.cos(Math.PI / 2 * r / 1.1) ** 2);
-    }
-    const buffer = Math.max(0, Math.min(1, (distance - width * .6) / 2));
-    return context.sample(x, z, cell.y) + rise * buffer;
+  const bank = pond && [...pond.loop, pond.loop[0]].map(([x, z]) => ({ x, z }));
+  const controls = [cell.center, ...gates.filter(gate => gate.join).map(gate => gate.inside)];
+  if (landing) controls.push(landing.gate.edge, landing.gate.inside, ...landing.points.filter((_, i) => i % 4 === 1 && i < landing.points.length - 2));
+  const height = (x, z) => {
+    const upper = landHeight(x, z) + .10;
+    return bank ? pond.y - .035 + (upper - pond.y + .035) * smooth(unit(trailDistance(bank, x, z) / 2.5)) : upper;
   };
-  const walks = trunk ? [{ points: trunk.map(p => ({ ...p, y: elevation(p.x, p.z) + .17 })), width }] : [];
+  const rings = pond ? [...cell.rings, pond.loop] : cell.rings;
+  const surface = landscapeSurface(rings, height, 'grass', Math.max(7, Math.sqrt(cell.area) / 2.8), controls);
+  const sampleFace = landscapeSampler(surface);
+  const elevation = (x, z) => sampleFace(x, z) ?? (cell.inCell(x, z) ? (pond?.y ?? landHeight(x, z)) : context.sample(x, z, cell.y));
+  const draped = p => ({ ...p, y: elevation(p.x, p.z) + .075 });
+  const walks = trunk ? [{ points: trunk.map(draped), width, drape: elevation }] : [];
   if (ends && parkLinks !== 'internal') {
-    for (const gate of ends.filter(gate => gate.join)) {
+    for (const gate of atGrade) {
       const points = curved(gate.inside, gate.join).map((point, i, line) => {
         const t = i / (line.length - 1);
-        const ground = elevation(gate.inside.x, gate.inside.z) + .17;
+        const ground = elevation(gate.inside.x, gate.inside.z) + .075;
         return { ...point, y: ground + (gate.join.y + .035 - ground) * t };
       });
       walks.push({ points, width: width * .88, entry: gate.join.tier });
     }
-    const approaches = [];
-    for (const gate of gates.filter(gate => gate.ramp)) {
-      for (const start of trunk.filter((_, i) => i % 4 === 0)) {
-        const ground = elevation(start.x, start.z) + .17;
-        const rise = gate.ramp.y - ground;
-        const length = gap(start, gate.inside) + gap(gate.inside, gate.ramp);
-        if (rise > .35 && length > rise * 8 && length < 35) approaches.push({ gate, start, length, ground, rise });
-      }
-    }
-    for (const { gate, start, ground, rise } of approaches.sort((a, b) => a.length - b.length).slice(0, 50)) {
-      const line = internalTrail(cell, start, gate.inside, width * .81, Math.min(3.4, gap(start, gate.inside) * .13) * direction);
-      if (!line) continue;
-      const route = [...line, ...curved(gate.inside, gate.ramp).slice(1)];
-      const distances = route.reduce((list, p, i) => [...list, i ? list.at(-1) + gap(route[i - 1], p) : 0], []);
-      const run = distances.at(-1);
-      const points = route.map((p, i) => ({ ...p, y: ground + (rise + .035) * distances[i] / run }));
-      if (points.some((p, i) => i && (p.y + .25 < elevation(p.x, p.z)
-        || (i < line.length - 1 && context.decksAt(p.x, p.z).some(deck => deck.bottom - p.y < passageClearance))))) continue;
-      walks.push({ points, width: width * .81, entry: gate.ramp.tier, ramp: true, ground: elevation });
-      break;
+    if (landing) {
+      const points = landing.points.map((p, i) => ({
+        ...p, y: i === landing.points.length - 1 ? p.y + .035 : Math.max(p.y + .055, sampleFace(p.x, p.z) ?? -Infinity) + .075,
+      }));
+      walks.push({ points, width: landing.width, entry: landing.entry, ramp: true, ground: elevation });
     }
   }
-  return { id: cell.id, cell, y: cell.y, rings: cell.rings, features, turn, elevation, pond, mounds, walks, gates, width, parkLinks, trunk };
+  const ground = (x, z) => context.sample(x, z, cell.y);
+  const sidewalls = parkSidewalls(surface, ground, (x, z) => shortfall(x, z) < .005);
+  const contours = reliefContours(surface);
+  return { id: cell.id, cell, y: cell.y, features, turn, elevation, surface, sidewalls, contours, pond, walks, landing, gates, width, parkLinks, trunk };
 }
 
 export function parkPassages(parks, context) {
@@ -218,9 +263,10 @@ export function parkPassages(parks, context) {
     }
     const width = Math.min(a.width, b.width, 2.7);
     function connector(park, gate) {
+      const pool = park.pond && [...park.pond.loop, park.pond.loop[0]].map(([x, z]) => ({ x, z }));
       for (const point of park.trunk.slice().sort((p, q) => gap(p, gate.inside) - gap(q, gate.inside)).slice(0, 8)) {
         const line = internalTrail(park.cell, point, gate.inside, width, 0);
-        if (line && !line.some(p => park.pond && gap(p, park.pond) < park.pond.r * 1.18)) return line;
+        if (line && (!pool || !line.some(p => trailDistance(pool, p.x, p.z) < width * .65 || gap(p, park.pond) < park.pond.r))) return line;
       }
       return null;
     }
@@ -243,15 +289,18 @@ export function parkPassages(parks, context) {
       if (blocked || spans < 2 || clearance < passageClearance) continue;
       const first = connector(a, start), last = connector(b, end);
       if (!first || !last) continue;
-      const points = [...first, ...middle, ...last.reverse()].map(point => {
-        const grade = a.cell.inCell(point.x, point.z) ? a.elevation(point.x, point.z)
-          : b.cell.inCell(point.x, point.z) ? b.elevation(point.x, point.z) : context.sample(point.x, point.z, a.y);
-        return { ...point, y: grade + .17 };
-      });
+      const drape = (x, z) => a.cell.inCell(x, z) ? a.elevation(x, z)
+        : b.cell.inCell(x, z) ? b.elevation(x, z) : context.sample(x, z, a.y);
+      const points = [...first, ...middle, ...last.reverse()].map(point => ({ ...point, y: drape(point.x, point.z) + .075 }));
       // Check the approach surfaces as well as the span in case a berm or a second deck overlaps a landing.
-      if (points.some(p => context.decksAt(p.x, p.z).some(deck => deck.bottom - p.y < passageClearance))) continue;
+      const ribbon = walkwayMesh({ points, width, drape });
+      for (let i = 0; i < ribbon.positions.length; i += 3) {
+        const [x, y, z] = ribbon.positions.slice(i, i + 3);
+        for (const deck of context.decksAt(x, z)) clearance = Math.min(clearance, deck.bottom - y);
+      }
+      if (clearance < passageClearance || points.some(p => context.decksAt(p.x, p.z).some(deck => deck.bottom - p.y < passageClearance))) continue;
       if ([...a.walks, ...b.walks].some(walk => walk.ramp && points.some(p => trailDistance(walk.points, p.x, p.z) < walk.width * .7))) continue;
-      candidates.push({ a: a.id, b: b.id, points, width, clearance, length });
+      candidates.push({ a: a.id, b: b.id, points, width, clearance, length, drape });
       break;
     }
   }
@@ -262,12 +311,15 @@ export function parkPassages(parks, context) {
   });
 }
 
-export function walkwayMesh({ points, width, ground }, kind = 'walk') {
+export function walkwayMesh({ points, width, ground, drape }, kind = 'walk') {
   const positions = [], indices = [];
   for (const [i, p] of points.entries()) {
     const a = points[Math.max(0, i - 1)], b = points[Math.min(points.length - 1, i + 1)], length = gap(a, b) || 1;
     const half = width / 2 * (1 + .10 * Math.sin(Math.PI * i / (points.length - 1)));
-    for (const side of [-1, 1]) positions.push(p.x + side * (b.z - a.z) * half / length, p.y, p.z - side * (b.x - a.x) * half / length);
+    for (const side of [-1, 1]) {
+      const x = p.x + side * (b.z - a.z) * half / length, z = p.z - side * (b.x - a.x) * half / length;
+      positions.push(x, drape ? drape(x, z) + .075 : p.y, z);
+    }
     if (i) indices.push(i * 2 - 2, i * 2, i * 2 - 1, i * 2 - 1, i * 2, i * 2 + 1);
   }
   if (ground) {
@@ -281,10 +333,102 @@ export function walkwayMesh({ points, width, ground }, kind = 'walk') {
   return { kind, positions, indices };
 }
 
-export function landscapeSurface(rings, height, kind, spacing = 0) {
-  const loops = rings.map(ring => ring.map(([x, z]) => new THREE.Vector2(x, z)));
+function weightsAt(a, b, c, x, z) {
+  const determinant = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
+  if (Math.abs(determinant) < 1e-8) return null;
+  const u = ((b.y - c.y) * (x - c.x) + (c.x - b.x) * (z - c.y)) / determinant;
+  const v = ((c.y - a.y) * (x - c.x) + (a.x - c.x) * (z - c.y)) / determinant;
+  return [u, v, 1 - u - v];
+}
+
+function landscapeSampler({ positions, indices }) {
+  const points = [];
+  for (let i = 0; i < positions.length; i += 3) points.push({ x: positions[i], y: positions[i + 2], height: positions[i + 1] });
+  const faces = [];
+  for (let i = 0; i < indices.length; i += 3) {
+    const vertices = [points[indices[i]], points[indices[i + 1]], points[indices[i + 2]]];
+    faces.push({ vertices, minX: Math.min(...vertices.map(p => p.x)), maxX: Math.max(...vertices.map(p => p.x)),
+      minZ: Math.min(...vertices.map(p => p.y)), maxZ: Math.max(...vertices.map(p => p.y)) });
+  }
+  return (x, z) => {
+    for (const { vertices, minX, maxX, minZ, maxZ } of faces) {
+      if (x < minX - .0001 || x > maxX + .0001 || z < minZ - .0001 || z > maxZ + .0001) continue;
+      const weights = weightsAt(...vertices, x, z);
+      if (weights?.every(value => value >= -.0001)) return weights.reduce((y, value, i) => y + value * vertices[i].height, 0);
+    }
+    return undefined;
+  };
+}
+
+function reliefContours({ positions, indices }) {
+  let low = Infinity, high = -Infinity;
+  for (let i = 1; i < positions.length; i += 3) {
+    low = Math.min(low, positions[i]);
+    high = Math.max(high, positions[i]);
+  }
+  const rise = high - low;
+  if (rise < .35) return [];
+  const lines = [];
+  for (const level of [.25, .5, .75].map(fraction => low + rise * fraction)) {
+    for (let i = 0; i < indices.length; i += 3) {
+      const ends = [];
+      for (let j = 0; j < 3; j++) {
+        const a = indices[i + j], b = indices[i + (j + 1) % 3];
+        const ya = positions[a * 3 + 1], yb = positions[b * 3 + 1];
+        if ((ya >= level) === (yb >= level)) continue;
+        const t = (level - ya) / (yb - ya);
+        ends.push([positions[a * 3] + t * (positions[b * 3] - positions[a * 3]),
+          positions[a * 3 + 2] + t * (positions[b * 3 + 2] - positions[a * 3 + 2])]);
+      }
+      if (ends.length === 2) lines.push(ends);
+    }
+  }
+  return lines;
+}
+
+function parkSidewalls(surface, ground, atRim) {
+  const { positions: top, indices: faces } = surface;
+  const edges = new Map();
+  for (let i = 0; i < faces.length; i += 3) for (let j = 0; j < 3; j++) {
+    const a = faces[i + j], b = faces[i + (j + 1) % 3];
+    const key = Math.min(a, b) + ':' + Math.max(a, b);
+    edges.set(key, edges.has(key) ? null : [a, b]);
+  }
+  const positions = [], indices = [];
+  for (const edge of edges.values()) {
+    if (!edge) continue;
+    const [a, b] = edge.map(index => top.slice(index * 3, index * 3 + 3));
+    if (!atRim((a[0] + b[0]) * .5, (a[2] + b[2]) * .5)) continue;
+    const ga = Math.min(a[1], ground(a[0], a[2])), gb = Math.min(b[1], ground(b[0], b[2]));
+    if (Math.max(a[1] - ga, b[1] - gb) <= .18) continue;
+    const offset = positions.length / 3;
+    positions.push(...a, ...b, b[0], gb, b[2], a[0], ga, a[2]);
+    indices.push(offset, offset + 1, offset + 2, offset, offset + 2, offset + 3);
+  }
+  return { positions, indices, kind: 'parkEdge' };
+}
+
+export function landscapeSurface(rings, height, kind, spacing = 0, controls = []) {
+  const loops = rings.map(ring => ring.flatMap(([x, z], i) => {
+    const a = new THREE.Vector2(x, z);
+    const [bx, bz] = ring[(i + 1) % ring.length];
+    const dx = bx - x, dz = bz - z, length = dx * dx + dz * dz;
+    if (length < 1e-8) return [a];
+    const intermediate = controls.map(p => ({ p, t: ((p.x - x) * dx + (p.z - z) * dz) / length }))
+      .filter(({ p, t }) => t > .005 && t < .995 && Math.hypot(p.x - x - dx * t, p.z - z - dz * t) < .002)
+      .sort((a, b) => a.t - b.t);
+    return [a, ...intermediate.map(({ t }) => new THREE.Vector2(x + dx * t, z + dz * t))];
+  }));
   let faces = THREE.ShapeUtils.triangulateShape(loops[0], loops.slice(1));
   const points = loops.flat();
+  for (const point of controls) {
+    if (points.some(p => Math.hypot(p.x - point.x, p.y - point.z) < .4)) continue;
+    const index = faces.findIndex(face => weightsAt(...face.map(i => points[i]), point.x, point.z)?.every(w => w > .025));
+    if (index === -1) continue;
+    const tip = points.push(new THREE.Vector2(point.x, point.z)) - 1;
+    const [a, b, c] = faces[index];
+    faces.splice(index, 1, [a, b, tip], [b, c, tip], [c, a, tip]);
+  }
   // Share edge midpoints between faces so the sampled terrain surface stays watertight along the subdivision.
   for (let i = 0; spacing && i < 4; i++) {
     const edgePoints = new Map();

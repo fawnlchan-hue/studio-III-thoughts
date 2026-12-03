@@ -11,12 +11,13 @@ const priorities = {
 const sizes = { playground: 4.3, fountain: 2.8, picnic: 2.6, flowers: 1.7, plaza: 3.3, lawn: 5.2, tree: 1.8, bench: 1.3 };
 export const parkPalette = {
   grass: '#a6bb7c', lawn: '#c3d88b', playground: '#d7a36d', fountain: '#77bdd0', picnic: '#b58a66',
-  flowers: '#c58fa5', plaza: '#ddc1a0', tree: '#5d885b', bench: '#705248', mound: '#8fa96c',
+  flowers: '#c58fa5', plaza: '#ddc1a0', tree: '#5d885b', bench: '#705248', relief: '#6a8755', parkEdge: '#8d9d66',
   walk: '#eee4cb', underpass: '#e4ccaa', pool: '#70aabd',
 };
-export const parkLabels = { walk: 'Park walk', underpass: 'Underpass', mound: 'Planted rise', pool: 'Water court',
+export const parkLabels = { walk: 'Park walk', underpass: 'Underpass', relief: 'Landform contour', pool: 'Water court',
   lawn: 'Lawn', playground: 'Playground', fountain: 'Fountain', picnic: 'Picnic table', flowers: 'Flower bed', plaza: 'Plaza', tree: 'Tree', bench: 'Bench' };
-export const parkDefaults = { parkFlow: 66, parkRelief: 1.8, parkWater: 32, parkLinks: 'passages' };
+export const parkDefaults = { parkFlow: 66, parkRelief: 2.8, parkWater: 32, parkLinks: 'passages' };
+const parkPads = new Set(['lawn', 'playground', 'plaza', 'flowers']);
 
 export const parkPlanSymbols = {
   playground: 'M-.56 -.26H.56M-.34 -.23V.33m-.12 0h.24m.24-.56V.33m-.12 0h.24',
@@ -90,10 +91,9 @@ const surfaceCache = new WeakMap();
 
 export function parkSurfaces(park) {
   if (surfaceCache.has(park)) return surfaceCache.get(park);
-  const surface = (rings, kind, lift, spacing) => landscapeSurface(rings, (x, z) => park.elevation(x, z) + lift, kind, spacing);
-  const surfaces = [surface(park.rings, 'grass', .10, 4.4),
-    ...park.mounds.map(item => surface([item.loop], 'mound', .13, 3.0)),
-    ...park.features.map(item => surface([parkFeatureRing(item)], item.kind, .16, 3.5)),
+  const surfaces = [park.surface, park.sidewalls,
+    ...park.features.filter(item => parkPads.has(item.kind)).map(item => landscapeSurface(
+      [parkFeatureRing(item)], (x, z) => park.elevation(x, z) + .085, item.kind, 4.5)),
     ...park.walks.map(walk => walkwayMesh(walk)),
     ...(park.pond ? [landscapeSurface([park.pond.loop], () => park.pond.y, 'pool')] : [])];
   surfaceCache.set(park, surfaces);
@@ -108,7 +108,7 @@ export function addParkObjects(parent, parks) {
   };
   const groups = new Map();
   for (const park of parks) for (const { x, z, radius: r, kind, turn } of park.features) {
-    const grade = park.elevation(x, z) + .12;
+    const grade = park.elevation(x, z) + .025;
     const c = Math.cos(turn), s = Math.sin(turn);
     const add = (shape, color, dx, dy, dz, w, h, d) => {
       const key = shape + color;
