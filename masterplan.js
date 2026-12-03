@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OBJLoader } from './vendor/OBJLoader.js';
 import { createViewport, groups } from './model-view.mjs';
-import { buildCells, generateMassing, pathOracle, mergeAcrossPath, mergeDefaults } from './cell-massing.mjs';
+import { buildCells, generateMassing, pathOracle, mergeAcrossPath, mergeDefaults, refineRoof } from './cell-massing.mjs';
 import { makeAppearance, pathRoles, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
 import { addParkObjects, generatePark, parkFeatureRing, parkLabels, parkPalette, parkPlanSymbols, parkSurfaces, parkThemes } from './parks.mjs';
 import {
@@ -30,8 +30,10 @@ const fillFields = {
   pieceRoundness: ['Piece fillet radius', 0, 10, .25, ' m'],
   diversity: ['Split diversity', 0, 100, 5, '%'],
   height: ['Typical height', 3, 70, 1, ' m'],
-  depthProfile: ['Height profile', { flat: 'Even', crest: 'Raised centre', terrace: 'Rising terrace' }],
-  roofFlow: ['Roof flow', 0, 100, 5, '%'],
+  depthProfile: ['Cell height profile', { flat: 'Even', crest: 'Raised centre', terrace: 'Rising terrace' }],
+  roofStyle: ['Roof shape', { flowing: 'Flowing crest', canopy: 'Raised canopy', saddle: 'Twisted saddle', level: 'Level roof' }],
+  roofFlow: ['Roof relief', 0, 100, 5, '%'],
+  roofTwist: ['Roof twist', -100, 100, 5, '%'],
   heightVariation: ['Height variation', 0, 100, 5, '%'],
 };
 const subdivisionSettings = new Set(['density', 'turn', 'bend', 'seam', 'pieceRoundness', 'diversity']);
@@ -169,14 +171,15 @@ function bindFields(container, fields, callback, live = true) {
     }
     row.append(control);
     section.append(row);
-    if (name === 'courtDepth' || name === 'moduleCourtDepth' || subdivisionSettings.has(name)) show[name] = row;
+    if (['courtDepth', 'moduleCourtDepth', 'roofFlow', 'roofTwist'].includes(name) || subdivisionSettings.has(name)) show[name] = row;
   }
   return values => {
     for (const [name, update] of Object.entries(controls)) update(values[name]);
     for (const [name, row] of Object.entries(show)) {
       row.hidden = name === 'courtDepth' ? !['cell', 'both'].includes(values.courtyards)
         : name === 'moduleCourtDepth' ? !['modules', 'both'].includes(values.courtyards)
-          : values.split === 'continuous' && values.envelope !== 'clusters';
+          : name === 'roofFlow' || name === 'roofTwist' ? values.roofStyle === 'level'
+            : values.split === 'continuous' && values.envelope !== 'clusters';
     }
   };
 }
@@ -216,18 +219,19 @@ function parseBuildingObj(text) {
   return { source, width: size.x, depth: size.z, height: size.y };
 }
 
-function organicGeometry(polygon, holes, x, z) {
+function organicGeometry({ polygon, holes, x, z, roofAt, faceted }) {
   const loops = [polygon, ...holes];
   const rings = loops.map(loop => loop.map(point => new THREE.Vector2(point.x - x, point.z - z)));
   const caps = THREE.ShapeUtils.triangulateShape(rings[0], rings.slice(1));
   if (!caps.length) return null;
   const points = rings.flat();
-  const roof = loops.flat();
   const count = points.length;
+  const roof = refineRoof(caps, loops.flat(), roofAt, faceted ? 3 : 8);
   const positions = points.flatMap(point => [point.x, 0, point.y]);
-  for (const [index, point] of points.entries()) positions.push(point.x, roof[index].roof, point.y);
+  for (const point of roof.points) positions.push(point.x - x, point.roof, point.z - z);
   const triangles = [];
-  for (const [a, b, c] of caps) triangles.push(a, b, c, c + count, b + count, a + count);
+  for (const [a, b, c] of caps) triangles.push(a, b, c);
+  for (const [a, b, c] of roof.faces) triangles.push(c + count, b + count, a + count);
   let start = 0;
   for (const ring of rings) {
     for (let index = 0; index < ring.length; index++) {
@@ -824,7 +828,7 @@ async function run(model, partition, arenaText) {
     if (!selected) return;
     fillDraft[name] = value;
     saveWorkspace();
-    if (name === 'envelope' || name === 'split' || name === 'courtyards') showFill(effectiveRules(selected, fillDraft));
+    if (['envelope', 'split', 'courtyards', 'roofStyle'].includes(name)) showFill(effectiveRules(selected, fillDraft));
     if (hasMassing(selected)) {
       state.fills[selected] = { ...fillDraft };
       refresh(true);
@@ -890,7 +894,7 @@ async function run(model, partition, arenaText) {
     const scope = $('rule-scope').value;
     const rules = scope === 'site' ? state.site.rules : (state.programRules[scope] ??= {});
     rules[name] = value;
-    if (name === 'envelope' || name === 'split' || name === 'courtyards') updateRules();
+    if (['envelope', 'split', 'courtyards', 'roofStyle'].includes(name)) updateRules();
     refresh(true);
   }, false);
   const riverField = document.createElement('div');
@@ -1411,8 +1415,9 @@ async function run(model, partition, arenaText) {
       surface.userData = { cellId: id, studyMaterial: true };
       currentGroup.add(surface);
     }
-    const addSoftMass = ({ x, y, z, color, polygon, holes, faceted = false }, parent = currentGroup, style) => {
-      const geometry = organicGeometry(polygon, holes, x, z);
+    const addSoftMass = (form, parent = currentGroup, style) => {
+      const { x, y, z, color, faceted = false } = form;
+      const geometry = organicGeometry(form);
       if (!geometry) return;
       const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color: style?.color ?? color, map: style ? textureFor(style) : null,
         side: THREE.DoubleSide, flatShading: faceted }));
@@ -1672,7 +1677,7 @@ async function run(model, partition, arenaText) {
       if (lines.length) result.push({ group, polylines: lines });
     }
     function solid(item, group) {
-      const geometry = organicGeometry(item.polygon, item.holes, item.x, item.z);
+      const geometry = organicGeometry(item);
       if (!geometry) return;
       const points = geometry.attributes.position.array;
       const positions = points.map((value, index) => value + [item.x, item.y, item.z][index % 3]);
@@ -2447,7 +2452,8 @@ async function run(model, partition, arenaText) {
     ['export-svg', 'Export SVG', 'Drawing', 'drawing', 'vector plan download'],
   ];
   for (const [name, [label]] of Object.entries(fillFields)) {
-    const keywords = name === 'turn' ? 'rotation orientation' : name === 'density' ? 'number count segmentation' : '';
+    const keywords = name === 'turn' ? 'rotation orientation' : name === 'density' ? 'number count segmentation'
+      : name === 'roofStyle' ? 'flowing form wave canopy ridge crest saddle organic curved top' : name === 'roofFlow' ? 'roof flow amplitude variation' : '';
     searchItems.push(['rule-fields-' + name, label, 'Site or program', 'rules', keywords]);
     searchItems.push(['fill-fields-' + name, label, 'Selected parcel', 'parcels', keywords]);
   }
@@ -2498,10 +2504,16 @@ async function run(model, partition, arenaText) {
           }
         }
         results.hidden = true;
+        if (panel === 'rules' && /^rule-fields-roof/.test(id) && $('rule-fields').hidden) {
+          $('rule-scope').value = 'site';
+          updateRules();
+        }
         let target = $(id);
         if (panel === 'parcels' && !selected) target = $('cell');
+        else if (panel === 'parcels' && /^fill-fields-roof/.test(id) && $('fill-fields').hidden) target = $('cell-layout');
         else if (panel === 'building' && target.closest('[hidden]')) target = $('start-building');
         else if (panel === 'parks' && target.closest('[hidden]')) target = $('program-layout');
+        else if (target.closest('[hidden]') && /-roof(?:Flow|Twist)$/.test(id)) target = $(id.replace(/roof(?:Flow|Twist)$/, 'roofStyle'));
         else if (target.closest('[hidden]') && id.startsWith('rule-fields')) target = $(/CourtDepth|courtDepth/.test(id) ? 'rule-fields-courtyards' : 'rule-fields-split');
         else if (target.closest('[hidden]') && id.startsWith('fill-fields')) target = $(/CourtDepth|courtDepth/.test(id) ? 'fill-fields-courtyards' : 'fill-fields-split');
         for (let parent = target.parentElement; parent; parent = parent.parentElement) if (parent.tagName === 'DETAILS') parent.open = true;
