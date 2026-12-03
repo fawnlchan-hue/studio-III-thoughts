@@ -473,7 +473,16 @@ export function generateMassing(cell, config, sample, palette) {
     : config.depthProfile === 'terrace' ? .66 + .68 * t : 1;
   const nominal = config.height * (1 - (config.riverReduction ?? 0));
   const podium = config.podium ?? 'solid';
-  const lift = podium === 'solid' ? 0 : config.podiumHeight;
+  const lift = ['columns', 'diagrid'].includes(podium) ? config.podiumHeight : 0;
+  let opening, openingAxis;
+  const openingShift = config.openingShift ?? 0;
+  if (podium === 'passage') {
+    openingAxis = axes(cell.paths[0], cell.center, config.turn + (config.openingTurn ?? 0));
+    const [lo, hi] = localBounds(parents, openingAxis);
+    const half = (config.openingWidth ?? 6) / 2;
+    opening = path([[lo - 4, -half], [hi + 4, -half], [hi + 4, half], [lo - 4, half]]
+      .map(([x, z]) => openingAxis.world(x, z + openingShift)));
+  }
   const sharedRoof = block ? sharedBlockRoof(config, basis, bounds, nominal, sample(cell.center.x, cell.center.z, cell.y), profileAt) : null;
   for (const polygon of final) {
     const area = areaOf(ringsOf(polygon));
@@ -487,13 +496,35 @@ export function generateMassing(cell, config, sample, palette) {
     const variation = (rand() * 2 - 1) * config.heightVariation / 100;
     const height = Math.max(2, nominal * profile * (1 + variation));
     const grade = Math.max(...outline.map(point => sample(point.x, point.z, cell.y)));
-    const roofAt = block ? fitRoofPlane(outline, point => sharedRoof(point) - grade, config.roofStyle === 'level' || config.roofFlow === 0)
+    let roofAt = block ? fitRoofPlane(outline, point => sharedRoof(point) - grade, config.roofStyle === 'level' || config.roofFlow === 0)
       : roofField(config, basis, bounds, localBounds([polygon.outer], basis), nominal, height);
+    const openingSides = openingAxis ? outline.map(point => openingAxis.local(point)[1] - openingShift) : [];
+    const cross = opening && Math.min(...openingSides) < -.15 && Math.max(...openingSides) > .15;
+    const voids = cross ? intersection(ringsOf(polygon), [opening]) : [];
+    const voidArea = areaOf(voids.flatMap(ringsOf));
+    const raised = voidArea > 1.4 && area - voidArea >= Math.max(4, area * .12);
+    const openingHeight = raised ? config.podiumHeight : 0;
+    const groundParts = [];
+    if (raised) {
+      const original = roofAt ?? (() => height);
+      const extra = Math.max(0, openingHeight + 2 - Math.min(...loops.flat().map(original)));
+      roofAt = point => original(point) + extra - openingHeight;
+      const remnants = difference(ringsOf(polygon), [opening]);
+      for (const remnant of block ? remnants.flatMap(p => blockFootprints(p, basis, 0)) : remnants) {
+        if (areaOf(ringsOf(remnant)) < 2) continue;
+        const [polygon, ...holes] = ringsOf(remnant).map(ring => ring.map(xy));
+        const base = Math.min(...polygon.map(point => sample(point.x, point.z, grade)));
+        const roof = grade + openingHeight - base;
+        for (const loop of [polygon, ...holes]) for (const point of loop) point.roof = roof;
+        groundParts.push({ polygon, holes, x, z, y: base, height: roof, color: palette[config.use][1], block, faceted: block });
+      }
+    }
     for (const loop of loops) for (const point of loop) point.roof = roofAt?.(point) ?? height;
     result.builtArea += area;
-    result.masses.push({ x, z, y: grade + lift, ground: grade, height: Math.max(roofAt?.({ x, z }) ?? height, ...loops.flat().map(point => point.roof)),
+    result.masses.push({ x, z, y: grade + lift + openingHeight, ground: grade, height: Math.max(roofAt?.({ x, z }) ?? height, ...loops.flat().map(point => point.roof)),
       polygon: outline, holes: loops.slice(1), roofAt, color: palette[config.use][1], faceted: block, block,
-      podium, screen: config.screen, openness: config.openness });
+      podium: podium === 'passage' && !raised ? 'solid' : podium, screen: config.screen, openness: config.openness,
+      groundParts, opening: raised ? voids.map(p => ringsOf(p).map(ring => ring.map(xy))) : [], openingHeight });
   }
   if (!result.masses.length && split) return generateMassing(cell, { ...config, split: 'continuous', envelope: 'contour' }, sample, palette);
   return result;
@@ -593,7 +624,7 @@ export function mergeAcrossPath(formsA, formsB, config, onPath, grade) {
     if (crossing < Math.max(1, Math.floor(steps * .22))) continue;
     encounteredPath = true;
     const pathY = Math.max(...ground);
-    const podium = [a.form.podium, b.form.podium].some(type => type === 'columns' || type === 'diagrid');
+    const podium = [a.form.podium, b.form.podium].some(type => type === 'columns' || type === 'diagrid' || type === 'passage');
     const level = (config.surface ?? 'mapped') !== 'mapped' || podium ? Math.max(a.form.y, b.form.y) : -Infinity;
     const y = Math.max(pathY + config.clearance, level);
     if (y + config.roofDepth > Math.min(roofY(a), roofY(b)) + .1) continue;

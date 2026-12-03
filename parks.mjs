@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { landscapeSurface, organicLoop, shapePark, trailDistance, walkwayMesh } from './park-landscape.mjs';
 
 export const parkThemes = { mixed: 'Mixed park', family: 'Play & picnic', garden: 'Garden & water', active: 'Recreation' };
 const priorities = {
@@ -10,9 +11,12 @@ const priorities = {
 const sizes = { playground: 4.3, fountain: 2.8, picnic: 2.6, flowers: 1.7, plaza: 3.3, lawn: 5.2, tree: 1.8, bench: 1.3 };
 export const parkPalette = {
   grass: '#a6bb7c', lawn: '#c3d88b', playground: '#d7a36d', fountain: '#77bdd0', picnic: '#b58a66',
-  flowers: '#c58fa5', plaza: '#ddc1a0', tree: '#5d885b', bench: '#705248',
+  flowers: '#c58fa5', plaza: '#ddc1a0', tree: '#5d885b', bench: '#705248', mound: '#8fa96c',
+  walk: '#eee4cb', underpass: '#e4ccaa', pool: '#70aabd',
 };
-export const parkLabels = { lawn: 'Lawn', playground: 'Playground', fountain: 'Fountain', picnic: 'Picnic table', flowers: 'Flower bed', plaza: 'Plaza', tree: 'Tree', bench: 'Bench' };
+export const parkLabels = { walk: 'Park walk', underpass: 'Underpass', mound: 'Planted rise', pool: 'Water court',
+  lawn: 'Lawn', playground: 'Playground', fountain: 'Fountain', picnic: 'Picnic table', flowers: 'Flower bed', plaza: 'Plaza', tree: 'Tree', bench: 'Bench' };
+export const parkDefaults = { parkFlow: 66, parkRelief: 1.8, parkWater: 32, parkLinks: 'passages' };
 
 export const parkPlanSymbols = {
   playground: 'M-.56 -.26H.56M-.34 -.23V.33m-.12 0h.24m.24-.56V.33m-.12 0h.24',
@@ -39,29 +43,37 @@ function disk(x, z, radius, sides = 16) {
   });
 }
 
-export function generatePark(cell, theme, density, seed) {
+export function generatePark(cell, config, seed, context) {
+  const { parkTheme: theme, parkDensity: density, parkWater } = config;
   const random = randomSequence(seed);
+  const park = shapePark(cell, config, random, context);
   const [x0, z0, x1, z1] = cell.box;
-  const features = [];
+  const { features } = park;
   const scale = Math.max(.54, Math.min(1.4, Math.sqrt(cell.area / 650)));
   const count = Math.min(13, Math.max(1, Math.round(Math.sqrt(cell.area) * density / 280)));
   const preferred = priorities[theme] ?? priorities.mixed;
   const offset = Math.floor(random() * preferred.length);
 
   function add(kind) {
+    if (kind === 'fountain' && (parkWater === 0 || random() * 100 > Math.min(100, parkWater * 1.35))) kind = 'flowers';
     const radius = sizes[kind] * scale * (.84 + .31 * random());
     for (let attempt = 0; attempt < 42; attempt++) {
       const x = x0 + random() * (x1 - x0), z = z0 + random() * (z1 - z0);
-      if (!cell.inCell(x, z) || !disk(x, z, radius + .55, 12).every(([px, pz]) => cell.inCell(px, pz))) continue;
+      if (!cell.inCell(x, z)) continue;
+      const item = { kind, x, z, radius, turn: park.turn + (random() - .5) * .85 };
+      const ring = parkFeatureRing(item);
+      if (!ring.every(([px, pz]) => cell.inCell(px, pz)) || park.walks.some(walk =>
+        ring.some(([px, pz]) => trailDistance(walk.points, px, pz) < walk.width * .62 + .30))) continue;
+      if (park.pond && Math.hypot(x - park.pond.x, z - park.pond.z) < radius + park.pond.r * 1.92) continue;
       if (features.some(item => Math.hypot(x - item.x, z - item.z) < radius + item.radius + .85)) continue;
-      features.push({ kind, x, z, radius, turn: random() * Math.PI * 2 });
+      features.push(item);
       return;
     }
   }
   for (let i = 0; i < count; i++) add(preferred[(offset + i) % preferred.length]);
   for (let i = 0; i < Math.min(9, count + 2); i++) add('tree');
   for (let i = 0; i < Math.min(5, Math.ceil(count / 2)); i++) add('bench');
-  return { rings: cell.rings, features, y: cell.y };
+  return park;
 }
 
 export function parkFeatureRing(feature) {
@@ -70,19 +82,25 @@ export function parkFeatureRing(feature) {
     const c = Math.cos(turn), s = Math.sin(turn);
     return [[-1, -.32], [1, -.32], [1, .32], [-1, .32]].map(([a, b]) => [x + (a * c + b * s) * radius, z + (b * c - a * s) * radius]);
   }
+  if (['lawn', 'playground', 'flowers', 'plaza'].includes(kind)) return organicLoop(x, z, radius * .83, 1.48, -turn, .18);
   return disk(x, z, radius);
 }
 
-export function parkSurfaces(park, sample) {
-  function surface(rings, kind, lift) {
-    const loops = rings.map(ring => ring.map(([x, z]) => new THREE.Vector2(x, z)));
-    const faces = THREE.ShapeUtils.triangulateShape(loops[0], loops.slice(1));
-    return { kind, indices: faces.flat(), positions: loops.flat().flatMap(({ x, y: z }) => [x, sample(x, z, park.y) + lift, z]) };
-  }
-  return [surface(park.rings, 'grass', .12), ...park.features.map(item => surface([parkFeatureRing(item)], item.kind, .24))];
+const surfaceCache = new WeakMap();
+
+export function parkSurfaces(park) {
+  if (surfaceCache.has(park)) return surfaceCache.get(park);
+  const surface = (rings, kind, lift, spacing) => landscapeSurface(rings, (x, z) => park.elevation(x, z) + lift, kind, spacing);
+  const surfaces = [surface(park.rings, 'grass', .10, 4.4),
+    ...park.mounds.map(item => surface([item.loop], 'mound', .13, 3.0)),
+    ...park.features.map(item => surface([parkFeatureRing(item)], item.kind, .16, 3.5)),
+    ...park.walks.map(walk => walkwayMesh(walk)),
+    ...(park.pond ? [landscapeSurface([park.pond.loop], () => park.pond.y, 'pool')] : [])];
+  surfaceCache.set(park, surfaces);
+  return surfaces;
 }
 
-export function addParkObjects(parent, parks, sample) {
+export function addParkObjects(parent, parks) {
   const primitives = {
     box: () => new THREE.BoxGeometry(1, 1, 1),
     post: () => new THREE.CylinderGeometry(.5, .5, 1, 9),
@@ -90,7 +108,7 @@ export function addParkObjects(parent, parks, sample) {
   };
   const groups = new Map();
   for (const park of parks) for (const { x, z, radius: r, kind, turn } of park.features) {
-    const grade = sample(x, z, park.y);
+    const grade = park.elevation(x, z) + .12;
     const c = Math.cos(turn), s = Math.sin(turn);
     const add = (shape, color, dx, dy, dz, w, h, d) => {
       const key = shape + color;

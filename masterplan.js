@@ -3,7 +3,9 @@ import { OBJLoader } from './vendor/OBJLoader.js';
 import { createViewport, groups } from './model-view.mjs';
 import { blockFaces, buildCells, generateMassing, pathOracle, mergeAcrossPath, mergeDefaults, refineRoof } from './cell-massing.mjs';
 import { makeAppearance, pathRoles, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
-import { addParkObjects, generatePark, parkFeatureRing, parkLabels, parkPalette, parkPlanSymbols, parkSurfaces, parkThemes } from './parks.mjs';
+import { addParkObjects, generatePark, parkDefaults, parkFeatureRing, parkLabels, parkPalette, parkPlanSymbols, parkSurfaces, parkThemes } from './parks.mjs';
+import { parkPassages, trailDistance, walkwayMesh } from './park-landscape.mjs';
+import { deckGround, deckGroundPalette } from './network-ground.mjs';
 import { podiumKinds, screenKinds, tectonicMesh } from './tectonics.mjs';
 import { thickenDeck } from './network-decks.mjs';
 import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
@@ -41,7 +43,10 @@ const fillFields = {
   screen: ['Edge screen', screenKinds],
   openness: ['Screen openness', 15, 85, 5, '%'],
   podium: ['Ground condition', podiumKinds],
-  podiumHeight: ['Podium height', 2.5, 12, .25, ' m'],
+  podiumHeight: ['Ground clearance', 2.5, 12, .25, ' m'],
+  openingWidth: ['Passage width', 2, 20, .5, ' m'],
+  openingTurn: ['Passage direction', -90, 90, 1, '°'],
+  openingShift: ['Passage offset', -30, 30, .5, ' m'],
 };
 const subdivisionSettings = new Set(['density', 'turn', 'bend', 'seam', 'pieceRoundness', 'diversity']);
 const placementFields = {
@@ -79,6 +84,12 @@ const mergeFields = {
 };
 const drawingLayers = { river: 'River', guide: 'Maya network guide', cells: 'Parcel boundaries', massing: 'Proposed massing', merges: 'Overhead merges', envelopes: 'Parent form outlines', routes: 'Route hierarchy', test: 'Tested walk', notes: 'Callouts' };
 const profileLabels = { resident: 'Resident', visitor: 'Visitor', event: 'Event crowd' };
+const parkFields = {
+  parkLinks: ['Park connections', { passages:'Adjacent paths & underpasses', adjacent:'Adjacent paths', internal:'Internal walks only' }],
+  parkFlow: ['Path curvature', 0, 100, 5, '%'],
+  parkRelief: ['Landform relief', 0, 5, .10, ' m'],
+  parkWater: ['Water frequency', 0, 100, 1, '%'],
+};
 const walkPriorities = { direct: 'Direct', elevated: 'Elevated walk', public: 'Via public stops' };
 const publicStopTypes = new Set(['public', 'amenities', 'culture']);
 const sceneLayers = [
@@ -86,6 +97,7 @@ const sceneLayers = [
   ['show-terrain', 'terrain', 'Terrain'], ['show-river', 'river', 'River'],
   ['show-context', 'context', 'Existing buildings'], ['show-cells', 'parcels', 'Colored cells'],
   ['show-guide', 'network', 'Network decks'], ['show-source-massing', 'massing', 'Maya massing'],
+  ['show-deck-ground', 'deckGround', 'Deck supports & grading'],
   ['show-details', 'detail', 'Maya building details'], ['show-figures', 'figures', 'Scale figures'],
   ['show-generated', 'generated', 'Study massing & landmarks'], ['show-routes', 'routes', 'Study routes'],
   ['show-fauna', 'fauna', 'Fauna'], ['show-people', 'people', 'People & bikes'],
@@ -146,12 +158,12 @@ function bindFields(container, fields, callback, live = true) {
   const controls = {};
   const show = {};
   let section = container;
-  const sections = fields === fillFields ? { envelope: 'Boundary & fill', split: 'Subdivision', height: 'Height', screen: 'Tectonic intent' }
+  const sections = fields === fillFields ? { envelope: 'Boundary & fill', split: 'Subdivision', height: 'Height', screen: 'Tectonic intent', podium: 'Ground & openings' }
     : fields === placementFields ? { rotation: 'Position & form', ground: 'Ground', entrance: 'Pedestrian approach' } : {};
   for (const [name, [label, values, max, step, suffix]] of Object.entries(fields)) {
     if (sections[name]) {
       section = document.createElement('details');
-      section.open = ['envelope', 'split', 'rotation'].includes(name);
+      section.open = ['envelope', 'split', 'rotation', 'podium'].includes(name);
       const heading = document.createElement('summary');
       heading.textContent = sections[name];
       section.append(heading);
@@ -185,7 +197,7 @@ function bindFields(container, fields, callback, live = true) {
     }
     row.append(control);
     section.append(row);
-    if (['courtDepth', 'moduleCourtDepth', 'roofFlow', 'roofTwist', 'podiumHeight', 'openness'].includes(name)
+    if (['courtDepth', 'moduleCourtDepth', 'roofFlow', 'roofTwist', 'podiumHeight', 'openness', 'openingWidth', 'openingTurn', 'openingShift'].includes(name)
       || subdivisionSettings.has(name)) show[name] = row;
   }
   return values => {
@@ -194,8 +206,9 @@ function bindFields(container, fields, callback, live = true) {
       row.hidden = name === 'courtDepth' ? !['cell', 'both'].includes(values.courtyards)
         : name === 'moduleCourtDepth' ? !['modules', 'both'].includes(values.courtyards)
           : name === 'roofFlow' || name === 'roofTwist' ? values.roofStyle === 'level'
-            : name === 'podiumHeight' ? !['columns', 'diagrid'].includes(values.podium ?? values.ground)
-              : name === 'openness' ? values.screen === 'none' : values.split === 'continuous' && values.envelope !== 'clusters';
+            : name === 'podiumHeight' ? !['columns', 'diagrid', 'passage'].includes(values.podium ?? values.ground)
+              : ['openingWidth', 'openingTurn', 'openingShift'].includes(name) ? values.podium !== 'passage'
+                : name === 'openness' ? values.screen === 'none' : values.split === 'continuous' && values.envelope !== 'clusters';
     }
   };
 }
@@ -311,11 +324,11 @@ function readStudy(value, cells, legacyCenters, partition) {
   result.notes = (Array.isArray(value.notes) ? value.notes : []).filter(pointValid).map(note => ({ x: note.x, z: note.z, text: String(note.text ?? '').slice(0, 90) }));
   function readRules(fill) {
     const next = {};
-    for (const [name, [, allowed, max]] of Object.entries(fillFields)) {
+    for (const [name, [, allowed, max]] of Object.entries({ ...fillFields, ...parkFields })) {
       if (typeof allowed === 'number') {
         if (Number.isFinite(fill?.[name])) {
           const input = name === 'seam' && value.version === 1 ? fill[name] * .3 : fill[name];
-          next[name] = bound(input, allowed, max, fillDefaults[name]);
+          next[name] = bound(input, allowed, max, fillDefaults[name] ?? parkDefaults[name]);
         }
       } else if (Object.hasOwn(allowed, fill?.[name])) next[name] = fill[name];
     }
@@ -448,6 +461,7 @@ async function run(model, partition, arenaText, decks) {
     ...corridorObjects.map(object => ({ ...object, group: 'terrain' })),
   ] });
   const deckGrade = terrainSampler({ objects: deckSurfaces.map(object => ({ ...object, group: 'terrain' })) });
+  const tierGrades = new Map(deckSurfaces.map((object, i) => [decks[i].tier, terrainSampler({ objects: [{ ...object, group: 'terrain' }] })]));
   const samplePath = (x, z, fallback) => deckGrade(x, z) ?? legacyPathGrade(x, z, fallback);
   const onPath = pathOracle(partition);
   const bankEdges = [];
@@ -501,6 +515,7 @@ async function run(model, partition, arenaText, decks) {
   try { restored = JSON.parse(localStorage.getItem(key + '.workspace')) ?? {}; } catch {}
   let displayed = new Map();
   let displayedParks = new Map();
+  let parkLinks = [], parkLinkKey = '', parkNetworkKey = '', grounding;
   let graph = buildLayeredNetwork(state, sample);
   const massingCache = new Map();
   const parkCache = new Map();
@@ -775,7 +790,7 @@ async function run(model, partition, arenaText, decks) {
     const use = cellUse(id);
     const seed = [...id].reduce((hash, char) => (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0, 1) % 2147483647 || 1;
     const riverReduction = (nearRiver.get(id) ?? 0) * state.site.riverGradient / 100;
-    return { ...fillDefaults, layout: 'massing', parkTheme: 'mixed', parkDensity: 60, parkSeed: 0,
+    return { ...fillDefaults, ...parkDefaults, layout: 'massing', parkTheme: 'mixed', parkDensity: 60, parkSeed: 0,
       seed, ...state.site.rules, ...state.programRules[use], ...extra, use, riverReduction };
   }
 
@@ -808,6 +823,7 @@ async function run(model, partition, arenaText, decks) {
     $('fill-fields').hidden = designingPark;
     $('cell-park-theme').value = draft.parkTheme;
     $('cell-park-density').value = draft.parkDensity;
+    showCellPark(draft);
     $('populate-cell-title').textContent = designingPark ? 'Generate park' : 'Populate with massing';
     $('populate').textContent = designingPark ? 'Generate park' : 'Populate cell';
     $('clear-fill').textContent = designingPark ? 'Clear park' : 'Clear massing';
@@ -819,8 +835,11 @@ async function run(model, partition, arenaText, decks) {
     const off = state.site.enabled && !programEnabled(cellUse(selected)) && !state.fills[selected] && !state.excluded[selected]
       ? ' · This program is turned off in Site rules' : '';
     const countLabel = effectiveRules(selected).detail === 'faceted' ? ' blocks' : ' forms';
+    const openingCount = displayed.get(selected)?.filter(form => form.opening.length).length ?? 0;
     $('cell-summary').textContent = cell.label + ' · ' + origin + ' · ' + Math.round(cell.area) + ' m²' + off + gap
-      + (park ? ' · Park with ' + park.features.length + ' features' : count ? ' · ' + count + countLabel + ' · ' + coverage + '% of setback area covered' : '');
+      + (park ? ' · ' + (park.walks.filter(walk => walk.entry).length) + ' path entries · ' + parkLinks.filter(link => link.a === selected || link.b === selected).length + ' underpasses'
+        : count ? ' · ' + count + countLabel + ' · ' + coverage + '% of setback area covered' : '')
+      + (count && draft.podium === 'passage' ? ' · ' + (openingCount ? openingCount + ' lifted openings' : 'Try a narrower passage or a different direction') : '');
     $('edit-building').textContent = owner ? 'Edit building on this cell' : 'Open Building Design';
     if (placed) {
       if (document.activeElement !== $('poi-name')) $('poi-name').value = buildingName(placed);
@@ -948,6 +967,18 @@ async function run(model, partition, arenaText, decks) {
     const rules = scope === 'site' ? state.site.rules : (state.programRules[scope] ??= {});
     rules[name] = value;
     if (['envelope', 'split', 'courtyards', 'roofStyle', 'podium', 'screen'].includes(name)) updateRules();
+    refresh(true);
+  }, false);
+  const showCellPark = bindFields($('cell-park-landscape'), parkFields, (name, value) => {
+    if (!selected) return;
+    const populated = hasMassing(selected);
+    fillDraft[name] = value;
+    if (populated) state.fills[selected] = { ...fillDraft };
+    refresh(populated);
+    saveWorkspace();
+  }, false);
+  const showProgramPark = bindFields($('program-park-landscape'), parkFields, (name, value) => {
+    (state.programRules.public ??= {})[name] = value;
     refresh(true);
   }, false);
   const riverField = document.createElement('div');
@@ -1123,6 +1154,74 @@ async function run(model, partition, arenaText, decks) {
     return false;
   }
 
+  function pathDeckY(guide, x, z) {
+    const { a, b, tier } = guide;
+    const { width } = graph.grounds[tier];
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const t = ((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz || 1);
+    if (t < 0 || t > 1 || Math.hypot(x - a.x - dx * t, z - a.z - dz * t) > width / 2) return undefined;
+    return groundLevel(graph.grounds[tier], x, z, sample) + .35;
+  }
+
+  const parkContext = {
+    sample,
+    decksAt(x, z) {
+      const found = [];
+      for (const [tier, grade] of tierGrades) {
+        const y = grade(x, z);
+        if (y !== undefined) found.push({ tier, y, bottom: y - state.appearance.paths[tier].thickness });
+      }
+      for (const guide of graph.guides) {
+        const y = pathDeckY(guide, x, z);
+        if (y !== undefined) found.push({ tier: guide.tier, y, bottom: y - .18, walkable: graph.grounds[guide.tier].walkable });
+      }
+      return found;
+    },
+    blocked(x, z, a, b) {
+      for (const [id, cell] of cells) if (id !== a && id !== b && cell.inCell(x, z)) return true;
+      return false;
+    },
+  };
+
+  function terrainConnections() {
+    if (grounding?.key === parkNetworkKey + parkLinkKey) return grounding;
+    const paths = [...parkLinks, ...[...displayedParks.values()].flatMap(park => park.walks.filter(walk => walk.entry))];
+    const corridors = paths.map(path => {
+      const radius = path.width * .6 + 1;
+      const x = path.points.map(p => p.x), z = path.points.map(p => p.z);
+      return { ...path, radius, box: [Math.min(...x) - radius, Math.min(...z) - radius, Math.max(...x) + radius, Math.max(...z) + radius] };
+    });
+    const keepOpen = (x, z) => corridors.some(path => x >= path.box[0] && x <= path.box[2] && z >= path.box[1] && z <= path.box[3]
+      && trailDistance(path.points, x, z) < path.radius);
+    const inherited = decks.flatMap(layer => deckGround(layer, state.appearance.paths[layer.tier].thickness, sample,
+      tierGrades.get(layer.tier), keepOpen).map(part => ({ ...part, tier: layer.tier })));
+    const traced = graph.guides.flatMap(guide => {
+      const { a, b, tier } = guide;
+      const length = meters(a, b);
+      if (length < 1) return [];
+      const width = graph.grounds[tier].width;
+      const count = Math.max(2, Math.ceil(length / 4));
+      const positions = [], triangles = [], boundary = [];
+      for (let i = 0; i <= count; i++) {
+        const t = i / count;
+        for (const side of [-1, 1]) {
+          const x = a.x + (b.x - a.x) * t + (b.z - a.z) * width * side / (2 * length);
+          const z = a.z + (b.z - a.z) * t - (b.x - a.x) * width * side / (2 * length);
+          positions.push(x, groundLevel(graph.grounds[tier], x, z, sample) + .35, z);
+        }
+        const k = i * 2;
+        if (i) {
+          triangles.push(k - 2, k, k - 1, k - 1, k, k + 1);
+          boundary.push(k - 2, k, k + 1, k - 1);
+        }
+      }
+      return deckGround({ positions, triangles, boundary, tier }, .18, sample, (x, z) => pathDeckY(guide, x, z), keepOpen)
+        .map(part => ({ ...part, tier }));
+    });
+    grounding = { key: parkNetworkKey + parkLinkKey, inherited, traced };
+    return grounding;
+  }
+
   function studyStructure(form) {
     return tectonicMesh(form, sample, (x, z) => !onPath(x, z) && !onStudyPath(x, z, null, .35));
   }
@@ -1142,6 +1241,7 @@ async function run(model, partition, arenaText, decks) {
     $('program-park-fields').hidden = !park;
     $('program-park-theme').value = program?.parkTheme ?? 'mixed';
     $('program-park-density').value = program?.parkDensity ?? 60;
+    showProgramPark({ ...parkDefaults, ...program });
     $('rule-fields').hidden = park;
     showRule({ ...fillDefaults, ...state.site.rules, ...state.programRules[scope] });
   }
@@ -1374,6 +1474,18 @@ async function run(model, partition, arenaText, decks) {
         massing.append(svg('path', { d: cellGraphics.get(id), fill: parkPalette.grass, 'fill-rule': 'evenodd',
           stroke: selected === id && mode !== 'drawing' ? '#37264e' : '#789360', 'stroke-width': selected === id && mode !== 'drawing' ? 1.5 : .55,
           'data-cell': id, 'data-park': id }));
+        for (const mound of park.mounds) {
+          massing.append(svg('path', { d: ringPath([mound.loop]), fill: parkPalette.mound, stroke: 'none', 'data-cell': id, 'data-park-mound': id }));
+          if (mound.h > .15) for (const scale of [.71, .48]) {
+            const contour = mound.loop.map(([x, z]) => [mound.x + (x - mound.x) * scale, mound.z + (z - mound.z) * scale]);
+            massing.append(svg('path', { d: ringPath([contour]), fill: 'none', stroke: '#6d8450', 'stroke-width': .38, 'data-cell': id }));
+          }
+        }
+        if (park.pond) massing.append(svg('path', { d: ringPath([park.pond.loop]), fill: parkPalette.pool, stroke: '#548e8e',
+          'stroke-width': .55, 'data-cell': id, 'data-park-feature': 'pool' }));
+        for (const walk of park.walks) massing.append(svg('polyline', { points: outline(walk.points), fill: 'none', stroke: parkPalette.walk,
+          'stroke-width': walk.width, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'data-cell': id, 'data-park-walk': id,
+          ...(walk.entry ? { 'data-park-entry': walk.entry } : {}) }));
         for (const item of park.features) {
           const feature = svg('path', { d: ringPath([parkFeatureRing(item)]), fill: parkPalette[item.kind], stroke: '#69734f',
             'stroke-width': '.35', 'data-cell': id, 'data-park-feature': item.kind });
@@ -1384,10 +1496,22 @@ async function run(model, partition, arenaText, decks) {
             transform: `translate(${item.x} ${item.z}) rotate(${-item.turn * 180 / Math.PI}) scale(${item.radius})` }));
         }
       }
+      for (const link of parkLinks) {
+        const line = svg('polyline', { points: outline(link.points), fill: 'none', stroke: '#ecc9a1', 'stroke-width': 1.4,
+          'stroke-dasharray': '2.6 1.5', 'stroke-linecap': 'round', 'data-park-underpass': link.a, 'pointer-events': 'none' });
+        line.append(svg('title', {}, link.clearance.toFixed(1) + ' m clear below deck'));
+        massing.append(line);
+      }
       for (const [id, forms] of displayed) for (const form of forms) {
         massing.append(svg('path', { d: massPath([form.polygon, ...form.holes]), 'fill-rule': 'evenodd',
           fill: planPaint(state.appearance, 'programs', cellUse(id)), 'stroke-linejoin': 'round', 'data-cell': id, 'data-mass': id,
           ...(form.block ? { 'data-block-faces': form.polygon.length + 2 } : {}) }));
+        for (const opening of form.opening) {
+          const mark = svg('path', { d: massPath(opening), fill: '#f8e1ae', 'fill-opacity': .16, 'fill-rule': 'evenodd',
+            stroke: '#ffdf9a', 'stroke-width': .9, 'stroke-dasharray': '2 1', 'data-ground-opening': id, 'pointer-events': 'none' });
+          mark.append(svg('title', {}, form.openingHeight + ' m ground opening'));
+          massing.append(mark);
+        }
       }
       for (const [id, config] of Object.entries(state.placed)) {
         const item = placementFor(id, config);
@@ -1520,7 +1644,8 @@ async function run(model, partition, arenaText, decks) {
     return deck;
   }
   function walkingPathsInCells() {
-    const paths = [];
+    const paths = [...parkLinks, ...[...displayedParks.values()].flatMap(park => park.walks.slice(0, 1))].slice(0, 14)
+      .map(walk => ({ points: walk.points.map(p => [p.x, p.z]), closed: false }));
     const inside = (p, polygon) => polygon.reduce((state,a,index) => {
       const b=polygon[(index+1)%polygon.length];
       return (a.z>p.z)!==(b.z>p.z) && p.x < (b.x-a.x)*(p.z-a.z)/(b.z-a.z)+a.x ? !state : state;
@@ -1569,7 +1694,7 @@ async function run(model, partition, arenaText, decks) {
     view3D.showFauna(visible('fauna'));
     view3D.showPeople(visible('people'));
     if (visible('people')) {
-      const key = [...displayed.keys()].map(id => id + ':' + massingCache.get(id)?.key).join('|');
+      const key = parkLinkKey + [...displayed.keys()].map(id => id + ':' + massingCache.get(id)?.key).join('|');
       if (key !== peopleLayout) {
         peopleLayout = key;
         view3D.setCourtyardPaths(walkingPathsInCells());
@@ -1594,6 +1719,15 @@ async function run(model, partition, arenaText, decks) {
       });
     }
     currentGroup = new THREE.Group();
+    function addSurface({ positions, indices }, color) {
+      if (!indices.length) return;
+      const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geometry.setIndex(indices);
+      geometry.computeVertexNormals();
+      const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide }));
+      mesh.userData = { studyGeometry: true, studyMaterial: true };
+      currentGroup.add(mesh);
+    }
     for (const layer of visible('network') ? decks : []) {
       const style = state.appearance.paths[layer.tier];
       if (!style.deckVisible) continue;
@@ -1604,6 +1738,15 @@ async function run(model, partition, arenaText, decks) {
       const mesh = new THREE.Mesh(geometry, [cap, edge]);
       mesh.userData.studyMaterial = true;
       currentGroup.add(mesh);
+    }
+    if (visible('deckGround')) {
+      const { inherited, traced } = terrainConnections();
+      for (const part of visible('network') ? inherited : []) {
+        if (state.appearance.paths[part.tier].deckVisible) addSurface(part, deckGroundPalette[part.kind]);
+      }
+      for (const part of visible('routes') ? traced : []) {
+        if (graph.grounds[part.tier].visible) addSurface(part, deckGroundPalette[part.kind]);
+      }
     }
     const structure = new Map();
     function addStructure(form, color) {
@@ -1625,7 +1768,9 @@ async function run(model, partition, arenaText, decks) {
         geometry.computeVertexNormals();
         groundGeometry.set(id, geometry);
       }
-      const material = new THREE.MeshLambertMaterial({ color: state.appearance.programs[cellUse(id)].color, side: THREE.DoubleSide, transparent: true, opacity: .57 });
+      const opacity = state.context3D.generated && displayedParks.has(id) ? 0 : .57;
+      const material = new THREE.MeshLambertMaterial({ color: state.appearance.programs[cellUse(id)].color, side: THREE.DoubleSide,
+        transparent: true, opacity, depthWrite: opacity > 0 });
       const surface = new THREE.Mesh(groundGeometry.get(id), material);
       surface.userData = { cellId: id, studyMaterial: true };
       currentGroup.add(surface);
@@ -1643,27 +1788,22 @@ async function run(model, partition, arenaText, decks) {
     if (state.context3D.generated) {
       for (const [id, forms] of displayed) for (const form of forms) {
         const style = state.appearance.programs[cellUse(id)];
+        for (const support of form.groundParts) addSoftMass(support, currentGroup, style);
         addSoftMass(form, currentGroup, style);
         addStructure(form, style.color);
       }
       for (const span of spans) if (!span.error) addSoftMass(span, currentGroup, state.appearance.programs[cellUse(span.config.a)]);
       const byKind = new Map();
-      for (const park of displayedParks.values()) for (const surface of parkSurfaces(park, sample)) {
+      const surfaces = [...[...displayedParks.values()].flatMap(parkSurfaces), ...parkLinks.map(link => walkwayMesh(link, 'underpass'))];
+      for (const surface of surfaces) {
         if (!byKind.has(surface.kind)) byKind.set(surface.kind, { positions: [], indices: [] });
         const buffer = byKind.get(surface.kind);
         const offset = buffer.positions.length / 3;
         for (const point of surface.positions) buffer.positions.push(point);
         for (const index of surface.indices) buffer.indices.push(index + offset);
       }
-      for (const [kind, { positions, indices }] of byKind) {
-        const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-        geometry.setIndex(indices);
-        geometry.computeVertexNormals();
-        const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color: parkPalette[kind], side: THREE.DoubleSide }));
-        mesh.userData = { studyGeometry: true, studyMaterial: true };
-        currentGroup.add(mesh);
-      }
-      addParkObjects(currentGroup, displayedParks.values(), sample);
+      for (const [kind, surface] of byKind) addSurface(surface, parkPalette[kind]);
+      addParkObjects(currentGroup, displayedParks.values());
     }
     for (const [id, config] of state.context3D.generated ? Object.entries(state.placed) : []) {
       const item = placementFor(id, config);
@@ -1796,6 +1936,7 @@ async function run(model, partition, arenaText, decks) {
 
   function refresh(persist = false) {
     graph = buildLayeredNetwork(state, sample);
+    parkNetworkKey = JSON.stringify([graph.guides, graph.grounds, Object.values(state.appearance.paths).map(path => path.thickness)]);
     displayed = new Map();
     displayedParks = new Map();
     for (const [id, cell] of cells) {
@@ -1803,8 +1944,8 @@ async function run(model, partition, arenaText, decks) {
       const config = effectiveRules(id);
       if (config.layout === 'park') {
         const seed = config.seed ^ config.parkSeed;
-        const key = [config.parkTheme, config.parkDensity, seed].join('/');
-        if (parkCache.get(id)?.key !== key) parkCache.set(id, { key, ...generatePark(cell, config.parkTheme, config.parkDensity, seed) });
+        const key = [config.parkTheme, config.parkDensity, seed, ...Object.keys(parkFields).map(name => config[name]), parkNetworkKey].join('/');
+        if (parkCache.get(id)?.key !== key) parkCache.set(id, { key, ...generatePark(cell, config, seed, parkContext) });
         displayedParks.set(id, parkCache.get(id));
         continue;
       }
@@ -1812,6 +1953,11 @@ async function run(model, partition, arenaText, decks) {
       if (massingCache.get(id)?.key !== key) massingCache.set(id, { key, ...generateMassing(cell, config, sample, parcelUses) });
       const { masses } = massingCache.get(id);
       if (masses.length) displayed.set(id, masses);
+    }
+    const nextParkKey = [...displayedParks].map(([id, park]) => id + '/' + park.key).join('|');
+    if (nextParkKey !== parkLinkKey) {
+      parkLinks = parkPassages(displayedParks.values(), parkContext);
+      parkLinkKey = nextParkKey;
     }
     spans = state.merges.map(config => {
       const a = displayed.has(config.a) ? massingCache.get(config.a).key : '';
@@ -1836,6 +1982,7 @@ async function run(model, partition, arenaText, decks) {
     $('park-legend').hidden = !displayedParks.size;
     $('readout').textContent = state.edges.length + ' segments · ' + displayed.size + ' populated cells'
       + (displayedParks.size ? ' · ' + displayedParks.size + ' parks' : '')
+      + (parkLinks.length ? ' · ' + parkLinks.length + ' park underpasses' : '')
       + (tight ? ' · ' + tight + ' with no fit' : '') + ' · ' + Object.keys(state.placed).length + ' landmarks';
     if (persist) stash();
   }
@@ -1933,17 +2080,24 @@ async function run(model, partition, arenaText, decks) {
       if (!decks.length) for (const pieces of Object.values(partition.paths)) for (const rings of pieces) {
         for (const ring of rings) trace(ring, 'network', (x,z) => samplePath(x,z,0));
       }
+      if (state.context3D.deckGround) for (const part of terrainConnections().inherited) addMesh(part.positions, part.indices, 'network');
     }
     if (spec.layers.routes) for (const {a,b,tier} of graph.guides) {
       trace([[a.x,a.z],[b.x,b.z]], 'routes', (x,z) => groundLevel(graph.grounds[tier],x,z,sample), false);
     }
+    if (spec.layers.routes && state.context3D.deckGround) for (const part of terrainConnections().traced) addMesh(part.positions, part.indices, 'routes');
     if (spec.layers.study) {
       for (const forms of displayed.values()) for (const item of forms) {
+        for (const support of item.groundParts) solid(support, 'study');
         solid(item, 'study');
         structure(item, 'study');
       }
       for (const item of spans) if (!item.error) solid(item, 'study');
-      for (const park of displayedParks.values()) for (const { positions, indices } of parkSurfaces(park, sample)) addMesh(positions, indices, 'study');
+      for (const park of displayedParks.values()) for (const { positions, indices } of parkSurfaces(park)) addMesh(positions, indices, 'study');
+      for (const walk of parkLinks) {
+        const { positions, indices } = walkwayMesh(walk, 'underpass');
+        addMesh(positions, indices, 'study');
+      }
     }
     if (spec.layers.landmarks) for (const [id, config] of Object.entries(state.placed)) {
       const item = placementFor(id, config);
@@ -2690,6 +2844,10 @@ async function run(model, partition, arenaText, decks) {
     ['cell-layout', 'Generate a park on this cell', 'Selected parcel', 'parcels', 'greenspace lawn playground fountain benches landscape'],
     ['program-layout', 'Generate parks for public space', 'Site rules', 'parks', 'greenspace lawn playground fountain benches trees park mix'],
     ['program-park-density', 'Park feature density', 'Site rules', 'parks', 'density playground fountain benches trees park mix'],
+    ['program-park-landscape-parkLinks', 'Park connections', 'Site rules', 'parks', 'greenspace trails adjacent network underpass'],
+    ['program-park-landscape-parkRelief', 'Park landform relief', 'Site rules', 'parks', 'terrain height berm undulation'],
+    ['program-park-landscape-parkWater', 'Park water frequency', 'Site rules', 'parks', 'pond pool water landscape'],
+    ['show-deck-ground', 'Deck supports & grading', 'Masterplan 3D', 'scene', 'floating paths terrain ground connections piers shoulders underpass'],
     ['start-building', 'Place major building', 'Building Design', 'building', 'arena stadium casino residential tower obj import upload multi cell'],
     ['building-site-pick', 'Edit building site cells', 'Building Design', 'building', 'footprint multiple cells parcels'],
     ['replace-model', 'Import OBJ', 'Building Design', 'building', 'replace upload custom mesh'],
@@ -2714,7 +2872,8 @@ async function run(model, partition, arenaText, decks) {
   for (const [name, [label]] of Object.entries(fillFields)) {
     const keywords = name === 'turn' ? 'rotation orientation' : name === 'density' ? 'number count segmentation'
       : name === 'roofStyle' ? 'flowing form canopy ridge crest saddle organic top' : name === 'roofFlow' ? 'roof flow amplitude variation'
-        : name === 'detail' ? 'block low poly six faces vertices roof corners' : '';
+        : name === 'detail' ? 'block low poly six faces vertices roof corners'
+          : ['podium', 'podiumHeight', 'openingWidth', 'openingTurn', 'openingShift'].includes(name) ? 'opening ground lifted interior exterior underpass route' : '';
     searchItems.push(['rule-fields-' + name, label, 'Site or program', 'rules', keywords]);
     searchItems.push(['fill-fields-' + name, label, 'Selected parcel', 'parcels', keywords]);
   }

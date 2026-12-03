@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-export const podiumKinds = { solid: 'Solid base', columns: 'Open column podium', diagrid: 'Open diagrid podium' };
+export const podiumKinds = { solid: 'Solid base', columns: 'Open column podium', diagrid: 'Open diagrid podium', passage: 'Through passage' };
 export const screenKinds = { none: 'No screen', shade: 'Shade fins', perforated: 'Perforated panels', view: 'Viewing gaps' };
 
 const cube = [
@@ -42,7 +42,7 @@ export function tectonicMesh(form, sample, pathIsClear) {
     mesh.indices.push(...faces.map(index => index + offset));
   }
 
-  if (podium !== 'solid') {
+  if (podium === 'columns' || podium === 'diagrid') {
     const supports = [];
     const inside = point => contains(polygon, point) && !holes.some(hole => contains(hole, point));
     const clear = (a, b) => [0, .33, .66, 1].every(t => inside({x:a.x+(b.x-a.x)*t,z:a.z+(b.z-a.z)*t})
@@ -83,8 +83,9 @@ export function tectonicMesh(form, sample, pathIsClear) {
       const p = edge.point(at, .05);
       const half = (1 - openness / 100) / (2 * bays);
       if ([edge.point(at - half, .05), p, edge.point(at + half, .05)].some(point => !pathIsClear(point.x, point.z))) continue;
-      const base = podium === 'solid' ? y + .2 : sample(p.x, p.z, ground) + .2;
-      const height = podium === 'solid' ? Math.min(4.8, form.height * .65) : y - base;
+      const onUpperForm = podium === 'solid' || podium === 'passage';
+      const base = onUpperForm ? y + .2 : sample(p.x, p.z, ground) + .2;
+      const height = onUpperForm ? Math.min(4.8, form.height * .65) : y - base;
       const width = edge.length / bays * (1 - openness / 100);
       if (screen === 'perforated') {
         box(p.x, base + height * .16, p.z, width, height * .32, .16, rotation);

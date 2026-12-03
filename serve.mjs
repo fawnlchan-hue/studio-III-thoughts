@@ -17,6 +17,8 @@ const files = {
   '/fauna.mjs': 'fauna.mjs',
   '/people.mjs': 'people.mjs',
   '/parks.mjs': 'parks.mjs',
+  '/park-landscape.mjs': 'park-landscape.mjs',
+  '/network-ground.mjs': 'network-ground.mjs',
   '/tectonics.mjs': 'tectonics.mjs',
   '/network-decks.mjs': 'network-decks.mjs',
   '/parcel-migration.mjs': 'parcel-migration.mjs',
