@@ -54,8 +54,8 @@ After replacing the Maya export, regenerate the path-bounded plan cells with Pyt
 
 The script subtracts the projected blue, light-blue and white path materials from colored land, removes overlapping copies, and keeps each connected piece with at least 5 m² of plan area. Runtime polygon offsets and clipping use the vendored Clipper 6.4.2 module under its Boost licence.
 
-The 3D decks use the supplied `Networks_Layered.obj`. Regenerate the compact deck geometry after an OBJ revision with:
+The 3D decks use the supplied `Network_Smooth.obj`. Regenerate the compact deck geometry after an OBJ revision with:
 
-    node tools/prepare_network.mjs path/to/Networks_Layered.obj data/networks-layered.json
+    node tools/prepare_network.mjs path/to/Network_Smooth.obj data/networks-layered.json
 
 The browser renderer uses [Three.js r187](https://github.com/mrdoob/three.js), OrbitControls and OBJLoader, vendored under the included MIT licence.
