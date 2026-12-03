@@ -168,9 +168,11 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
     repaint();
     wakeFauna();
   }
-  function setCourtyardPaths(paths) {
+  function setStudyPaths(paths, lanes) {
     if (!people) return;
-    people.setCourtyards(paths);
+    people.setStudyPaths(paths, lanes);
+    renderer.domElement.dataset.parkWalkers = people.group.userData.parkWalkers;
+    renderer.domElement.dataset.mobility = people.group.userData.mobility.join(', ');
     people.step(wildlifeTime, false);
     repaint();
   }
@@ -347,7 +349,7 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
   }
 
   return {
-    meshes, bounds, apply, select, setView, exportObj, showFauna, showPeople, setCourtyardPaths, cameraState, restoreCamera,
+    meshes, bounds, apply, select, setView, exportObj, showFauna, showPeople, setStudyPaths, cameraState, restoreCamera,
     setStudyObjects(objects) {
       studyObjects?.removeFromParent();
       studyObjects = objects;
