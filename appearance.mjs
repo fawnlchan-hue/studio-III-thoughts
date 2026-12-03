@@ -47,6 +47,13 @@ export function planPaint(appearance,family,id) {
   return item.texture==='solid'?item.color:'url(#style-'+family+'-'+id+')';
 }
 
+export function mobilityHue(color) {
+  const tint = new THREE.Color(color);
+  const { h, s, l } = tint.getHSL({}, THREE.SRGBColorSpace);
+  const lightness = l < .72 ? l + .037 : l - .045;
+  return '#' + tint.setHSL(h - .035, s, lightness, THREE.SRGBColorSpace).getHexString();
+}
+
 const textures3d = new Map();
 
 export const glazingRepeat = { bays: 8, floors: 8, bayWidth: 2.45, floorHeight: 3.3 };

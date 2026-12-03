@@ -2,10 +2,10 @@ import * as THREE from 'three';
 import { OBJLoader } from './vendor/OBJLoader.js';
 import { createViewport, groups } from './model-view.mjs';
 import { blockFaces, buildCells, generateMassing, layeredPodium, projectedFootprint, pathOracle, mergeAcrossPath, mergeDefaults, refineRoof } from './cell-massing.mjs';
-import { apartmentGlazing, glazingRepeat, makeAppearance, pathRoles, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
+import { apartmentGlazing, glazingRepeat, makeAppearance, mobilityHue, pathRoles, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
 import { addParkObjects, generatePark, parkDefaults, parkFeatureRing, parkLabels, parkPalette, parkPlanSymbols, parkSurfaces, parkThemes } from './parks.mjs';
 import { parkPassages, trailDistance, walkwayMesh } from './park-landscape.mjs';
-import { buildMobilityLanes, mobilityDefaults, mobilityPaint } from './mobility-lanes.mjs';
+import { buildMobilityLanes, mobilityDefaults } from './mobility-lanes.mjs';
 import { deckGround, deckGroundPalette } from './network-ground.mjs';
 import { podiumKinds, screenKinds, tectonicMesh } from './tectonics.mjs';
 import { thickenDeck } from './network-decks.mjs';
@@ -512,7 +512,7 @@ function readStudy(value, cells, legacyCenters, partition) {
 }
 
 
-async function run(model, partition, arenaText, decks, mobilityTracks) {
+async function run(model, partition, arenaText, decks, mobilityLayout) {
   const cells = buildCells(partition);
   const nearRiver = riverProximity(model, cells);
   const legacyCenters = new Map();
@@ -536,11 +536,15 @@ async function run(model, partition, arenaText, decks, mobilityTracks) {
   ] });
   const deckGrade = terrainSampler({ objects: deckSurfaces.map(object => ({ ...object, group: 'terrain' })) });
   const tierGrades = new Map(deckSurfaces.map((object, i) => [decks[i].tier, terrainSampler({ objects: [{ ...object, group: 'terrain' }] })]));
+  const mobilityDeck = decks.find(layer => layer.tier === 'high');
   let laneCache;
   function mobility() {
     const { enabled, width } = state.mobility;
-    if (!enabled || !mobilityTracks.length || !tierGrades.has('high')) return null;
-    if (laneCache?.width !== width) laneCache = { width, ...buildMobilityLanes(mobilityTracks, width, tierGrades.get('high')) };
+    if (!enabled || !mobilityLayout?.branches?.length || !mobilityDeck) return null;
+    if (laneCache?.width !== width) {
+      laneCache = buildMobilityLanes(mobilityLayout, width, tierGrades.get('high'), mobilityDeck);
+      laneCache.width = width;
+    }
     return laneCache;
   }
   const samplePath = (x, z, fallback) => deckGrade(x, z) ?? legacyPathGrade(x, z, fallback);
@@ -614,7 +618,8 @@ async function run(model, partition, arenaText, decks, mobilityTracks) {
   const arena = parseBuildingObj(arenaText);
   const assets = new Map();
   const cellGraphics = new Map();
-  const networkBase = Object.entries(pathRoles).map(([name, tier]) => [ringPath(partition.paths[name].flat()), tier]);
+  const blueOutline = mobilityDeck && mobilityLayout?.outline ? ringPath(mobilityLayout.outline) : null;
+  const networkBase = Object.entries(pathRoles).map(([name, tier]) => [tier === 'high' && blueOutline ? blueOutline : ringPath(partition.paths[name].flat()), tier]);
   const riverBase = meshDrawing(model.objects.filter(object => object.group === 'river'));
   const named = [...cells].map(([id, cell]) => [id, cell.label]);
   options($('cell'), named, 'Choose a cell');
@@ -1570,12 +1575,14 @@ async function run(model, partition, arenaText, decks, mobilityTracks) {
     svgGroup('river')?.append(svg('path', { d: riverBase, fill: '#c6d7d9' }));
     const guide = svgGroup('guide');
     if (guide) for (const [d, tier] of networkBase) guide.append(svg('path', { d, fill: planPaint(state.appearance, 'paths', tier), 'fill-rule': 'evenodd' }));
-    if (guide) for (const line of mobility()?.lanes ?? []) {
-      const points = outline(line);
-      guide.append(svg('polyline', { points, fill: 'none', stroke: mobilityPaint.lane, 'stroke-width': state.mobility.width,
-        'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'pointer-events': 'none', 'data-mobility-lane': '' }));
-      guide.append(svg('polyline', { points, fill: 'none', stroke: mobilityPaint.marking, 'stroke-width': .16,
-        'stroke-dasharray': '1.5 3', 'pointer-events': 'none' }));
+    const band = guide && mobility();
+    if (band) {
+      band.planPath ??= ringPath(band.rings.map(ring => ring.map(p => p.map(value => value.toFixed(2)))));
+      const mask = svg('clipPath', { id: 'mobility-deck-clip' });
+      mask.append(svg('path', { d: blueOutline, 'clip-rule': 'evenodd' }));
+      guide.append(mask);
+      guide.append(svg('path', { d: band.planPath, fill: mobilityHue(state.appearance.paths.high.color), 'fill-rule': 'nonzero',
+        'clip-path': 'url(#mobility-deck-clip)', 'pointer-events': 'none', 'data-mobility-lane': '' }));
     }
     const parcels = svgGroup('cells', { stroke: '#b4a8ac', 'stroke-width': '0.55', 'stroke-linejoin': 'round' });
     if (parcels) {
@@ -1872,7 +1879,7 @@ async function run(model, partition, arenaText, decks, mobilityTracks) {
       mesh.userData.studyMaterial = true;
       currentGroup.add(mesh);
     }
-    for (const surface of mobility3D?.surfaces ?? []) addSurface(surface, mobilityPaint[surface.kind], false, surface.kind === 'marking' ? 5 : 3);
+    if (mobility3D) addSurface(mobility3D.surface, mobilityHue(state.appearance.paths.high.color), false, 3);
     if (visible('deckGround')) {
       const { inherited, traced } = terrainConnections();
       for (const part of visible('network') ? inherited : []) {
@@ -2217,7 +2224,8 @@ async function run(model, partition, arenaText, decks, mobilityTracks) {
       if (!decks.length) for (const pieces of Object.values(partition.paths)) for (const rings of pieces) {
         for (const ring of rings) trace(ring, 'network', (x,z) => samplePath(x,z,0));
       }
-      for (const surface of mobility()?.surfaces ?? []) addMesh(surface.positions, surface.indices, 'network');
+      const band = mobility();
+      if (band) for (const ring of band.rings) trace(ring, 'network', (x, z) => samplePath(x, z, 0) + .035);
       if (state.context3D.deckGround) for (const part of terrainConnections().inherited) addMesh(part.positions, part.indices, 'network');
     }
     if (spec.layers.routes) for (const {a,b,tier} of graph.guides) {
@@ -3202,7 +3210,7 @@ try {
     fetch(new URL('./data/path-cells.json', import.meta.url)),
     fetch(new URL('./data/arena.obj', import.meta.url)),
     fetch(new URL('./data/networks-layered.json', import.meta.url)).then(response => response.ok ? response.json() : []).catch(() => []),
-    fetch(new URL('./data/micromobility.json', import.meta.url)).then(response => response.ok ? response.json() : []).catch(() => []),
+    fetch(new URL('./data/micromobility.json', import.meta.url)).then(response => response.ok ? response.json() : null).catch(() => null),
   ]);
   if (!model.ok || !partition.ok || !arena.ok) throw new Error('The path, cell, or arena data could not load.');
   await run(await model.json(), await partition.json(), await arena.text(), decks, mobility);
