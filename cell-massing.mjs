@@ -381,8 +381,11 @@ export function generateMassing(cell, config, sample, palette) {
     const roofAt = roofField(config, basis, bounds, localBounds([polygon.outer], basis), nominal, height);
     for (const loop of loops) for (const point of loop) point.roof = roofAt?.(point) ?? height;
     result.builtArea += area;
-    result.masses.push({ x, z, y: grade, height: Math.max(roofAt?.({ x, z }) ?? height, ...loops.flat().map(point => point.roof)),
-      polygon: outline, holes: loops.slice(1), roofAt, color: palette[config.use][1], faceted: config.detail === 'faceted' });
+    const podium = config.podium ?? 'solid';
+    const lift = podium === 'solid' ? 0 : config.podiumHeight;
+    result.masses.push({ x, z, y: grade + lift, ground: grade, height: Math.max(roofAt?.({ x, z }) ?? height, ...loops.flat().map(point => point.roof)),
+      polygon: outline, holes: loops.slice(1), roofAt, color: palette[config.use][1], faceted: config.detail === 'faceted',
+      podium, screen: config.screen, openness: config.openness });
   }
   if (!result.masses.length && split) return generateMassing(cell, { ...config, split: 'continuous', envelope: 'contour' }, sample, palette);
   return result;
@@ -437,7 +440,7 @@ export function pathOracle(partition) {
   };
 }
 
-export const mergeDefaults = { width: 9, clearance: 4.5, roofDepth: 3, landing: 3 };
+export const mergeDefaults = { width: 9, clearance: 4.5, roofDepth: 3, landing: 3, surface: 'mapped' };
 
 function frontage(forms) {
   return forms.flatMap(form => form.polygon.flatMap((point, index) => {
@@ -481,7 +484,10 @@ export function mergeAcrossPath(formsA, formsB, config, onPath, grade) {
     }
     if (crossing < Math.max(1, Math.floor(steps * .22))) continue;
     encounteredPath = true;
-    const y = Math.max(...ground) + config.clearance;
+    const pathY = Math.max(...ground);
+    const podium = [a.form.podium, b.form.podium].some(type => type === 'columns' || type === 'diagrid');
+    const level = (config.surface ?? 'mapped') !== 'mapped' || podium ? Math.max(a.form.y, b.form.y) : -Infinity;
+    const y = Math.max(pathY + config.clearance, level);
     if (y + config.roofDepth > Math.min(roofY(a), roofY(b)) + .1) continue;
     const doesLand = (form, x, z) => contains(outerRing(form.polygon), x, z)
       && !form.holes.some(hole => contains(outerRing(hole), x, z));
@@ -502,7 +508,7 @@ export function mergeAcrossPath(formsA, formsB, config, onPath, grade) {
           roof: config.roofDepth });
       }
     }
-    return { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2, y, polygon, holes: [], distance, color: a.form.color, faceted };
+    return { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2, y, polygon, holes: [], distance, clearance: y - pathY, color: a.form.color, faceted };
   }
   return { error: encounteredPath
     ? 'The span needs room to land and roofs above the passage. Try lower clearance, less overlap, or taller forms.'

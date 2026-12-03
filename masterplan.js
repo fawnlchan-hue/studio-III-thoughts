@@ -4,6 +4,7 @@ import { createViewport, groups } from './model-view.mjs';
 import { buildCells, generateMassing, pathOracle, mergeAcrossPath, mergeDefaults, refineRoof } from './cell-massing.mjs';
 import { makeAppearance, pathRoles, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
 import { addParkObjects, generatePark, parkFeatureRing, parkLabels, parkPalette, parkPlanSymbols, parkSurfaces, parkThemes } from './parks.mjs';
+import { podiumKinds, screenKinds, tectonicMesh } from './tectonics.mjs';
 import {
   tiers, profiles, destinationUses, parcelUses, landmarks, fillDefaults, landmarkDefaults, meters,
   tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
@@ -35,6 +36,10 @@ const fillFields = {
   roofFlow: ['Roof relief', 0, 100, 5, '%'],
   roofTwist: ['Roof twist', -100, 100, 5, '%'],
   heightVariation: ['Height variation', 0, 100, 5, '%'],
+  screen: ['Edge screen', screenKinds],
+  openness: ['Screen openness', 15, 85, 5, '%'],
+  podium: ['Ground condition', podiumKinds],
+  podiumHeight: ['Podium height', 2.5, 12, .25, ' m'],
 };
 const subdivisionSettings = new Set(['density', 'turn', 'bend', 'seam', 'pieceRoundness', 'diversity']);
 const placementFields = {
@@ -45,8 +50,12 @@ const placementFields = {
   heightScale: ['Form height', 35, 220, 1, '%'],
   x: ['Offset X', -120, 120, 1, ' m'],
   z: ['Offset Z', -120, 120, 1, ' m'],
-  ground: ['Ground condition', {terrain:'At highest grade', center:'At center grade', plinth:'Raised plinth', recessed:'Recessed base'}],
+  ground: ['Ground condition', {terrain:'At highest grade', center:'At center grade', plinth:'Raised plinth', recessed:'Recessed base',
+    columns:podiumKinds.columns, diagrid:podiumKinds.diagrid}],
   baseShift: ['Base adjustment', -12, 15, .25, ' m'],
+  podiumHeight: ['Podium height', 2.5, 12, .25, ' m'],
+  screen: ['Edge screen', screenKinds],
+  openness: ['Screen openness', 15, 85, 5, '%'],
   entrance: ['Entrance bearing', -180, 180, 1, '°'],
   forecourt: ['Forecourt depth', 0, 45, 1, ' m'],
   frontage: ['Forecourt width', 2, 60, 1, ' m'],
@@ -60,6 +69,7 @@ const groundFields = {
   shiftZ: ['Plan shift Z', -100, 100, 1, ' m'],
 };
 const mergeFields = {
+  surface: ['Clearance measured from', {mapped:'Mapped Maya paths',high:'High study paths',moderate:'Moderate study paths',low:'Low study paths'}],
   width: ['Span width', 3, 30, .5, ' m'],
   clearance: ['Passage clearance', 2.5, 12, .25, ' m'],
   roofDepth: ['Connecting mass depth', 1.5, 10, .5, ' m'],
@@ -134,7 +144,7 @@ function bindFields(container, fields, callback, live = true) {
   const controls = {};
   const show = {};
   let section = container;
-  const sections = fields === fillFields ? { envelope: 'Boundary & fill', split: 'Subdivision', height: 'Height' }
+  const sections = fields === fillFields ? { envelope: 'Boundary & fill', split: 'Subdivision', height: 'Height', screen: 'Tectonic intent' }
     : fields === placementFields ? { rotation: 'Position & form', ground: 'Ground', entrance: 'Pedestrian approach' } : {};
   for (const [name, [label, values, max, step, suffix]] of Object.entries(fields)) {
     if (sections[name]) {
@@ -173,7 +183,8 @@ function bindFields(container, fields, callback, live = true) {
     }
     row.append(control);
     section.append(row);
-    if (['courtDepth', 'moduleCourtDepth', 'roofFlow', 'roofTwist'].includes(name) || subdivisionSettings.has(name)) show[name] = row;
+    if (['courtDepth', 'moduleCourtDepth', 'roofFlow', 'roofTwist', 'podiumHeight', 'openness'].includes(name)
+      || subdivisionSettings.has(name)) show[name] = row;
   }
   return values => {
     for (const [name, update] of Object.entries(controls)) update(values[name]);
@@ -181,7 +192,8 @@ function bindFields(container, fields, callback, live = true) {
       row.hidden = name === 'courtDepth' ? !['cell', 'both'].includes(values.courtyards)
         : name === 'moduleCourtDepth' ? !['modules', 'both'].includes(values.courtyards)
           : name === 'roofFlow' || name === 'roofTwist' ? values.roofStyle === 'level'
-            : values.split === 'continuous' && values.envelope !== 'clusters';
+            : name === 'podiumHeight' ? !['columns', 'diagrid'].includes(values.podium ?? values.ground)
+              : name === 'openness' ? values.screen === 'none' : values.split === 'continuous' && values.envelope !== 'clusters';
     }
   };
 }
@@ -379,7 +391,10 @@ function readStudy(value, cells, legacyCenters) {
       if (pairs.has(key)) continue;
       pairs.add(key);
       const merge = { a: item.a, b: item.b };
-      for (const [name, [, min, max]] of Object.entries(mergeFields)) merge[name] = bound(item[name], min, max, mergeDefaults[name]);
+      for (const [name, [, min, max]] of Object.entries(mergeFields)) {
+        merge[name] = typeof min === 'number' ? bound(item[name], min, max, mergeDefaults[name])
+          : Object.hasOwn(min, item[name]) ? item[name] : mergeDefaults[name];
+      }
       result.merges.push(merge);
     }
   }
@@ -573,8 +588,9 @@ async function run(model, partition, arenaText) {
     const polygon = footprint(x, z, w, d, rotation);
     const grade = sample(x, z, cell.y);
     const foundation = groundBase(sample, cell, x, z, polygon);
+    const podium = ['columns', 'diagrid'].includes(config.ground) ? config.ground : 'solid';
     const y = (config.ground === 'center' || config.ground === 'recessed' ? grade : foundation)
-      + config.baseShift + (config.ground === 'plinth' ? 1.2 : config.ground === 'recessed' ? -1.2 : 0);
+      + config.baseShift + (podium !== 'solid' ? config.podiumHeight : config.ground === 'plinth' ? 1.2 : config.ground === 'recessed' ? -1.2 : 0);
     const bearing = THREE.MathUtils.degToRad(config.entrance);
     const sideX = Math.sin(bearing), sideZ = Math.cos(bearing);
     const distance = Math.min(w / (2 * Math.abs(sideX)), d / (2 * Math.abs(sideZ)));
@@ -609,7 +625,8 @@ async function run(model, partition, arenaText) {
     }
     const entranceGrade = sample(entrance.x, entrance.z, cell.y);
     const site = buildingSite(id, config.siteCells);
-    return { id, x, z, y, grade, entranceGrade, w, d, height, polygon, rotation, scaleVector, asset, entrance, node, plaza, pathEntry,
+    return { id, x, z, y, grade, ground:grade, podium, screen:config.screen, openness:config.openness,
+      entranceGrade, w, d, height, polygon, rotation, scaleVector, asset, entrance, node, plaza, pathEntry,
       plinth:config.ground === 'plinth' ? Math.max(0,y - Math.min(grade,foundation)) : 0,
       fit: fits(site, polygon), plazaFits: !plaza.length || fits(site, plaza), label: buildingName(config), color: info[1] };
   }
@@ -832,7 +849,7 @@ async function run(model, partition, arenaText) {
     if (!selected) return;
     fillDraft[name] = value;
     saveWorkspace();
-    if (['envelope', 'split', 'courtyards', 'roofStyle'].includes(name)) showFill(effectiveRules(selected, fillDraft));
+    if (['envelope', 'split', 'courtyards', 'roofStyle', 'podium', 'screen'].includes(name)) showFill(effectiveRules(selected, fillDraft));
     if (hasMassing(selected)) {
       state.fills[selected] = { ...fillDraft };
       refresh(true);
@@ -898,7 +915,7 @@ async function run(model, partition, arenaText) {
     const scope = $('rule-scope').value;
     const rules = scope === 'site' ? state.site.rules : (state.programRules[scope] ??= {});
     rules[name] = value;
-    if (['envelope', 'split', 'courtyards', 'roofStyle'].includes(name)) updateRules();
+    if (['envelope', 'split', 'courtyards', 'roofStyle', 'podium', 'screen'].includes(name)) updateRules();
     refresh(true);
   }, false);
   const riverField = document.createElement('div');
@@ -939,10 +956,11 @@ async function run(model, partition, arenaText) {
     const button = $('merge-apply');
     button.textContent = pickingMerge ? 'Cancel merge' : 'Merge cells';
     button.setAttribute('aria-pressed', pickingMerge);
-    $('merge-info').textContent = pickingMerge
+    const missingGuide = pickingMerge && mergeDraft.surface !== 'mapped' && !graph.guides.some(guide => guide.tier === mergeDraft.surface);
+    $('merge-info').textContent = missingGuide ? 'Trace a path on the chosen layer to set the passage level.' : pickingMerge
       ? mergeTargets.size ? 'Click a highlighted cell to join it.' : checkingNeighbors ? 'Finding nearby cells…' : 'No nearby cells fit these span settings.'
       : span?.error ?? (span
-        ? Math.round(span.distance) + ' m crossing · ' + Number(activeMerge.clearance.toFixed(2)) + ' m clear above the path.'
+        ? Math.round(span.distance) + ' m crossing · ' + Number(span.clearance.toFixed(2)) + ' m clear above the path.'
         : '');
   }
 
@@ -1054,7 +1072,27 @@ async function run(model, partition, arenaText) {
   }
 
   function computeSpan(pair, formsA = displayed.get(pair.a), formsB = displayed.get(pair.b)) {
-    return mergeAcrossPath(formsA, formsB, pair, onPath, (x, z) => samplePath(x, z, 0));
+    const tier = pair.surface ?? 'mapped';
+    if (tier === 'mapped') return mergeAcrossPath(formsA, formsB, pair, onPath, (x, z) => samplePath(x, z, 0));
+    if (!graph.guides.some(guide => guide.tier === tier)) return { error: 'Trace a path on the chosen layer to set the passage level.' };
+    return mergeAcrossPath(formsA, formsB, pair, (x, z) => onStudyPath(x, z, tier),
+      (x, z) => groundLevel(graph.grounds[tier], x, z, sample));
+  }
+
+  function onStudyPath(x, z, tier, margin = 0) {
+    for (const guide of graph.guides) {
+      if (tier && guide.tier !== tier) continue;
+      const width = graph.grounds[guide.tier].width / 2 + margin;
+      const { a, b } = guide;
+      const dx = b.x - a.x, dz = b.z - a.z;
+      const fraction = Math.min(1, Math.max(0, ((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz || 1)));
+      if (Math.hypot(x - a.x - dx * fraction, z - a.z - dz * fraction) <= width) return true;
+    }
+    return false;
+  }
+
+  function studyStructure(form) {
+    return tectonicMesh(form, sample, (x, z) => !onPath(x, z) && !onStudyPath(x, z, null, .35));
   }
 
   function updateRules() {
@@ -1499,6 +1537,16 @@ async function run(model, partition, arenaText) {
       });
     }
     currentGroup = new THREE.Group();
+    const structure = new Map();
+    function addStructure(form, color) {
+      const part = studyStructure(form);
+      if (!part.indices.length) return;
+      if (!structure.has(color)) structure.set(color, { positions: [], indices: [] });
+      const mesh = structure.get(color);
+      const offset = mesh.positions.length / 3;
+      for (const position of part.positions) mesh.positions.push(position);
+      for (const index of part.indices) mesh.indices.push(index + offset);
+    }
     for (const [id, cell] of state.context3D.parcels ? cells : []) {
       if (!groundGeometry.has(id)) {
         const rings = cell.rings.map(ring => ring.map(([x, z]) => new THREE.Vector2(x, z)));
@@ -1525,7 +1573,11 @@ async function run(model, partition, arenaText) {
       parent.add(mesh);
     };
     if (state.context3D.generated) {
-      for (const [id, forms] of displayed) for (const form of forms) addSoftMass(form, currentGroup, state.appearance.programs[cellUse(id)]);
+      for (const [id, forms] of displayed) for (const form of forms) {
+        const style = state.appearance.programs[cellUse(id)];
+        addSoftMass(form, currentGroup, style);
+        addStructure(form, style.color);
+      }
       for (const span of spans) if (!span.error) addSoftMass(span, currentGroup, state.appearance.programs[cellUse(span.config.a)]);
       const byKind = new Map();
       for (const park of displayedParks.values()) for (const surface of parkSurfaces(park, sample)) {
@@ -1567,6 +1619,7 @@ async function run(model, partition, arenaText) {
         addSoftMass({ x: 0, y: 0, z: 0, color: item.color, polygon, holes: [] }, pivot, state.appearance.programs[cellUse(id)]);
       }
       currentGroup.add(pivot);
+      addStructure(item, state.appearance.programs[cellUse(id)].color);
       if (item.plinth > .05) {
         const base = new THREE.Mesh(new THREE.BoxGeometry(item.w*.76,item.plinth,item.d*.76),new THREE.MeshLambertMaterial({color:'#927e78'}));
         base.position.set(item.x,item.y-item.plinth/2,item.z);base.rotation.y=item.rotation;
@@ -1587,6 +1640,15 @@ async function run(model, partition, arenaText) {
       currentGroup.add(marker);
       const target=item.node??item.pathEntry;
       if (target && state.context3D.routes) addPath({ ...item.entrance, y: item.y }, target, '#f1c77a');
+    }
+    for (const [color, { positions, indices }] of structure) {
+      const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geometry.setIndex(indices);
+      geometry.computeVertexNormals();
+      const tone = new THREE.Color(color).lerp(new THREE.Color('#eadccb'), .25);
+      const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color: tone, side: THREE.DoubleSide, flatShading: true }));
+      mesh.userData = { studyGeometry: true, studyMaterial: true };
+      currentGroup.add(mesh);
     }
     for (const { a, b, tier } of state.context3D.routes ? graph.guides : []) {
       if (!graph.grounds[tier].visible) continue;
@@ -1686,7 +1748,8 @@ async function run(model, partition, arenaText) {
     spans = state.merges.map(config => {
       const a = displayed.has(config.a) ? massingCache.get(config.a).key : '';
       const b = displayed.has(config.b) ? massingCache.get(config.b).key : '';
-      const key = JSON.stringify([config, a, b]);
+      const layer = config.surface && config.surface !== 'mapped' ? config.surface : null;
+      const key = JSON.stringify([config, a, b, layer && [graph.grounds[layer], graph.guides.filter(guide => guide.tier === layer)]]);
       if (!spanCache.has(key)) {
         if (spanCache.size > 70) spanCache.clear();
         spanCache.set(key, computeSpan(config));
@@ -1783,6 +1846,10 @@ async function run(model, partition, arenaText) {
       addMesh(positions, geometry.index.array, group);
       geometry.dispose();
     }
+    function structure(item, group) {
+      const { positions, indices } = studyStructure(item);
+      if (indices.length) addMesh(positions, indices, group);
+    }
     for (const object of model.objects) {
       const group = ({river:'terrain',terrain:'terrain',context:'context',massing:'massing',detail:'detail'})[object.group];
       if (group && spec.layers[group]) addMesh(object.positions, object.parts.flatMap(part => part.triangles), group);
@@ -1797,12 +1864,16 @@ async function run(model, partition, arenaText) {
       trace([[a.x,a.z],[b.x,b.z]], 'routes', (x,z) => groundLevel(graph.grounds[tier],x,z,sample), false);
     }
     if (spec.layers.study) {
-      for (const forms of displayed.values()) for (const item of forms) solid(item, 'study');
+      for (const forms of displayed.values()) for (const item of forms) {
+        solid(item, 'study');
+        structure(item, 'study');
+      }
       for (const item of spans) if (!item.error) solid(item, 'study');
       for (const park of displayedParks.values()) for (const { positions, indices } of parkSurfaces(park, sample)) addMesh(positions, indices, 'study');
     }
     if (spec.layers.landmarks) for (const [id, config] of Object.entries(state.placed)) {
       const item = placementFor(id, config);
+      structure(item, 'landmarks');
       if (!item.asset) {
         const polygon = item.polygon.map(point => ({...point,roof:item.height}));
         solid({...item,polygon,holes:[]},'landmarks');

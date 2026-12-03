@@ -17,6 +17,7 @@ const files = {
   '/fauna.mjs': 'fauna.mjs',
   '/people.mjs': 'people.mjs',
   '/parks.mjs': 'parks.mjs',
+  '/tectonics.mjs': 'tectonics.mjs',
   '/vendor/clipper.mjs': 'vendor/clipper.mjs',
   '/data/path-cells.json': 'data/path-cells.json',
   '/data/arena.obj': 'data/arena.obj',
