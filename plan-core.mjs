@@ -40,20 +40,26 @@ export function buildLayeredNetwork(network, terrain) {
   }
   const edges = [];
   const guides = [];
+  function aboveGrade(a, b) {
+    const x = (a.x + b.x) / 2, z = (a.z + b.z) / 2;
+    return (a.y + b.y) / 2 - terrain(x, z, 0) >= 2;
+  }
   for (const [index, edge] of network.edges.entries()) {
     const a = portFor(edge.a, edge.tier), b = portFor(edge.b, edge.tier);
     if (!a || !b) continue;
     const distance = meters(a, b);
     const steps = Math.max(1, Math.ceil(distance / 8));
-    let length = 0, previous = a;
+    let length = 0, raised = 0, previous = a;
     for (let i = 1; i <= steps; i++) {
       const fraction = i / steps;
       const x = a.x + (b.x - a.x) * fraction, z = a.z + (b.z - a.z) * fraction;
       const y = groundLevel(grounds[edge.tier], x, z, terrain);
-      length += Math.hypot(meters(previous, { x, z }), y - previous.y);
+      const step = Math.hypot(meters(previous, { x, z }), y - previous.y);
+      length += step;
+      if (aboveGrade(previous, { x, z, y })) raised += step;
       previous = { x, z, y };
     }
-    if (grounds[edge.tier].walkable) edges.push({ a: a.id, b: b.id, tier: edge.tier, length });
+    if (grounds[edge.tier].walkable) edges.push({ a: a.id, b: b.id, tier: edge.tier, length, raised });
     guides.push({ a, b, tier: edge.tier, index });
   }
   for (const node of network.nodes) if (!byNode.has(node.id) && node.tier && Object.hasOwn(tiers, node.tier)) portFor(node.id, node.tier);
@@ -65,7 +71,10 @@ export function buildLayeredNetwork(network, terrain) {
     const valid = kind !== 'direct' || (run <= 2 && rise <= .6);
     const record = { a, b, kind, run, rise, valid, automatic };
     connections.push(record);
-    if (valid && grounds[a.tier].walkable && grounds[b.tier].walkable) edges.push({ a: a.id, b: b.id, kind, length: Math.hypot(run, rise) });
+    if (valid && grounds[a.tier].walkable && grounds[b.tier].walkable) {
+      const length = Math.hypot(run, rise);
+      edges.push({ a: a.id, b: b.id, kind, length, raised: kind === 'bridge' && aboveGrade(a, b) ? length : 0 });
+    }
   }
   for (const [id, branches] of byNode) {
     if (network.separate?.[id]) continue;
@@ -89,6 +98,7 @@ export const uses = {
   public: ['Green / public space', '#795861'],
 };
 export const parcelUses = { ...uses, unassigned: ['Unclassified', '#aaa19d'] };
+export const destinationUses = { ...uses, culture: ['Culture / community', '#b06032'] };
 export const landmarks = {
   arena: ['Arena', '#b87451', 80, 111, 24],
   casino: ['Casino', '#ab5b82', 50, 45, 14],
@@ -201,16 +211,18 @@ export function groundBase(sample, cell, x, z, polygon) {
   return Math.max(...points.map(point => sample(point.x, point.z, cell.y)));
 }
 
-export function route(network, from, to, profile) {
+export function route(network, from, to, profile, priority = 'profile') {
   const nodes = new Map(network.nodes.map(node => [node.id, node]));
   if (!nodes.has(from) || !nodes.has(to)) return null;
   const adjacent = new Map(network.nodes.map(node => [node.id, []]));
   for (const edge of network.edges) {
     const length = edge.length ?? meters(nodes.get(edge.a), nodes.get(edge.b));
+    const raised = edge.raised ?? 0;
     const factor = edge.kind === 'stairs' ? (profile === 'event' ? 1.45 : 1.2) : profiles[profile][edge.tier] ?? 1;
-    const cost = length * factor;
-    adjacent.get(edge.a).push({ id: edge.b, cost, length, tier: edge.tier, kind: edge.kind });
-    adjacent.get(edge.b).push({ id: edge.a, cost, length, tier: edge.tier, kind: edge.kind });
+    const cost = priority === 'profile' ? length * factor : priority === 'elevated' ? length - raised * .66 : length;
+    const info = { cost, length, raised, tier: edge.tier, kind: edge.kind };
+    adjacent.get(edge.a).push({ id: edge.b, ...info });
+    adjacent.get(edge.b).push({ id: edge.a, ...info });
   }
   const best = new Map([[from, 0]]);
   const previous = new Map();
@@ -231,14 +243,15 @@ export function route(network, from, to, profile) {
   const paths = { high: 0, moderate: 0, low: 0 };
   const transfers = [];
   const points = [nodes.get(to)];
-  let length = 0;
+  let length = 0, raised = 0;
   for (let id = to; id !== from;) {
     const edge = previous.get(id);
     length += edge.length;
+    raised += edge.raised;
     if (edge.tier) paths[edge.tier] += edge.length;
     if (edge.kind) transfers.unshift(edge.kind);
     id = edge.from;
     points.unshift(nodes.get(id));
   }
-  return { points, paths, length, transfers, cost: best.get(to) };
+  return { points, paths, length, raised, transfers, cost: best.get(to) };
 }

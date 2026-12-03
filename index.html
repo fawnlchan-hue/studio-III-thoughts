@@ -177,13 +177,20 @@
           <label for="to">Destination</label><select id="to"></select>
           <div class="actions"><button id="test-walk" class="primary">Test route</button><button id="clear-walk">Clear test</button></div>
           <p id="test-result" role="status" class="hint">Trace connected paths to compare walks.</p>
+          <div id="route-options" hidden>
+            <table><caption>Compare route options</caption>
+              <thead><tr><th scope="col">Route</th><th scope="col">Walk</th><th scope="col">Above grade</th><th scope="col">Stops</th></tr></thead>
+              <tbody id="route-options-rows"></tbody>
+            </table>
+            <p id="route-options-note" class="hint"></p>
+          </div>
           <div id="walk-comparison" hidden>
             <table><caption>Compare the same trip</caption>
               <thead><tr><th scope="col">Pedestrian</th><th scope="col">Walk</th><th scope="col">High tier</th><th scope="col">Detour</th></tr></thead>
               <tbody id="comparison-rows"></tbody>
             </table>
           </div>
-          <p class="hint">Profiles weight the route hierarchy differently. Distances are plan-based and do not predict crowd capacity.</p>
+          <p class="hint">Pedestrian profiles weight the route hierarchy differently. Walk lengths follow the paths and transfers in 3D.</p>
         </details>
       </div>
       <section class="legend-panel"><h2>Parcel programs</h2><ul id="plan-legend"></ul></section>

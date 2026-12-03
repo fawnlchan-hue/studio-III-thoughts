@@ -5,7 +5,7 @@ import { buildCells, generateMassing, pathOracle, mergeAcrossPath, mergeDefaults
 import { makeAppearance, pathRoles, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
 import { addParkObjects, generatePark, parkFeatureRing, parkLabels, parkPalette, parkPlanSymbols, parkSurfaces, parkThemes } from './parks.mjs';
 import {
-  tiers, profiles, uses, parcelUses, landmarks, fillDefaults, landmarkDefaults, meters,
+  tiers, profiles, destinationUses, parcelUses, landmarks, fillDefaults, landmarkDefaults, meters,
   tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
   trianglesOf, terrainSampler, riverProximity, footprint, fits, groundBase, route,
 } from './plan-core.mjs';
@@ -67,6 +67,8 @@ const mergeFields = {
 };
 const drawingLayers = { river: 'River', guide: 'Maya network guide', cells: 'Parcel boundaries', massing: 'Proposed massing', merges: 'Overhead merges', envelopes: 'Parent form outlines', routes: 'Route hierarchy', test: 'Tested walk', notes: 'Callouts' };
 const profileLabels = { resident: 'Resident', visitor: 'Visitor', event: 'Event crowd' };
+const walkPriorities = { direct: 'Direct', elevated: 'Elevated walk', public: 'Via public stops' };
+const publicStopTypes = new Set(['public', 'amenities', 'culture']);
 const sceneLayers = [
   ['show-activity', 'activity', 'People & animals'],
   ['show-terrain', 'terrain', 'Terrain'], ['show-river', 'river', 'River'],
@@ -261,7 +263,7 @@ function readStudy(value, cells, legacyCenters) {
   const used = new Set();
   result.nodes = value.nodes.filter(node => pointValid(node) && Number.isSafeInteger(node.id) && node.id > 0 && !used.has(node.id) && used.add(node.id)).map(node => ({
     x: node.x, z: node.z, id: node.id, name: String(node.name ?? '').slice(0, 60),
-    use: Object.hasOwn(uses, node.use) ? node.use : '',
+    use: Object.hasOwn(destinationUses, node.use) ? node.use : '',
     tier: Object.hasOwn(tiers, node.tier) ? node.tier : 'high',
   }));
   result.edges = value.edges.filter(edge => edge && used.has(edge.a) && used.has(edge.b) && edge.a !== edge.b && Object.hasOwn(tiers, edge.tier))
@@ -389,7 +391,8 @@ function readStudy(value, cells, legacyCenters) {
     const raw = value.walk.to;
     const target = raw.startsWith('landmark:') && moved.has(raw.slice(9)) ? 'landmark:' + moved.get(raw.slice(9)) : raw;
     if (used.has(Number(target)) || portKeys.has(target) || (target.startsWith('landmark:') && Object.hasOwn(result.placed, target.slice(9)))) {
-      result.walk = { from: String(value.walk.from), to: target, profile: value.walk.profile };
+      result.walk = { from: String(value.walk.from), to: target, profile: value.walk.profile,
+        priority: Object.hasOwn(walkPriorities, value.walk.priority) ? value.walk.priority : 'profile' };
     }
   }
   return result;
@@ -441,6 +444,7 @@ async function run(model, partition, arenaText) {
   let edgeSelection = null;
   let addingNote = false;
   let walk = state.walk;
+  let cachedWalkOptions;
   let view3D, frame3D = 'project';
   let savedCamera;
   let sheets;
@@ -476,7 +480,7 @@ async function run(model, partition, arenaText) {
   options($('tier'), tierItems);
   options($('ground-tier'), tierItems);
   options($('transfer-kind'), Object.entries(connectorKinds));
-  options($('destination-use'), Object.entries(uses).map(([id, item]) => [id, item[0]]), 'Junction');
+  options($('destination-use'), Object.entries(destinationUses).map(([id, item]) => [id, item[0]]), 'Junction');
   const programItems = Object.entries(parcelUses).map(([id, item]) => [id, item[0]]);
   options($('appearance-texture'), Object.entries(textures));
   options($('cell-use'), programItems);
@@ -1101,19 +1105,71 @@ async function run(model, partition, arenaText) {
     saveWorkspace();
   }
 
-  function computeWalk(test = walk) {
-    if (!test) return null;
+  function walkEndpoints(test) {
     const target = test.to.startsWith('landmark:') ? test.to.slice(9) : '';
     const landmark = target && state.placed[target] ? placementFor(target, state.placed[target]) : null;
     const resolve = key => graph.ports.has(key) ? [graph.ports.get(key)] : graph.byNode.get(Number(key)) ?? [];
     const starts = resolve(test.from), ends = target ? (landmark?.node ? [landmark.node] : []) : resolve(test.to);
+    return { starts, ends, landmark };
+  }
+
+  function shortestWalk(starts, ends, profile, priority) {
     let result = null;
     for (const start of starts) {
       for (const end of ends) {
-        const candidate = route(graph, start.id, end.id, test.profile);
+        const candidate = route(graph, start.id, end.id, profile, priority);
         if (candidate && (!result || candidate.cost < result.cost)) result = candidate;
       }
     }
+    return result;
+  }
+
+  function publicStops(points) {
+    const endpoints = new Set([points[0].node, points.at(-1).node]);
+    const stops = new Map();
+    for (const point of points) {
+      if (point.name && publicStopTypes.has(point.use) && !endpoints.has(point.node)) stops.set(point.node, point);
+    }
+    return [...stops.values()];
+  }
+
+  function walkOptions(test) {
+    const key = [test.from, test.to, test.profile].join('/');
+    if (cachedWalkOptions?.key === key && cachedWalkOptions.graph === graph) return cachedWalkOptions.options;
+    const { starts, ends, landmark } = walkEndpoints(test);
+    const direct = shortestWalk(starts, ends, test.profile, 'direct');
+    const elevated = shortestWalk(starts, ends, test.profile, 'elevated');
+    const endpoints = new Set([...starts, ...ends].map(point => point.node));
+    let via = direct && publicStops(direct.points).length ? direct : null;
+    let count = via ? publicStops(via.points).length : 0;
+    if (direct) for (const stop of graph.nodes) {
+      if (!stop.name || !publicStopTypes.has(stop.use) || endpoints.has(stop.node)) continue;
+      const first = shortestWalk(starts, [stop], test.profile, 'direct');
+      const last = shortestWalk([stop], ends, test.profile, 'direct');
+      if (!first || !last) continue;
+      const points = [...first.points, ...last.points.slice(1)];
+      if (new Set(points.map(point => point.id)).size !== points.length) continue;
+      const stops = publicStops(points).length;
+      const length = first.length + last.length;
+      if (stops < count || (stops === count && via && length >= via.length)) continue;
+      count = stops;
+      via = { points, length, raised: first.raised + last.raised, transfers: [...first.transfers, ...last.transfers],
+        paths: Object.fromEntries(Object.keys(tiers).map(tier => [tier, first.paths[tier] + last.paths[tier]])) };
+    }
+    const options = { direct: formatWalk(direct, landmark), elevated: formatWalk(elevated, landmark), public: formatWalk(via, landmark) };
+    if (direct && !via) options.public.message = 'No through route visits a named public or cultural stop.';
+    cachedWalkOptions = { key, graph, options };
+    return options;
+  }
+
+  function computeWalk(test = walk) {
+    if (!test) return null;
+    if (Object.hasOwn(walkPriorities, test.priority)) return walkOptions(test)[test.priority];
+    const { starts, ends, landmark } = walkEndpoints(test);
+    return formatWalk(shortestWalk(starts, ends, test.profile, 'profile'), landmark);
+  }
+
+  function formatWalk(result, landmark) {
     if (!result) return { message: 'No connected walk. Join the paths or attach the entrance to a connected junction.' };
     const points = [...result.points];
     const approach = landmark ? Math.hypot(meters(landmark.entrance, landmark.node), landmark.y - landmark.node.y) : 0;
@@ -1123,25 +1179,63 @@ async function run(model, partition, arenaText) {
     const detail = Object.entries(result.paths).filter(([, length]) => length > 0.01).map(([tier, length]) => tiers[tier].label + ' ' + Math.round(length) + ' m').join(' · ');
     const transitions = [...new Set(result.transfers)].map(kind => connectorKinds[kind]).join(', ');
     const detour = direct > 1 ? distance / direct : null;
-    return { points, distance, detour, high: result.paths.high, message: Math.round(distance) + ' m walk' + (detour ? ' · ' + detour.toFixed(2) + '× direct' : '') + (detail ? ' · ' + detail : '') + (transitions ? ' · ' + transitions : '') + (landmark ? ' · ' + Math.round(approach) + ' m approach' : '') };
+    const stops = publicStops(result.points);
+    return { points, stops, distance, detour, raised: result.raised, high: result.paths.high,
+      message: Math.round(distance) + ' m walk' + (detour ? ' · ' + detour.toFixed(2) + '× straight-line distance' : '')
+        + (detail ? ' · ' + detail : '') + (transitions ? ' · ' + transitions : '') + (landmark ? ' · ' + Math.round(approach) + ' m approach' : '')
+        + (stops.length ? ' · Via ' + stops.map(stop => stop.name).join(', ') : '') };
+  }
+
+  function compareRouteOptions() {
+    const options = walkOptions(walk);
+    const directPath = options.direct.points?.map(point => point.id).join('/');
+    const rows = Object.entries(walkPriorities).map(([id, label]) => {
+      const result = options[id];
+      const row = document.createElement('tr');
+      const title = document.createElement('th');
+      title.scope = 'row';
+      const button = Object.assign(document.createElement('button'), { type: 'button', textContent: label });
+      button.disabled = !result.points;
+      button.setAttribute('aria-pressed', id === walk.priority);
+      button.addEventListener('click', () => {
+        walk = state.walk = { ...walk, priority: id };
+        refresh(true);
+      });
+      title.append(button);
+      row.append(title);
+      const same = id !== 'direct' && result.points && result.points.map(point => point.id).join('/') === directPath;
+      const values = result.points ? [same ? 'Same as direct' : Math.round(result.distance) + ' m', Math.round(result.raised) + ' m', result.stops.length]
+        : ['—', '—', '—'];
+      for (const value of values) {
+        const item = document.createElement('td');
+        item.textContent = value;
+        row.append(item);
+      }
+      return row;
+    });
+    $('route-options-rows').replaceChildren(...rows);
+    $('route-options-note').textContent = !directPath ? 'Join the paths or attach the building entrance to the network.' : !options.public.points
+      ? 'Name a culture, public amenity, or green space junction on a through route to test a walk via it.' : 'Above grade counts path sections at least 2 m over the terrain.';
   }
 
   function compareWalks() {
     const comparison = $('walk-comparison');
     comparison.hidden = !walk;
+    $('route-options').hidden = !walk;
     if (!walk) return;
+    compareRouteOptions();
     const rows = [];
     for (const [profile, label] of Object.entries(profileLabels)) {
-      const result = computeWalk({ ...walk, profile });
+      const result = computeWalk({ ...walk, profile, priority: 'profile' });
       const row = document.createElement('tr');
       const title = document.createElement('th');
       title.scope = 'row';
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = label;
-      button.setAttribute('aria-pressed', profile === walk.profile);
+      button.setAttribute('aria-pressed', profile === walk.profile && (!walk.priority || walk.priority === 'profile'));
       button.addEventListener('click', () => {
-        walk = state.walk = { ...walk, profile };
+        walk = state.walk = { ...walk, profile, priority: 'profile' };
         $('profile').value = profile;
         refresh(true);
       });
@@ -1268,7 +1362,12 @@ async function run(model, partition, arenaText) {
     }
     const result = computeWalk();
     $('test-result').textContent = result?.message ?? 'Trace connected paths to compare walks.';
-    if (result?.points) svgGroup('test')?.append(svg('polyline', { points: outline(result.points), fill: 'none', stroke: '#dc951c', 'stroke-width': 3.4, 'stroke-linejoin': 'round', 'stroke-dasharray': '4 2' }));
+    if (result?.points) {
+      const test = svgGroup('test');
+      test?.append(svg('polyline', { points: outline(result.points), fill: 'none', stroke: '#dc951c', 'stroke-width': 3.4, 'stroke-linejoin': 'round', 'stroke-dasharray': '4 2' }));
+      for (const stop of result.stops) test?.append(svg('circle', { cx: stop.x, cy: stop.z, r: 4.6, fill: 'none', stroke: '#944320',
+        'stroke-width': 1.4, 'data-walk-stop': stop.node, 'pointer-events': 'none' }));
+    }
     if (routes) {
       const drawn = new Set();
       for (const node of graph.nodes) {
@@ -1276,7 +1375,7 @@ async function run(model, partition, arenaText) {
         const signature = node.node + '/' + XY(node);
         if (drawn.has(signature)) continue;
         drawn.add(signature);
-        routes.append(svg('circle', { cx: node.x, cy: node.z, r: tail === node.node ? 4.4 : 2.8, fill: uses[node.use]?.[1] ?? '#fffdfa', stroke: '#403243', 'stroke-width': '.8', 'data-node': node.node }));
+        routes.append(svg('circle', { cx: node.x, cy: node.z, r: tail === node.node ? 4.4 : 2.8, fill: destinationUses[node.use]?.[1] ?? '#fffdfa', stroke: '#403243', 'stroke-width': '.8', 'data-node': node.node }));
         if (node.name) routes.append(svg('text', { x: node.x + 5, y: node.z - 4, 'font-size': 5.5, 'font-family': 'sans-serif', fill: '#332533', stroke: '#fffdfa', 'stroke-width': 1.2, 'paint-order': 'stroke', 'pointer-events': 'none' }, node.name));
       }
     }
@@ -2309,7 +2408,7 @@ async function run(model, partition, arenaText) {
       $('test-result').textContent = 'Choose a start and destination.';
       return;
     }
-    walk = state.walk = { from: $('from').value, to: $('to').value, profile: $('profile').value };
+    walk = state.walk = { from: $('from').value, to: $('to').value, profile: $('profile').value, priority: 'profile' };
     refresh(true);
   });
   $('clear-walk').addEventListener('click', () => { walk = state.walk = null; refresh(true); });
@@ -2447,6 +2546,7 @@ async function run(model, partition, arenaText) {
     ['transfer-kind', 'Network transfer', 'Network', 'network', 'stairs bridge ramp integration connection'],
     ['separate-junction', 'Separate a junction', 'Network', 'network', 'unlinked crossing grade isolate'],
     ['profile', 'Compare pedestrians', 'Network', 'network', 'resident visitor event crowd testing route access'],
+    ['test-walk', 'Compare route options', 'Network', 'network', 'direct shortest elevated culture community public stops connect enhance integrate'],
     ['sheet-title', 'Drawing title', 'Drawing', 'drawing', 'sheet presentation'],
     ['note', 'Drawing callout', 'Drawing', 'drawing', 'label annotations'],
     ['export-svg', 'Export SVG', 'Drawing', 'drawing', 'vector plan download'],

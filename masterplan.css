@@ -55,11 +55,11 @@
 #plan-legend li { display: flex; align-items: center; gap: 6px; font-size: .8125rem; }
 #park-legend-items { display:flex; flex-wrap:wrap; list-style:none; padding:0; gap:6px 12px; font-size:.8125rem; }
 #park-legend-items li { display:flex; align-items:center; gap:5px; }
-#walk-comparison { overflow-x: auto; }
-#walk-comparison table { border-collapse: collapse; width: 100%; font-size: .8rem; }
-#walk-comparison caption { text-align: left; font-weight: 650; padding: 6px 0; }
-#walk-comparison th, #walk-comparison td { text-align: left; padding: 5px 4px; border-bottom: 1px solid var(--line); }
-#walk-comparison th button { font-size: .8rem; text-align: left; padding: 3px 5px; }
+#route-options, #walk-comparison { overflow-x: auto; }
+:is(#route-options, #walk-comparison) table { border-collapse: collapse; width: 100%; font-size: .8rem; }
+:is(#route-options, #walk-comparison) caption { text-align: left; font-weight: 650; padding: 6px 0; }
+:is(#route-options, #walk-comparison) :is(th, td) { text-align: left; padding: 5px 4px; border-bottom: 1px solid var(--line); }
+:is(#route-options, #walk-comparison) th button { font-size: .8rem; text-align: left; padding: 3px 5px; }
 .cell-merges { list-style:none; padding:0; margin:0; }
 .cell-merges li { display:flex; align-items:baseline; gap:5px; padding:4px 0; }
 .cell-merges li button:first-child { flex:1; text-align:left; }
