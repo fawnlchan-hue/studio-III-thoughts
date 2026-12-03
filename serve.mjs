@@ -19,6 +19,7 @@ const files = {
   '/parks.mjs': 'parks.mjs',
   '/tectonics.mjs': 'tectonics.mjs',
   '/network-decks.mjs': 'network-decks.mjs',
+  '/parcel-migration.mjs': 'parcel-migration.mjs',
   '/vendor/clipper.mjs': 'vendor/clipper.mjs',
   '/data/path-cells.json': 'data/path-cells.json',
   '/data/networks-layered.json': 'data/networks-layered.json',

@@ -34,7 +34,7 @@ Open **Masterplan** from the masthead for district-scale work.
 - **Appearance → Path hierarchy** adjusts the thickness and 3D visibility of each imported network deck. The deck grows down from the OBJ's walking surface. Set its thickness to zero for a surface-only view, or use **Scene layers → Network decks** to toggle the full network.
 - A refresh on the same browser restores the working study, selected cell, open inspector sections, plan extent and 3D camera. **Save study** downloads a portable copy of the design settings and imported files.
 
-Parcel categories are inferred from the four Maya parcel material colours and the Phase 2 diagrams. Edit any classification in **Parcel program**.
+The parcel layout comes from `Parcels_Separated.obj`. Its material slots map to the app's four programs. `lambert8SG` is Commercial, `lambert9SG` is Public amenities, `lambert10SG` is Residential, and `lambert11SG` is Green / public space. Edit any classification in **Parcel program**.
 
 ## Maya conversion
 
@@ -57,6 +57,12 @@ After replacing the Maya export, regenerate the path-bounded plan cells with Pyt
     python tools/build_cells.py data/west-village.json data/path-cells.json
 
 The script subtracts the projected blue, light-blue and white path materials from colored land, removes overlapping copies, and keeps each connected piece with at least 5 m² of plan area. Runtime polygon offsets and clipping use the vendored Clipper 6.4.2 module under its Boost licence.
+
+Import a named, material-assigned parcel OBJ against the previous parcel snapshot. The converter uses the flat plan geometry, samples the site terrain in 3D, and records overlapping old and new parcels so the app can carry over saved studies.
+
+    node tools/import_parcels.mjs path/to/Parcels_Separated.obj path/to/previous-path-cells.json data/west-village.json data/path-cells.json
+
+After the parcel update, **Previous parcel study** downloads the earlier study from browsers that had saved one. It retains edits tied to parcels omitted from the new source.
 
 The 3D decks use the supplied `Network_Smooth.obj`. Regenerate the compact deck geometry after an OBJ revision with:
 

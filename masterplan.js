@@ -6,6 +6,7 @@ import { makeAppearance, pathRoles, textures, patternDefinitions, planPaint, tex
 import { addParkObjects, generatePark, parkFeatureRing, parkLabels, parkPalette, parkPlanSymbols, parkSurfaces, parkThemes } from './parks.mjs';
 import { podiumKinds, screenKinds, tectonicMesh } from './tectonics.mjs';
 import { thickenDeck } from './network-decks.mjs';
+import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
 import {
   tiers, profiles, destinationUses, parcelUses, landmarks, fillDefaults, landmarkDefaults, meters,
   tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
@@ -92,8 +93,8 @@ const sceneLayers = [
 const activityLayers = new Set(['figures', 'people', 'fauna']);
 const readSceneLayers = source => Object.fromEntries(sceneLayers.map(([, key]) => [key, source?.[key] !== false]));
 
-function blankStudy() {
-  return { version: 2, fills: {}, placed: {}, merges: [], nodes: [], edges: [], grounds: {}, links: [], separate: {}, notes: [], assets: {}, walk: null,
+function blankStudy(parcelRevision) {
+  return { version: 2, parcelRevision, fills: {}, placed: {}, merges: [], nodes: [], edges: [], grounds: {}, links: [], separate: {}, notes: [], assets: {}, walk: null,
     context3D: readSceneLayers(), appearance: makeAppearance(),
     site: { enabled: false, rules: {}, riverGradient: 0 }, programRules: {}, classifications: {}, excluded: {}, drawing: {
     title: 'West Village · Ground connections',
@@ -277,9 +278,11 @@ const pointValid = point => Number.isFinite(point?.x) && Number.isFinite(point?.
 const bound = (value, min, max, fallback) => Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
 const nameOf = node => node.name || 'Junction ' + (node.node ?? node.id);
 
-function readStudy(value, cells, legacyCenters) {
+function readStudy(value, cells, legacyCenters, partition) {
   if (![1, 2].includes(value?.version) || !Array.isArray(value.nodes) || !Array.isArray(value.edges)) throw new Error('Choose a West Village masterplan study.');
-  const result = blankStudy();
+  const relocated = partition.previousCells && value.parcelRevision !== partition.parcelRevision;
+  if (relocated) value = migrateParcelStudy(value, cells, partition.previousCells, legacyCenters);
+  const result = blankStudy(partition.parcelRevision);
   const used = new Set();
   result.nodes = value.nodes.filter(node => pointValid(node) && Number.isSafeInteger(node.id) && node.id > 0 && !used.has(node.id) && used.add(node.id)).map(node => ({
     x: node.x, z: node.z, id: node.id, name: String(node.name ?? '').slice(0, 60),
@@ -369,7 +372,7 @@ function readStudy(value, cells, legacyCenters) {
     }
     next.connection = used.has(Number(placed.connection)) || portKeys.has(placed.connection) ? String(placed.connection) : '';
     let target = cells.get(id);
-    if (value.version === 1 && legacyCenters.has(id)) {
+    if (value.version === 1 && !relocated && legacyCenters.has(id)) {
       const old = legacyCenters.get(id);
       const world = { x: old.x + next.x, z: old.z + next.z };
       target = [...cells.values()].find(cell => cell.source === id && cell.inCell(world.x, world.z)) ?? target;
@@ -452,11 +455,24 @@ async function run(model, partition, arenaText, decks) {
     for (const ring of patch) for (const [i,a] of ring.entries()) bankEdges.push({a,b:ring[(i+1)%ring.length],tier});
   }
   const database = await loadDatabase().catch(() => null);
-  let state = blankStudy();
+  let state = blankStudy(partition.parcelRevision);
+  const backupKey = 'before-parcels:' + partition.parcelRevision;
+  let sessionBackup;
   if (database) {
     try {
       const saved = await withStudy(database, 'readonly', store => store.get('active'));
-      if (saved) state = readStudy(saved, cells, legacyCenters);
+      if (saved) state = readStudy(saved, cells, legacyCenters, partition);
+      let backedUp = partition.previousCells && await withStudy(database, 'readonly', store => store.getKey(backupKey)).catch(() => null);
+      const hasParcelEdits = saved && (['fills', 'excluded', 'classifications', 'placed'].some(key => Object.keys(saved[key] ?? {}).length) || saved.merges?.length);
+      if (partition.previousCells && !backedUp && hasParcelEdits && saved.parcelRevision !== partition.parcelRevision) {
+        try {
+          await withStudy(database, 'readwrite', store => store.add(saved, backupKey));
+          backedUp = true;
+        } catch {
+          sessionBackup = saved;
+        }
+      }
+      $('save-previous-parcels').hidden = !backedUp && !sessionBackup;
     } catch {
       $('status').textContent = 'Saved study could not be read.';
     }
@@ -554,7 +570,7 @@ async function run(model, partition, arenaText, decks) {
     ));
     try {
       localStorage.setItem(key + '.workspace', JSON.stringify({
-        mode, tool, view, selected, frame, frame3D, camera: savedCamera, inputs, details, drawingTab,
+        mode, tool, view, selected, frame, frame3D, camera: savedCamera, inputs, details, drawingTab, parcelRevision: partition.parcelRevision,
         fillDraft, mergeDraft, mergeNeighbor: activeMerge && (activeMerge.a === selected ? activeMerge.b : activeMerge.a),
       }));
     } catch {}
@@ -2638,13 +2654,17 @@ async function run(model, partition, arenaText, decks) {
   });
 
   $('save').addEventListener('click', () => download(JSON.stringify(state), 'application/json', 'west-village-masterplan.json'));
+  $('save-previous-parcels').addEventListener('click', async () => {
+    const previous = sessionBackup ?? await withStudy(database, 'readonly', store => store.get(backupKey)).catch(() => null);
+    if (previous) download(JSON.stringify(previous), 'application/json', 'west-village-previous-parcel-study.json');
+  });
   $('open').addEventListener('click', () => $('open-file').click());
   $('open-file').addEventListener('change', async event => {
     const file = event.target.files[0];
     event.target.value = '';
     if (!file) return;
     try {
-      state = readStudy(JSON.parse(await file.text()), cells, legacyCenters);
+      state = readStudy(JSON.parse(await file.text()), cells, legacyCenters, partition);
       closeBuildingPicker();
       assets.clear();
       edgeSelection = null;
@@ -2801,7 +2821,8 @@ async function run(model, partition, arenaText, decks) {
   updateRules();
   updateGround();
   updateAppearance();
-  selectCell(restored.selected);
+  const previousWorkspace = restored.parcelRevision !== partition.parcelRevision ? partition.previousCells : null;
+  selectCell(parcelTargets(restored.selected, cells, previousWorkspace)[0]?.[0]);
   restoreWalkControls();
   for (const id of workspaceInputs) {
     const value = restored.inputs?.[id];
@@ -2815,8 +2836,9 @@ async function run(model, partition, arenaText, decks) {
     fillDraft = { ...fillDraft, ...restored.fillDraft };
     showFill(effectiveRules(selected, fillDraft));
   }
+  const restoredNeighbor = parcelTargets(restored.mergeNeighbor, cells, previousWorkspace)[0]?.[0];
   const restoredMerge = state.merges.find(pair =>
-    (pair.a === selected && pair.b === restored.mergeNeighbor) || (pair.b === selected && pair.a === restored.mergeNeighbor));
+    (pair.a === selected && pair.b === restoredNeighbor) || (pair.b === selected && pair.a === restoredNeighbor));
   if (restoredMerge) loadMerge(restoredMerge);
   if (selected) renderMerges();
   if (selected && restored.mergeDraft) {
