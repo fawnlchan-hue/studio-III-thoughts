@@ -172,7 +172,9 @@ export function mountSheets(stage, controls, snapshot){
   const status=document.createElement('p');
   status.className='hint'; status.setAttribute('role','status');
   let drawing, pending=0, timer, dragging;
-  const worker=new Worker(new URL('./sheet-geometry.mjs',import.meta.url),{type:'module'});
+  const workerUrl=new URL('./sheet-geometry.mjs',import.meta.url);
+  workerUrl.search=new URL(import.meta.url).search;
+  const worker=new Worker(workerUrl,{type:'module'});
   const draw=()=>{if(drawing)stage.replaceChildren(sheetSvg(drawing,settings.current));};
   function project(){
     clearTimeout(timer);

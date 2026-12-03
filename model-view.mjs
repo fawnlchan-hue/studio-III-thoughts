@@ -189,16 +189,24 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
   function restoreCamera(saved) {
     const validPoint = point => Array.isArray(point) && point.length === 3 && point.every(Number.isFinite);
     if (!validPoint(saved?.position) || !validPoint(saved.target)
-      || !Number.isFinite(saved.size) || saved.size <= 0 || !Number.isFinite(saved.zoom) || saved.zoom <= 0) return;
+      || !Number.isFinite(saved.size) || saved.size <= 0 || !Number.isFinite(saved.zoom)
+      || saved.zoom < controls.minZoom || saved.zoom > controls.maxZoom) return false;
+    const position = new THREE.Vector3().fromArray(saved.position);
+    const target = new THREE.Vector3().fromArray(saved.target);
+    const distance = position.distanceTo(target);
+    const span = bounds.getSize(new THREE.Vector3()).length();
+    if (distance < .01 || distance > camera.far * .9 || saved.size > span * 20
+      || !bounds.clone().expandByScalar(span * .25).containsPoint(target)) return false;
     if (['axo', 'plan', 'elevation'].includes(saved.view)) view = saved.view;
     if (['project', 'site'].includes(saved.frame)) frame = saved.frame;
     size = saved.size;
     camera.zoom = saved.zoom;
-    camera.position.fromArray(saved.position);
-    controls.target.fromArray(saved.target);
+    camera.position.copy(position);
+    controls.target.copy(target);
     camera.lookAt(controls.target);
     resize();
     controls.update();
+    return true;
   }
 
   function resize() {
@@ -216,6 +224,7 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
     wakeFauna();
   }
   new ResizeObserver(resize).observe(stage);
+  renderer.domElement.addEventListener('webglcontextrestored', resize);
 
   function setView(nextView, nextFrame = frame, focusBox) {
     view = nextView;

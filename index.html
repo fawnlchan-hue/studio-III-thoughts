@@ -4,8 +4,6 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mega Fawna's Studio III | West Village</title>
 <link rel="stylesheet" href="./model.css"><link rel="stylesheet" href="./masterplan.css"><link rel="stylesheet" href="./brand.css">
-<script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script>
-<script type="module" src="./masterplan.js"></script>
 </head>
 <body>
 <header class="masthead">
@@ -29,6 +27,10 @@
       <ul id="settings-results" hidden></ul>
     </div>
   </div>
+  <p id="studio-opening" class="studio-notice" role="status">Opening Studio…</p>
+  <div id="studio-recovery" class="studio-notice" hidden role="alert">
+    <span>Studio couldn’t finish loading.</span> <button type="button" id="restart-studio">Reload Studio</button>
+  </div>
   <div class="plan-workspace">
     <section class="map-panel" aria-label="Masterplan viewport">
       <div class="viewbar">
@@ -46,6 +48,7 @@
           <div id="model-layer-options" aria-label="3D scene layers"></div>
         </details>
       </div>
+      <p id="view-notice" class="studio-notice" role="status" hidden></p>
       <div id="plan-stage"><svg id="map" xmlns="http://www.w3.org/2000/svg" aria-label="Interactive West Village plan"></svg></div>
       <div id="sheet-stage" hidden aria-label="Architectural drawing sheet"></div>
       <div id="studio-stage" hidden aria-label="Drawing Studio">
@@ -236,5 +239,39 @@
   </div>
   <footer><span>West Village · Maya-derived parcel geometry</span><span id="status" role="status">Loading study…</span></footer>
 </main>
+<script>
+  (function () {
+    const revision = Date.now().toString(36);
+    const fresh = path => path + '?studio=' + revision;
+    const modules = [
+      'appearance', 'cell-massing', 'drawing-sheets', 'fauna', 'mobility-lanes', 'model-view', 'network-decks', 'network-ground',
+      'parcel-migration', 'park-landscape', 'parks', 'people', 'plan-core', 'site-grading', 'tectonics'
+    ];
+    const imports = { three: './vendor/three.module.js' };
+    for (const name of modules) {
+      const path = './' + name + '.mjs';
+      imports[path] = fresh(path);
+    }
+    const map = Object.assign(document.createElement('script'), { type: 'importmap', textContent: JSON.stringify({ imports }) });
+    document.head.append(map);
+    const opening = document.getElementById('studio-opening');
+    const controls = document.querySelectorAll('.workspace-tabs, .files, .mode-bar, .plan-workspace');
+    for (const region of controls) region.inert = true;
+    document.getElementById('restart-studio').addEventListener('click', () => {
+      const url = new URL(location.href);
+      url.searchParams.set('reload', Date.now().toString(36));
+      location.replace(url.href);
+    });
+    import(fresh('./masterplan.js')).then(() => {
+      opening.hidden = true;
+      for (const region of controls) region.inert = false;
+    }).catch(error => {
+      opening.hidden = true;
+      document.getElementById('studio-recovery').hidden = false;
+      document.getElementById('status').textContent = 'Studio could not load';
+      console.error(error);
+    });
+  }());
+</script>
 </body>
 </html>

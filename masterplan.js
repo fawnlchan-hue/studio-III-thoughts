@@ -647,7 +647,8 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
   const mergeTargets = new Map();
   let mergeOverlay;
   let spans = [];
-  const arena = parseBuildingObj(arenaText);
+  const arena = arenaText ? parseBuildingObj(arenaText) : null;
+  $('use-arena').disabled = !arena;
   const assets = new Map();
   const cellGraphics = new Map();
   const blueOutline = mobilityDeck && mobilityLayout?.outline ? ringPath(mobilityLayout.outline) : null;
@@ -1344,7 +1345,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     $('grading-reach-value').textContent = reach + '%';
   }
 
-  function gradeSite() {
+  function* gradeSite() {
     const { enabled, rise, reach, parcels } = state.grading;
     const eligible = enabled ? [...cells.keys()].filter(id => !(hasMassing(id) && effectiveRules(id).layout === 'park')) : [];
     const next = JSON.stringify([enabled, rise, reach, parcels, eligible, parkNetworkKey]);
@@ -1383,6 +1384,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
         const parts = gradeZones.get(id).flatMap(zone => cutGradingZone(zone, masks));
         const grade = combinedGrade(parts.map(zone => gradeParcel(zone, { rise, reach, mode: parcels[id] }, context)).filter(Boolean));
         if (grade) parcelGrades.set(id, grade);
+        yield;
       }
     }
     const landings = [...parcelGrades.values()].reduce((count, grade) => count + grade.entries.length, 0);
@@ -2202,10 +2204,10 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     view3D.setStudyObjects(currentGroup);
   }
 
-  function refresh(persist = false) {
+  function* prepareDesign() {
     graph = buildLayeredNetwork(state, sample);
     parkNetworkKey = JSON.stringify([graph.guides, graph.grounds, Object.values(state.appearance.paths).map(path => path.thickness)]);
-    gradeSite();
+    yield* gradeSite();
     displayed = new Map();
     displayedParks = new Map();
     for (const [id, cell] of cells) {
@@ -2216,14 +2218,15 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
         const key = [config.parkTheme, config.parkDensity, seed, ...Object.keys(parkFields).map(name => config[name]), parkNetworkKey, gradingRevision].join('/');
         if (parkCache.get(id)?.key !== key) parkCache.set(id, { key, ...generatePark(cell, config, seed, parkContext) });
         displayedParks.set(id, parkCache.get(id));
-        continue;
+      } else {
+        const grade = parcelGrades.get(id);
+        const key = JSON.stringify(config) + (grade ? '/grade/' + gradingRevision : '');
+        if (massingCache.get(id)?.key !== key) massingCache.set(id, { key, ...generateMassing(cell, { ...config, followGround: Boolean(grade) },
+          (x, z, fallback) => parcelGround(id, x, z, fallback), parcelUses) });
+        const { masses } = massingCache.get(id);
+        if (masses.length) displayed.set(id, masses);
       }
-      const grade = parcelGrades.get(id);
-      const key = JSON.stringify(config) + (grade ? '/grade/' + gradingRevision : '');
-      if (massingCache.get(id)?.key !== key) massingCache.set(id, { key, ...generateMassing(cell, { ...config, followGround: Boolean(grade) },
-        (x, z, fallback) => parcelGround(id, x, z, fallback), parcelUses) });
-      const { masses } = massingCache.get(id);
-      if (masses.length) displayed.set(id, masses);
+      yield;
     }
     const nextParkKey = [...displayedParks].map(([id, park]) => id + '/' + park.key).join('|');
     if (nextParkKey !== parkLinkKey) {
@@ -2241,6 +2244,16 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       }
       return { ...spanCache.get(key), config };
     });
+  }
+
+  function refresh(persist = false) {
+    if (restoring) return;
+    for (const _ of prepareDesign()) { /* Apply interactive edits as one update. */ }
+    renderDesign();
+    if (persist) stash();
+  }
+
+  function renderDesign() {
     updateCell();
     if (selected) { updateMergeStatus(); renderMerges(); }
     draw();
@@ -2255,11 +2268,11 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       + (displayedParks.size ? ' · ' + displayedParks.size + ' parks' : '')
       + (parkLinks.length ? ' · ' + parkLinks.length + ' park underpasses' : '')
       + (tight ? ' · ' + tight + ' with no fit' : '') + ' · ' + Object.keys(state.placed).length + ' landmarks';
-    if (persist) stash();
   }
 
   function setView(next) {
     if (next === '3d') cancelMergePick();
+    $('view-notice').hidden = true;
     view = next;
     $('plan-stage').hidden = view !== 'plan' || (mode === 'drawing' && drawingTab !== 'diagram');
     $('stage').hidden = view !== '3d';
@@ -2281,14 +2294,16 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
             onCameraChange(camera) { savedCamera = camera; saveWorkspace(); },
             onMiss() { if (tool === 'parcels' && selected) selectCell(''); },
           });
-        } catch {
-          $('status').textContent = '3D preview needs WebGL 2.';
+        } catch (error) {
+          $('stage').querySelector('canvas')?.remove();
           setView('plan');
+          $('view-notice').textContent = 'The 3D renderer could not start. Choose 3D to retry.';
+          $('view-notice').hidden = false;
+          console.error(error);
           return;
         }
       }
-      if (savedCamera) view3D.restoreCamera(savedCamera);
-      else view3D.setView('axo', frame3D);
+      if (!view3D.restoreCamera(savedCamera)) view3D.setView('axo', frame3D);
       rebuild3D();
     }
     saveWorkspace();
@@ -3349,6 +3364,14 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     mergeDraft = { ...mergeDraft, ...restored.mergeDraft };
     showMerge(mergeDraft);
   }
+  $('studio-opening').textContent = 'Preparing the model…';
+  let frameBudget = performance.now();
+  for (const _ of prepareDesign()) {
+    if (performance.now() - frameBudget < 24) continue;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    frameBudget = performance.now();
+  }
+  renderDesign();
   document.querySelector('[data-tool="' + (['parcels', 'rules', 'network', 'appearance'].includes(restored.tool) ? restored.tool : 'parcels') + '"]').click();
   const entry = new URLSearchParams(location.search);
   drawingTab = ['diagram','sheets','studio'].includes(restored.drawingTab) ? restored.drawingTab : 'studio';
@@ -3364,18 +3387,19 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
   $('status').textContent = database ? 'Masterplan ready' : 'Masterplan ready · download studies to save';
 }
 
-try {
-  const [model, partition, arena, decks, mobility, grades] = await Promise.all([
-    fetch(new URL('./data/west-village.json', import.meta.url)),
-    fetch(new URL('./data/path-cells.json', import.meta.url)),
-    fetch(new URL('./data/arena.obj', import.meta.url)),
-    fetch(new URL('./data/networks-layered.json', import.meta.url)).then(response => response.ok ? response.json() : []).catch(() => []),
-    fetch(new URL('./data/micromobility.json', import.meta.url)).then(response => response.ok ? response.json() : null).catch(() => null),
-    fetch(new URL('./data/grading-areas.json', import.meta.url)).then(response => response.ok ? response.json() : null).catch(() => null),
-  ]);
-  if (!model.ok || !partition.ok || !arena.ok) throw new Error('The path, cell, or arena data could not load.');
-  await run(await model.json(), await partition.json(), await arena.text(), decks, mobility, grades);
-} catch (error) {
-  $('status').textContent = error.message;
-  console.error(error);
+async function loadStudioData(file, format = 'json') {
+  const url = new URL('./data/' + file, import.meta.url);
+  const response = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(30000) });
+  if (!response.ok) throw new Error('Studio could not load ' + file + ' (' + response.status + ').');
+  return response[format]();
 }
+
+const [model, partition, arena, decks, mobility, grades] = await Promise.all([
+  loadStudioData('west-village.json'),
+  loadStudioData('path-cells.json'),
+  loadStudioData('arena.obj', 'text').catch(() => ''),
+  loadStudioData('networks-layered.json').catch(() => []),
+  loadStudioData('micromobility.json').catch(() => null),
+  loadStudioData('grading-areas.json').catch(() => null),
+]);
+await run(model, partition, arena, decks, mobility, grades);
