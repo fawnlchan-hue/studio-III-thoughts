@@ -24,9 +24,9 @@ export function buildMobilityLanes(tracks, width, deckHeight) {
   }
   for (const track of tracks) {
     if (track.length < 2) continue;
-    const points = stations(track).map(p => ({ ...p, y: deckHeight(p.x, p.z) + .055 }));
+    const points = stations(track).map(p => ({ ...p, y: deckHeight(p.x, p.z) + .085 }));
     if (points.length < 2 || points.some(p => !Number.isFinite(p.y))) continue;
-    const drape = (x, z) => deckHeight(x, z) - .02;
+    const drape = (x, z) => deckHeight(x, z) + .01;
     const lane = walkwayMesh({ points, width, drape, flare: 0 }, 'lane');
     append(surfaces[0], lane);
     for (let i = 1; i < points.length; i += 3) {

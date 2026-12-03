@@ -114,6 +114,26 @@ export const fillDefaults = {
   height: 12, heightVariation: 16, depthProfile: 'crest', roofStyle: 'flowing', roofFlow: 60, roofTwist: 25,
   ...podiumDefaults, screen: 'none', openness: 55, podium: 'solid', openingWidth: 6, openingTurn: 0, openingShift: 0,
 };
+
+export const residentialTypes = {
+  general: ['General residential', {}],
+  apartments: ['High-rise apartments', { height: 46, heightVariation: 15, depthProfile: 'flat', roofFlow: 25,
+    split: 'balanced', density: 2, occupancy: 76, setback: 1, seam: 3, bend: 8, diversity: 10, pieceRoundness: 1.25 }],
+  row: ['Stacked row housing', { height: 11, heightVariation: 10, depthProfile: 'terrace', roofFlow: 35,
+    split: 'bands', density: 8, occupancy: 94, setback: 1, seam: .5, bend: 15, diversity: 5, pieceRoundness: .5 }],
+  detached: ['Single-detached homes', { height: 6, heightVariation: 10, depthProfile: 'flat', roofFlow: 35,
+    split: 'balanced', density: 6, occupancy: 85, setback: 1, seam: 2.75, bend: 8, diversity: 20, pieceRoundness: .75 }],
+};
+
+export function residentialRules(site, program, parcel) {
+  const programType = program?.residentialType ?? 'general';
+  const parcelType = parcel?.residentialType;
+  if (parcelType && parcelType !== programType) {
+    return { ...site, ...program, ...residentialTypes[parcelType]?.[1], ...parcel, residentialType: parcelType };
+  }
+  return { ...site, ...residentialTypes[programType]?.[1], ...program, ...parcel, residentialType: programType };
+}
+
 export const landmarkDefaults = {
   kind:'arena', rotation:0, scale:100, widthScale:100, depthScale:100, heightScale:100,
   x:0, z:0, ground:'terrain', baseShift:0, access:'auto', entrance:0, forecourt:7, frontage:14, connection:'',

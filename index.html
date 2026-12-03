@@ -84,6 +84,7 @@
           <div id="masterplan-cell-controls">
           <label for="cell-use">Parcel program</label><select id="cell-use"></select>
           <label for="cell-layout">Development type</label><select id="cell-layout"><option value="">Use site / program rules</option><option value="massing">Building massing</option><option value="park">Generative park</option></select>
+          <div id="cell-residential" hidden><label for="cell-residential-type">Residential type</label><select id="cell-residential-type"></select></div>
           <details open><summary id="populate-cell-title">Populate with massing</summary>
             <div id="fill-fields"></div>
             <div id="cell-park-fields" hidden>
@@ -141,6 +142,7 @@
         <label class="check"><input type="checkbox" id="context-enabled"> Fill the site</label>
         <label for="rule-scope">Edit rules for</label><select id="rule-scope"></select>
         <label class="check" id="rule-fill-row" hidden><input type="checkbox" id="rule-fill"> Populate this program</label>
+        <div id="program-residential" hidden><label for="program-residential-type">Residential type</label><select id="program-residential-type"></select></div>
         <div id="park-program" hidden>
           <label for="program-layout">Development type</label><select id="program-layout"><option value="massing">Building massing</option><option value="park">Generative parks</option></select>
           <div id="program-park-fields" hidden>
