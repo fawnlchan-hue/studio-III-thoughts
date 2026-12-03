@@ -5,6 +5,7 @@ import { buildCells, generateMassing, pathOracle, mergeAcrossPath, mergeDefaults
 import { makeAppearance, pathRoles, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
 import { addParkObjects, generatePark, parkFeatureRing, parkLabels, parkPalette, parkPlanSymbols, parkSurfaces, parkThemes } from './parks.mjs';
 import { podiumKinds, screenKinds, tectonicMesh } from './tectonics.mjs';
+import { thickenDeck } from './network-decks.mjs';
 import {
   tiers, profiles, destinationUses, parcelUses, landmarks, fillDefaults, landmarkDefaults, meters,
   tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
@@ -83,7 +84,7 @@ const sceneLayers = [
   ['show-activity', 'activity', 'People & animals'],
   ['show-terrain', 'terrain', 'Terrain'], ['show-river', 'river', 'River'],
   ['show-context', 'context', 'Existing buildings'], ['show-cells', 'parcels', 'Colored cells'],
-  ['show-guide', 'network', 'Maya path network'], ['show-source-massing', 'massing', 'Maya massing'],
+  ['show-guide', 'network', 'Network decks'], ['show-source-massing', 'massing', 'Maya massing'],
   ['show-details', 'detail', 'Maya building details'], ['show-figures', 'figures', 'Scale figures'],
   ['show-generated', 'generated', 'Study massing & landmarks'], ['show-routes', 'routes', 'Study routes'],
   ['show-fauna', 'fauna', 'Fauna'], ['show-people', 'people', 'People & bikes'],
@@ -414,7 +415,7 @@ function readStudy(value, cells, legacyCenters) {
 }
 
 
-async function run(model, partition, arenaText) {
+async function run(model, partition, arenaText, decks) {
   const cells = buildCells(partition);
   const nearRiver = riverProximity(model, cells);
   const legacyCenters = new Map();
@@ -428,10 +429,16 @@ async function run(model, partition, arenaText) {
   const piecesBySource = Map.groupBy(cells.values(), cell => cell.source);
   const sample = terrainSampler(model);
   const corridorObjects = model.objects.filter(object => object.group === 'network');
-  const samplePath = terrainSampler({ objects: [
+  const deckSurfaces = decks.map(({ tier, positions, triangles }) => ({
+    group: 'network', path: '|Network_decks|' + tier + '|Surface', positions, parts: [{ triangles }],
+  }));
+  const viewModel = decks.length ? { ...model, objects: [...model.objects.filter(object => object.group !== 'network'), ...deckSurfaces] } : model;
+  const legacyPathGrade = terrainSampler({ objects: [
     ...model.objects.filter(object => object.group === 'terrain'),
     ...corridorObjects.map(object => ({ ...object, group: 'terrain' })),
   ] });
+  const deckGrade = terrainSampler({ objects: deckSurfaces.map(object => ({ ...object, group: 'terrain' })) });
+  const samplePath = (x, z, fallback) => deckGrade(x, z) ?? legacyPathGrade(x, z, fallback);
   const onPath = pathOracle(partition);
   const bankEdges = [];
   for (const [role, tier] of Object.entries(pathRoles)) for (const patch of partition.paths[role]) {
@@ -476,6 +483,7 @@ async function run(model, partition, arenaText) {
   const parkCache = new Map();
   const spanCache = new Map();
   const groundGeometry = new Map();
+  const deckGeometry = new Map();
   let mergeDraft = { ...mergeDefaults };
   let activeMerge = null;
   let mergeRun = 0;
@@ -1124,6 +1132,12 @@ async function run(model, partition, arenaText) {
     $('appearance-scale').value = style.scale;
     $('appearance-scale').disabled = style.texture === 'solid';
     $('appearance-scale-value').textContent = style.scale + ' m';
+    $('appearance-deck').hidden = family !== 'paths' || !decks.length;
+    if (!$('appearance-deck').hidden) {
+      $('appearance-thickness').value = style.thickness;
+      $('appearance-thickness-value').textContent = style.thickness + ' m';
+      $('appearance-deck-visible').checked = style.deckVisible;
+    }
   }
 
   function selectCell(id) {
@@ -1462,6 +1476,24 @@ async function run(model, partition, arenaText) {
 
   let currentGroup;
   let peopleLayout = '';
+  function geometryForDeck(layer) {
+    const thickness = state.appearance.paths[layer.tier].thickness;
+    const entry = deckGeometry.get(layer.tier);
+    if (entry?.thickness === thickness) return entry;
+    entry?.geometry.dispose();
+    const { positions, indices, topSize } = thickenDeck(layer, thickness);
+    const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    const uv = [];
+    for (let i = 0; i < positions.length; i += 3) uv.push(positions[i] / 6, positions[i + 2] / 6);
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geometry.setIndex(indices);
+    geometry.addGroup(0, topSize, 0);
+    if (indices.length > topSize) geometry.addGroup(topSize, indices.length - topSize, 1);
+    geometry.computeVertexNormals();
+    const deck = { geometry, positions, indices, thickness };
+    deckGeometry.set(layer.tier, deck);
+    return deck;
+  }
   function walkingPathsInCells() {
     const paths = [];
     const inside = (p, polygon) => polygon.reduce((state,a,index) => {
@@ -1520,23 +1552,34 @@ async function run(model, partition, arenaText) {
     }
     const networkMaterials = {};
     const roles = new Map([['0.174,0.2107,0.5225','high'],['0.2684,0.321,0.762','moderate'],['0.5782,0.7754,0.9661','low']]);
-    for (const object of corridorObjects) {
+    for (const object of decks.length ? [] : corridorObjects) {
       networkMaterials[object.path] = object.parts.map(part => {
         const item = state.appearance.paths[roles.get(part.color?.join(','))];
         return item ? { color:item.color, map:textureFor(item) } : null;
       });
     }
     view3D.apply({
-      layers: { ...Object.fromEntries(Object.keys(groups).map(group => [group, visible(group)])), parcels: false },
+      layers: { ...Object.fromEntries(Object.keys(groups).map(group => [group, visible(group)])), parcels: false, network: !decks.length && visible('network') },
       cut: { axis: 'off', level: 0 }, edits: {}, materials: networkMaterials,
     });
     if (currentGroup) {
       currentGroup.traverse(node => {
         if (node.userData.studyGeometry) node.geometry?.dispose();
-        if (node.userData.studyMaterial) node.material?.dispose();
+        if (node.userData.studyMaterial) for (const material of [].concat(node.material ?? [])) material.dispose();
       });
     }
     currentGroup = new THREE.Group();
+    for (const layer of visible('network') ? decks : []) {
+      const style = state.appearance.paths[layer.tier];
+      if (!style.deckVisible) continue;
+      const { geometry } = geometryForDeck(layer);
+      const cap = new THREE.MeshLambertMaterial({ color: style.color, map: textureFor(style), side: THREE.DoubleSide,
+        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+      const edge = new THREE.MeshLambertMaterial({ color: new THREE.Color(style.color).lerp(new THREE.Color('#3d4355'), .28), side: THREE.DoubleSide });
+      const mesh = new THREE.Mesh(geometry, [cap, edge]);
+      mesh.userData.studyMaterial = true;
+      currentGroup.add(mesh);
+    }
     const structure = new Map();
     function addStructure(form, color) {
       const part = studyStructure(form);
@@ -1784,7 +1827,7 @@ async function run(model, partition, arenaText) {
     if (view === '3d') {
       if (!view3D) {
         try {
-          view3D = createViewport($('stage'), model, (id, { x, z }) => {
+          view3D = createViewport($('stage'), viewModel, (id, { x, z }) => {
             if (tool !== 'parcels') return;
             if (cells.has(id) && cells.get(id).inCell(x, z)) { selectCell(id); return; }
             const pieces = piecesBySource.get(id) ?? [];
@@ -1857,8 +1900,14 @@ async function run(model, partition, arenaText) {
     if (spec.layers.parcels) for (const cell of cells.values()) {
       for (const ring of cell.rings) trace(ring, 'parcels', (x,z) => sample(x,z,cell.y));
     }
-    if (spec.layers.network) for (const pieces of Object.values(partition.paths)) for (const rings of pieces) {
-      for (const ring of rings) trace(ring, 'network', (x,z) => samplePath(x,z,0));
+    if (spec.layers.network) {
+      for (const layer of decks) {
+        const { positions, indices } = geometryForDeck(layer);
+        addMesh(positions, indices, 'network');
+      }
+      if (!decks.length) for (const pieces of Object.values(partition.paths)) for (const rings of pieces) {
+        for (const ring of rings) trace(ring, 'network', (x,z) => samplePath(x,z,0));
+      }
     }
     if (spec.layers.routes) for (const {a,b,tier} of graph.guides) {
       trace([[a.x,a.z],[b.x,b.z]], 'routes', (x,z) => groundLevel(graph.grounds[tier],x,z,sample), false);
@@ -1914,7 +1963,7 @@ async function run(model, partition, arenaText) {
       network:'#787db2',routes:'#63559e',terrain:'#b2afa2',context:'#aaa4a0'};
     const meshes = drawingSnapshot({ scope, layers }).map(mesh => ({
       ...mesh, label: ({study:'Study massing',landmarks:'Landmark models',massing:'Maya massing',detail:'Maya building details',
-        parcels:'Colored cells',network:'Inherited paths',routes:'Study routes',terrain:'Terrain and river',context:'Existing buildings'})[mesh.group],
+        parcels:'Colored cells',network:'Network decks',routes:'Study routes',terrain:'Terrain and river',context:'Existing buildings'})[mesh.group],
       color: inks[mesh.group],
     }));
     studioFrame.contentWindow.postMessage({type:'mega-fawna:design',scope,meshes}, location.origin);
@@ -2067,6 +2116,16 @@ async function run(model, partition, arenaText) {
       const style = state.appearance[$('appearance-family').value][$('appearance-group').value];
       style[name] = name === 'scale' ? event.target.valueAsNumber : event.target.value;
       updateAppearance();
+      refresh(true);
+    });
+  }
+  $('appearance-thickness').addEventListener('input', event => {
+    $('appearance-thickness-value').textContent = event.target.value + ' m';
+  });
+  for (const [id, property] of [['appearance-thickness', 'thickness'], ['appearance-deck-visible', 'deckVisible']]) {
+    $(id).addEventListener('change', event => {
+      const style = state.appearance.paths[$('appearance-group').value];
+      style[property] = event.target.type === 'range' ? event.target.valueAsNumber : event.target.checked;
       refresh(true);
     });
   }
@@ -2610,6 +2669,7 @@ async function run(model, partition, arenaText) {
     ['scene-layer-toggle', 'Scene layers', 'Masterplan 3D', 'scene', 'terrain buildings cells routes fauna visibility hide show'],
     ['show-activity', 'People & animals', 'Masterplan 3D', 'scene', 'toggle fauna bikes bicycles wildlife scale figures hide show'],
     ['appearance-family', 'Color or texture', 'Appearance', 'appearance', 'hierarchy program style hatch massing path'],
+    ['appearance-thickness', 'Network deck thickness', 'Appearance', 'decks', 'path layer layered simplified depth thickness'],
     ['tier', 'Route hierarchy', 'Network', 'network', 'high moderate low trace tiers'],
     ['ground-tier', 'Network layers', 'Network', 'network', 'stack vertical horizontal elevated recessed underlying'],
     ['ground-visible', 'Show a network layer', 'Network', 'network', 'hide visibility tier isolate'],
@@ -2668,10 +2728,14 @@ async function run(model, partition, arenaText) {
         }
         else {
           if (mode !== 'development') document.querySelector('[data-mode="development"]').click();
-          document.querySelector('[data-tool="' + (panel === 'parks' ? 'rules' : panel) + '"]').click();
+          document.querySelector('[data-tool="' + (panel === 'parks' ? 'rules' : panel === 'decks' ? 'appearance' : panel) + '"]').click();
           if (panel === 'parks') {
             $('rule-scope').value = 'public';
             updateRules();
+          }
+          if (panel === 'decks') {
+            $('appearance-family').value = 'paths';
+            updateAppearance();
           }
         }
         results.hidden = true;
@@ -2765,13 +2829,14 @@ async function run(model, partition, arenaText) {
 }
 
 try {
-  const [model, partition, arena] = await Promise.all([
+  const [model, partition, arena, decks] = await Promise.all([
     fetch(new URL('./data/west-village.json', import.meta.url)),
     fetch(new URL('./data/path-cells.json', import.meta.url)),
     fetch(new URL('./data/arena.obj', import.meta.url)),
+    fetch(new URL('./data/networks-layered.json', import.meta.url)).then(response => response.ok ? response.json() : []).catch(() => []),
   ]);
   if (!model.ok || !partition.ok || !arena.ok) throw new Error('The path, cell, or arena data could not load.');
-  await run(await model.json(), await partition.json(), await arena.text());
+  await run(await model.json(), await partition.json(), await arena.text(), decks);
 } catch (error) {
   $('status').textContent = error.message;
   console.error(error);

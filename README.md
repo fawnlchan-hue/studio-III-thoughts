@@ -31,6 +31,7 @@ Open **Masterplan** from the masthead for district-scale work.
 - **Find a setting** searches labels and common terms and opens the matching inspector. For parcel settings, select a parcel first.
 - The canvas stays in view while you scroll through settings. In Masterplan 3D, open **Scene layers** to show or hide context, study massing, routes, and roaming fauna.
 - **Appearance** sets color and texture by program or hierarchy tier. **Site rules → Height** adjusts the river height gradient. **3D → Scene layers → People & animals** hides roaming figures, bicycles, fauna, and imported Maya scale figures together. The individual layer switches keep their settings when you turn the group back on.
+- **Appearance → Path hierarchy** adjusts the thickness and 3D visibility of each imported network deck. The deck grows down from the OBJ's walking surface. Set its thickness to zero for a surface-only view, or use **Scene layers → Network decks** to toggle the full network.
 - A refresh on the same browser restores the working study, selected cell, open inspector sections, plan extent and 3D camera. **Save study** downloads a portable copy of the design settings and imported files.
 
 Parcel categories are inferred from the four Maya parcel material colours and the Phase 2 diagrams. Edit any classification in **Parcel program**.
@@ -52,5 +53,9 @@ After replacing the Maya export, regenerate the path-bounded plan cells with Pyt
     python tools/build_cells.py data/west-village.json data/path-cells.json
 
 The script subtracts the projected blue, light-blue and white path materials from colored land, removes overlapping copies, and keeps each connected piece with at least 5 m² of plan area. Runtime polygon offsets and clipping use the vendored Clipper 6.4.2 module under its Boost licence.
+
+The 3D decks use the supplied `Networks_Layered.obj`. Regenerate the compact deck geometry after an OBJ revision with:
+
+    node tools/prepare_network.mjs path/to/Networks_Layered.obj data/networks-layered.json
 
 The browser renderer uses [Three.js r187](https://github.com/mrdoob/three.js), OrbitControls and OBJLoader, vendored under the included MIT licence.

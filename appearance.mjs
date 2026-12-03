@@ -3,10 +3,15 @@ import { parcelUses, tiers } from './plan-core.mjs';
 
 export const pathRoles = { blue:'high',lightBlue:'moderate',white:'low' };
 const originalPathColors = { high:'#6879ad',moderate:'#adbfe4',low:'#fffefa' };
+const deckThickness = { high: .75, moderate: .50, low: .25 };
 export const textures = { solid:'Solid', hatch:'Diagonal hatch', grid:'Crosshatch', dots:'Dots', bands:'Parallel bands', pavers:'Paving joints', grain:'Fine grain' };
 export const makeAppearance = source => ({
   programs:Object.fromEntries(Object.entries(parcelUses).map(([id, info])=>[id, style(source?.programs?.[id],info[1])])),
-  paths:Object.fromEntries(Object.keys(tiers).map(id=>[id,style(source?.paths?.[id],originalPathColors[id])])),
+  paths:Object.fromEntries(Object.keys(tiers).map(id=>{
+    const path = source?.paths?.[id];
+    const thickness = Number.isFinite(path?.thickness) ? Math.min(6, Math.max(0, path.thickness)) : deckThickness[id];
+    return [id, { ...style(path,originalPathColors[id]), thickness, deckVisible: path?.deckVisible !== false }];
+  })),
 });
 function style(value, fallback){
   return {
