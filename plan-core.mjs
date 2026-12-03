@@ -105,17 +105,19 @@ export const landmarks = {
   tower: ['Residential tower', '#645490', 25, 25, 65],
 };
 
+const podiumDefaults = { podiumHeight: 4.5, podiumTiers: 3, podiumSpread: 2.5 };
+
 export const fillDefaults = {
   use: 'residential', envelope: 'contour', split: 'balanced', density: 4, detail: 'faceted',
   setback: 1, occupancy: 100, roundness: 1.6, pieceRoundness: 1.05, courtyards: 'none', courtDepth: 9, moduleCourtDepth: 4,
   turn: 0, bend: 26, seam: 1.5, diversity: 20, seed: 1,
   height: 12, heightVariation: 16, depthProfile: 'crest', roofStyle: 'flowing', roofFlow: 60, roofTwist: 25,
-  screen: 'none', openness: 55, podium: 'solid', podiumHeight: 4.5, openingWidth: 6, openingTurn: 0, openingShift: 0,
+  ...podiumDefaults, screen: 'none', openness: 55, podium: 'solid', openingWidth: 6, openingTurn: 0, openingShift: 0,
 };
 export const landmarkDefaults = {
   kind:'arena', rotation:0, scale:100, widthScale:100, depthScale:100, heightScale:100,
   x:0, z:0, ground:'terrain', baseShift:0, access:'auto', entrance:0, forecourt:7, frontage:14, connection:'',
-  podiumHeight:4.5, screen:'none', openness:55,
+  ...podiumDefaults, screen:'none', openness:55,
 };
 export const meters = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 

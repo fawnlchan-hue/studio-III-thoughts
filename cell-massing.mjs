@@ -5,6 +5,7 @@ const path = ring => ring.map(([x, z]) => ({ X: Math.round(x * scale), Y: Math.r
 const ringsOf = polygon => [polygon.outer, ...polygon.holes];
 const areaOf = paths => Math.abs(paths.reduce((area, ring) => area + Clipper.Clipper.Area(ring), 0)) / scale ** 2;
 const xy = p => ({ x: p.X / scale, z: p.Y / scale });
+const toPath = ring => path(ring.map(point => [point.x, point.z]));
 
 function boolean(subject, clip, type) {
   const op = new Clipper.Clipper();
@@ -39,6 +40,57 @@ function soften(paths, radius) {
     if (areaOf(rounded) >= area * .7) return rounded;
   }
   return paths;
+}
+
+export function projectedFootprint(triangles) {
+  const paths = [];
+  for (const triangle of triangles) {
+    const ring = path(triangle);
+    const area = Clipper.Clipper.Area(ring);
+    if (!area) continue;
+    if (area < 0) ring.reverse();
+    paths.push(ring);
+  }
+  const outline = boolean(paths, [], Clipper.ClipType.ctUnion).flatMap(ringsOf);
+  return Clipper.Clipper.CleanPolygons(outline, .025 * scale).filter(ring => ring.length >= 3)
+    .map(ring => ring.map(xy));
+}
+
+function podiumSlabs(outline, limits, courtyards, top, config, sample) {
+  const { x, z, grade, color, podiumHeight, podiumTiers, podiumSpread } = config;
+  const slabs = [];
+  const height = podiumHeight / podiumTiers;
+  for (let tier = 0; tier < podiumTiers; tier++) {
+    const spread = podiumSpread * (1 - tier / podiumTiers);
+    const expanded = offset(outline, spread);
+    const bounded = limits ? intersection(expanded, limits).flatMap(ringsOf) : expanded;
+    const contours = difference(bounded, courtyards);
+    const level = top - (podiumTiers - tier) * height;
+    for (const part of contours) {
+      if (areaOf(ringsOf(part)) < .04) continue;
+      const [polygon, ...holes] = ringsOf(part).map(ring => ring.map(xy));
+      let y = level;
+      if (tier === 0) {
+        for (const ring of [polygon, ...holes]) for (const [index, a] of ring.entries()) {
+          const b = ring[(index + 1) % ring.length];
+          const steps = Math.ceil(Math.hypot(a.x - b.x, a.z - b.z) / 3);
+          for (let i = 0; i < steps; i++) {
+            y = Math.min(y, sample(a.x + (b.x - a.x) * i / steps, a.z + (b.z - a.z) * i / steps, grade) - .08);
+          }
+        }
+      }
+      const slabHeight = level + height - y;
+      for (const ring of [polygon, ...holes]) for (const point of ring) point.roof = slabHeight;
+      slabs.push({ x, y, z, polygon, holes, height: slabHeight, color, faceted: true, tier });
+    }
+  }
+  return slabs;
+}
+
+export function layeredPodium(rings, top, config, sample) {
+  const outline = rings.map(toPath);
+  const courtyards = boolean(outline, [], Clipper.ClipType.ctUnion).flatMap(part => part.holes);
+  return podiumSlabs(outline, null, courtyards, top, config, sample);
 }
 
 export function buildCells(partition) {
@@ -423,7 +475,7 @@ export function refineRoof(caps, outline, roofAt, limit) {
 }
 
 export function generateMassing(cell, config, sample, palette) {
-  const result = { masses: [], envelope: [], availableArea: 0, builtArea: 0 };
+  const result = { masses: [], podiums: [], envelope: [], availableArea: 0, builtArea: 0 };
   if (!config) return result;
   const rand = randomSequence(config.seed >>> 0);
   // Keep a small precision margin where the rounded ends of a setback meet.
@@ -473,7 +525,13 @@ export function generateMassing(cell, config, sample, palette) {
     : config.depthProfile === 'terrace' ? .66 + .68 * t : 1;
   const nominal = config.height * (1 - (config.riverReduction ?? 0));
   const podium = config.podium ?? 'solid';
-  const lift = ['columns', 'diagrid'].includes(podium) ? config.podiumHeight : 0;
+  const hasPodium = podium === 'layered';
+  const pieces = final.filter(polygon => areaOf(ringsOf(polygon)) >= 2);
+  const gradeRings = hasPodium ? [...parents, ...pieces.map(piece => piece.outer)] : [];
+  const podiumTop = hasPodium ? gradeRings.reduce((grade, ring) => ring.reduce((high, point) => {
+    const { x, z } = xy(point);
+    return Math.max(high, sample(x, z, cell.y));
+  }, grade), sample(cell.center.x, cell.center.z, cell.y)) + config.podiumHeight : null;
   let opening, openingAxis;
   const openingShift = config.openingShift ?? 0;
   if (podium === 'passage') {
@@ -484,9 +542,8 @@ export function generateMassing(cell, config, sample, palette) {
       .map(([x, z]) => openingAxis.world(x, z + openingShift)));
   }
   const sharedRoof = block ? sharedBlockRoof(config, basis, bounds, nominal, sample(cell.center.x, cell.center.z, cell.y), profileAt) : null;
-  for (const polygon of final) {
+  for (const polygon of pieces) {
     const area = areaOf(ringsOf(polygon));
-    if (area < 2) continue;
     const loops = ringsOf(polygon).map(ring => ring.map(xy));
     const outline = loops[0];
     const x = outline.reduce((sum, p) => sum + p.x, 0) / outline.length;
@@ -503,7 +560,7 @@ export function generateMassing(cell, config, sample, palette) {
     const voids = cross ? intersection(ringsOf(polygon), [opening]) : [];
     const voidArea = areaOf(voids.flatMap(ringsOf));
     const raised = voidArea > 1.4 && area - voidArea >= Math.max(4, area * .12);
-    const openingHeight = raised ? config.podiumHeight : 0;
+    const openingHeight = raised ? Math.max(2.5, config.podiumHeight) : 0;
     const groundParts = [];
     if (raised) {
       const original = roofAt ?? (() => height);
@@ -521,10 +578,16 @@ export function generateMassing(cell, config, sample, palette) {
     }
     for (const loop of loops) for (const point of loop) point.roof = roofAt?.(point) ?? height;
     result.builtArea += area;
-    result.masses.push({ x, z, y: grade + lift + openingHeight, ground: grade, height: Math.max(roofAt?.({ x, z }) ?? height, ...loops.flat().map(point => point.roof)),
+    result.masses.push({ x, z, y: podiumTop ?? grade + openingHeight, height: Math.max(roofAt?.({ x, z }) ?? height, ...loops.flat().map(point => point.roof)),
       polygon: outline, holes: loops.slice(1), roofAt, color: palette[config.use][1], faceted: block, block,
       podium: podium === 'passage' && !raised ? 'solid' : podium, screen: config.screen, openness: config.openness,
       groundParts, opening: raised ? voids.map(p => ringsOf(p).map(ring => ring.map(xy))) : [], openingHeight });
+  }
+  if (hasPodium && pieces.length) {
+    const outline = boolean(pieces.flatMap(ringsOf), [], Clipper.ClipType.ctUnion).flatMap(ringsOf);
+    result.podiums = podiumSlabs(outline, parents, pieces.flatMap(piece => piece.holes), podiumTop, {
+      ...config, ...cell.center, grade: cell.y, color: palette[config.use][1],
+    }, sample);
   }
   if (!result.masses.length && split) return generateMassing(cell, { ...config, split: 'continuous', envelope: 'contour' }, sample, palette);
   return result;
@@ -624,7 +687,7 @@ export function mergeAcrossPath(formsA, formsB, config, onPath, grade) {
     if (crossing < Math.max(1, Math.floor(steps * .22))) continue;
     encounteredPath = true;
     const pathY = Math.max(...ground);
-    const podium = [a.form.podium, b.form.podium].some(type => type === 'columns' || type === 'diagrid' || type === 'passage');
+    const podium = [a.form.podium, b.form.podium].some(type => type === 'layered' || type === 'passage');
     const level = (config.surface ?? 'mapped') !== 'mapped' || podium ? Math.max(a.form.y, b.form.y) : -Infinity;
     const y = Math.max(pathY + config.clearance, level);
     if (y + config.roofDepth > Math.min(roofY(a), roofY(b)) + .1) continue;
