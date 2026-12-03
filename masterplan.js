@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OBJLoader } from './vendor/OBJLoader.js';
 import { createViewport, groups } from './model-view.mjs';
-import { buildCells, generateMassing, pathOracle, mergeAcrossPath, mergeDefaults, refineRoof } from './cell-massing.mjs';
+import { blockFaces, buildCells, generateMassing, pathOracle, mergeAcrossPath, mergeDefaults, refineRoof } from './cell-massing.mjs';
 import { makeAppearance, pathRoles, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
 import { addParkObjects, generatePark, parkFeatureRing, parkLabels, parkPalette, parkPlanSymbols, parkSurfaces, parkThemes } from './parks.mjs';
 import { podiumKinds, screenKinds, tectonicMesh } from './tectonics.mjs';
@@ -17,7 +17,7 @@ const map = $('map');
 const key = 'west-village-masterplan-1';
 const fillFields = {
   envelope: ['Fill pattern', { contour: 'Follow cell edges', clusters: 'Space out clusters' }],
-  detail: ['Geometry detail', { faceted: 'Low polygon', rounded: 'Smooth curves' }],
+  detail: ['Geometry detail', { faceted: 'Low-poly blocks', rounded: 'Smooth curves' }],
   setback: ['Setback from paths', 0, 18, .5, ' m'],
   occupancy: ['Interior coverage', 45, 100, 1, '%'],
   roundness: ['Overall fillet radius', 0, 12, .25, ' m'],
@@ -234,26 +234,33 @@ function parseBuildingObj(text) {
   return { source, width: size.x, depth: size.z, height: size.y };
 }
 
-function organicGeometry({ polygon, holes, x, z, roofAt, faceted }) {
+function organicGeometry({ polygon, holes, x, z, roofAt, block }) {
   const loops = [polygon, ...holes];
-  const rings = loops.map(loop => loop.map(point => new THREE.Vector2(point.x - x, point.z - z)));
-  const caps = THREE.ShapeUtils.triangulateShape(rings[0], rings.slice(1));
-  if (!caps.length) return null;
-  const points = rings.flat();
+  const points = loops.flat();
   const count = points.length;
-  const roof = refineRoof(caps, loops.flat(), roofAt, faceted ? 3 : 8);
-  const positions = points.flatMap(point => [point.x, 0, point.y]);
-  for (const point of roof.points) positions.push(point.x - x, point.roof, point.z - z);
+  const positions = points.flatMap(point => [point.x - x, 0, point.z - z]);
   const triangles = [];
-  for (const [a, b, c] of caps) triangles.push(a, b, c);
-  for (const [a, b, c] of roof.faces) triangles.push(c + count, b + count, a + count);
-  let start = 0;
-  for (const ring of rings) {
-    for (let index = 0; index < ring.length; index++) {
-      const i = start + index, j = start + (index + 1) % ring.length;
-      triangles.push(i, j + count, j, i, i + count, j + count);
+  if (block) {
+    for (const point of polygon) positions.push(point.x - x, point.roof, point.z - z);
+    for (const face of blockFaces(count)) {
+      for (let i = 1; i < face.length - 1; i++) triangles.push(face[0], face[i], face[i + 1]);
     }
-    start += ring.length;
+  } else {
+    const rings = loops.map(loop => loop.map(point => new THREE.Vector2(point.x - x, point.z - z)));
+    const caps = THREE.ShapeUtils.triangulateShape(rings[0], rings.slice(1));
+    if (!caps.length) return null;
+    const roof = refineRoof(caps, points, roofAt, 8);
+    for (const point of roof.points) positions.push(point.x - x, point.roof, point.z - z);
+    for (const [a, b, c] of caps) triangles.push(a, b, c);
+    for (const [a, b, c] of roof.faces) triangles.push(c + count, b + count, a + count);
+    let start = 0;
+    for (const ring of rings) {
+      for (let index = 0; index < ring.length; index++) {
+        const i = start + index, j = start + (index + 1) % ring.length;
+        triangles.push(i, j + count, j, i, i + count, j + count);
+      }
+      start += ring.length;
+    }
   }
   const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   const uv = [];
@@ -795,8 +802,9 @@ async function run(model, partition, arenaText, decks) {
       ? generated?.availableArea < 3 ? ' · The setback leaves too little room' : ' · Subdivision leaves no usable footprint' : '';
     const off = state.site.enabled && !programEnabled(cellUse(selected)) && !state.fills[selected] && !state.excluded[selected]
       ? ' · This program is turned off in Site rules' : '';
+    const countLabel = effectiveRules(selected).detail === 'faceted' ? ' blocks' : ' forms';
     $('cell-summary').textContent = cell.label + ' · ' + origin + ' · ' + Math.round(cell.area) + ' m²' + off + gap
-      + (park ? ' · Park with ' + park.features.length + ' features' : count ? ' · ' + count + ' forms · ' + coverage + '% of setback area covered' : '');
+      + (park ? ' · Park with ' + park.features.length + ' features' : count ? ' · ' + count + countLabel + ' · ' + coverage + '% of setback area covered' : '');
     $('edit-building').textContent = owner ? 'Edit building on this cell' : 'Open Building Design';
     if (placed) {
       if (document.activeElement !== $('poi-name')) $('poi-name').value = buildingName(placed);
@@ -1362,7 +1370,8 @@ async function run(model, partition, arenaText, decks) {
       }
       for (const [id, forms] of displayed) for (const form of forms) {
         massing.append(svg('path', { d: massPath([form.polygon, ...form.holes]), 'fill-rule': 'evenodd',
-          fill: planPaint(state.appearance, 'programs', cellUse(id)), 'stroke-linejoin': 'round', 'data-cell': id, 'data-mass': id }));
+          fill: planPaint(state.appearance, 'programs', cellUse(id)), 'stroke-linejoin': 'round', 'data-cell': id, 'data-mass': id,
+          ...(form.block ? { 'data-block-faces': form.polygon.length + 2 } : {}) }));
       }
       for (const [id, config] of Object.entries(state.placed)) {
         const item = placementFor(id, config);
@@ -2684,7 +2693,8 @@ async function run(model, partition, arenaText, decks) {
   ];
   for (const [name, [label]] of Object.entries(fillFields)) {
     const keywords = name === 'turn' ? 'rotation orientation' : name === 'density' ? 'number count segmentation'
-      : name === 'roofStyle' ? 'flowing form wave canopy ridge crest saddle organic curved top' : name === 'roofFlow' ? 'roof flow amplitude variation' : '';
+      : name === 'roofStyle' ? 'flowing form canopy ridge crest saddle organic top' : name === 'roofFlow' ? 'roof flow amplitude variation'
+        : name === 'detail' ? 'block low poly six faces vertices roof corners' : '';
     searchItems.push(['rule-fields-' + name, label, 'Site or program', 'rules', keywords]);
     searchItems.push(['fill-fields-' + name, label, 'Selected parcel', 'parcels', keywords]);
   }

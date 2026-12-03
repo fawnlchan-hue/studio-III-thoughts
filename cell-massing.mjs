@@ -117,8 +117,11 @@ function balancedPieces(parents, basis, config, seam, rand) {
       const [lo, hi, start, end] = localBounds(rings, direction);
       const margin = Math.max(hi - lo, end - start) + 2;
       const deflect = Math.min(end - start, (hi - lo) / count) * config.bend / 100 * .3;
-      const clip = u => path([[lo - margin, start - 1], [u, start - 1], [u + deflect, (start + end) / 2],
-        [u, end + 1], [lo - margin, end + 1]].map(([x, z]) => direction.world(x, z)));
+      const clip = u => {
+        const seam = config.detail === 'faceted' ? [[u - deflect, start - 1], [u + deflect, end + 1]]
+          : [[u, start - 1], [u + deflect, (start + end) / 2], [u, end + 1]];
+        return path([[lo - margin, start - 1], ...seam, [lo - margin, end + 1]].map(([x, z]) => direction.world(x, z)));
+      };
       const u = locateCut(lo - Math.abs(deflect), hi + Math.abs(deflect), area * share,
         value => areaOf(intersection(rings, [clip(value)]).flatMap(ringsOf)));
       const cutter = clip(u);
@@ -240,24 +243,107 @@ function simplifyRing(ring, tolerance) {
   }
 }
 
-function facetedOutline(polygon, boundary, module, allowance) {
-  const rings = ringsOf(polygon);
-  const area = areaOf(rings);
-  if (rings.every(ring => ring.length <= 4)) return polygon;
-  const step = Math.max(.22, Math.min(1.25, Math.sqrt(area) * .09));
-  const buffered = allowance > .001 ? offset(rings, allowance) : module;
-  for (const precision of [step, step * .48, step * .22]) {
-    const simple = rings.map(ring => simplifyRing(ring, precision * scale));
-    if (simple.every((ring, index) => ring.length === rings[index].length)) continue;
-    const candidate = boolean(simple, [], Clipper.ClipType.ctUnion);
-    if (candidate.length !== 1 || candidate[0].holes.length !== polygon.holes.length) continue;
-    const revised = ringsOf(candidate[0]);
-    if (Math.abs(areaOf(revised) - area) > area * .095) continue;
-    if (areaOf(difference(revised, boundary).flatMap(ringsOf)) > .002
-      || areaOf(difference(revised, buffered).flatMap(ringsOf)) > .002) continue;
-    return candidate[0];
+const turnAt = (a, b, c) => (b.X - a.X) * (c.Y - b.Y) - (b.Y - a.Y) * (c.X - b.X);
+
+function fitBlock(outline, area) {
+  const direction = Math.sign(Clipper.Clipper.Area(outline));
+  const convex = points => points.every((point, i) => direction * turnAt(point, points[(i + 1) % points.length], points[(i + 2) % points.length]) > 1);
+  if (outline.length <= 4 && convex(outline)) return { outer: outline, holes: [] };
+
+  let tolerance = Math.max(.09, Math.sqrt(area) * .019) * scale;
+  let points = outline;
+  for (let i = 0; i < 10 && points.length > 20; i++) {
+    points = simplifyRing(outline, tolerance);
+    tolerance *= 1.4;
   }
-  return polygon;
+  if (points.length > 20) points = Array.from({ length: 20 }, (_, i) => points[Math.floor(i * points.length / 20)]);
+  const valid = points.map((a, i) => points.map((b, j) => i !== j && [.25, .5, .75].every(t =>
+    Clipper.Clipper.PointInPolygon({ X: a.X + (b.X - a.X) * t, Y: a.Y + (b.Y - a.Y) * t }, outline) !== 0)));
+  const candidates = [];
+  function rank(indices) {
+    if (!indices.every((i, j) => valid[i][indices[(j + 1) % indices.length]])) return;
+    const ring = indices.map(i => points[i]);
+    if (!convex(ring)) return;
+    const size = areaOf([ring]);
+    if (size < 2) return;
+    const shortest = Math.min(...ring.map((p, i) => Math.hypot(p.X - ring[(i + 1) % ring.length].X, p.Y - ring[(i + 1) % ring.length].Y) / scale));
+    const shape = Math.min(1, shortest / (Math.sqrt(size) * .19));
+    candidates.push({ ring, score: size * (.90 + .10 * shape) * (ring.length === 4 ? 1 : .95) });
+  }
+  for (let a = 0; a < points.length - 2; a++) for (let b = a + 1; b < points.length - 1; b++) {
+    for (let c = b + 1; c < points.length; c++) {
+      rank([a, b, c]);
+      for (let d = c + 1; d < points.length; d++) rank([a, b, c, d]);
+    }
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  const fit = candidates.find(({ ring }) => areaOf(difference([ring], [outline]).flatMap(ringsOf)) <= .001);
+  return fit ? { outer: fit.ring, holes: [] } : null;
+}
+
+function blockFootprints(piece, basis, gap, depth = 0) {
+  const rings = ringsOf(piece);
+  const area = areaOf(rings);
+  if (area < 2) return [];
+  const fit = piece.holes.length ? null : fitBlock(piece.outer, area);
+  const fittedArea = fit ? areaOf([fit.outer]) : 0;
+  if (fit && (fittedArea >= area * .68 || depth >= 2 || area < 14)) return [fit];
+  if (depth >= 6) return fit ? [fit] : [];
+
+  const [u0, u1, v0, v1] = localBounds(rings, basis);
+  const hole = piece.holes.at(0);
+  const [a, b, c, d] = hole ? localBounds([hole], basis) : [u0, u1, v0, v1];
+  const u = (a + b) / 2, v = (c + d) / 2;
+  const candidates = u1 - u0 >= v1 - v0 ? ['u', 'v'] : ['v', 'u'];
+  for (const axis of candidates) {
+    const cutter = path([[u0 - 1, v0 - 1], [axis === 'u' ? u : u1 + 1, v0 - 1],
+      [axis === 'u' ? u : u1 + 1, axis === 'v' ? v : v1 + 1], [u0 - 1, axis === 'v' ? v : v1 + 1]]
+      .map(([x, z]) => basis.world(x, z)));
+    const halves = [intersection(rings, [cutter]), difference(rings, [cutter])];
+    if (halves.some(side => areaOf(side.flatMap(ringsOf)) < 2)) continue;
+    const blocks = halves.flat().flatMap(part => {
+      const separated = gap > .01 ? offset(ringsOf(part), -gap / 2) : ringsOf(part);
+      return boolean(separated, [], Clipper.ClipType.ctUnion).flatMap(item => blockFootprints(item, basis, gap, depth + 1));
+    });
+    if (blocks.length && (!fit || areaOf(blocks.flatMap(ringsOf)) > fittedArea * 1.18)) return blocks;
+  }
+  return fit ? [fit] : [];
+}
+
+export function blockFaces(corners) {
+  const base = Array.from({ length: corners }, (_, i) => i);
+  const roof = base.map(i => i + corners).reverse();
+  const walls = base.map((i) => {
+    const j = (i + 1) % corners;
+    return [i, i + corners, j + corners, j];
+  });
+  return [base, roof, ...walls];
+}
+
+function fitRoofPlane(outline, target, level) {
+  const count = outline.length;
+  const x = outline.reduce((sum, p) => sum + p.x, 0) / count;
+  const z = outline.reduce((sum, p) => sum + p.z, 0) / count;
+  const roof = outline.map(target);
+  const mean = roof.reduce((sum, y) => sum + y, 0) / count;
+  let xx = 0, zz = 0, xz = 0, xy = 0, zy = 0;
+  for (const [i, point] of outline.entries()) {
+    const dx = point.x - x, dz = point.z - z, dy = roof[i] - mean;
+    xx += dx * dx;
+    zz += dz * dz;
+    xz += dx * dz;
+    xy += dx * dy;
+    zy += dz * dy;
+  }
+  const det = xx * zz - xz * xz;
+  let sx = !level && det > 1e-9 ? (zz * xy - xz * zy) / det : 0;
+  let sz = !level && det > 1e-9 ? (xx * zy - xz * xy) / det : 0;
+  const limiter = Math.max(1, Math.hypot(sx, sz) / 1.15);
+  sx /= limiter;
+  sz /= limiter;
+  const slope = point => (point.x - x) * sx + (point.z - z) * sz;
+  const datum = Math.max(mean, 2 - Math.min(...outline.map(slope)));
+  return point => datum + slope(point);
 }
 
 function roofField(config, basis, cellBounds, pieceBounds, nominal, height) {
@@ -288,6 +374,26 @@ function roofField(config, basis, cellBounds, pieceBounds, nominal, height) {
 
   const midpoint = relief((a + b) / 2, (c + d) / 2);
   return point => Math.max(2, height + strength * (relief(...basis.local(point)) - midpoint));
+}
+
+function sharedBlockRoof(config, basis, bounds, nominal, datum, profileAt) {
+  const [u0, u1, v0, v1] = bounds;
+  const twist = (config.roofTwist ?? 25) / 100;
+  const flow = config.roofStyle === 'level' ? 0 : config.roofFlow / 100;
+  const spread = config.heightVariation / 100;
+  const phase = randomSequence(config.seed >>> 0)() * Math.PI * 2;
+  return point => {
+    const [x, z] = basis.local(point);
+    const u = (x - u0) / (u1 - u0), v = (z - v0) / (v1 - v0);
+    const along = 2 * u - 1, across = 2 * v - 1;
+    const roll = twist * along * across;
+    const ridge = across - .33 * twist * Math.sin(Math.PI * along);
+    const shape = config.roofStyle === 'saddle' ? .33 * (along ** 2 - across ** 2) + .39 * roll
+      : config.roofStyle === 'canopy' ? .38 * Math.sin(Math.PI * u) - .30 * ridge ** 2 + .24 * roll
+        : .34 * Math.sin(2 * Math.PI * (u - .10) + twist * across * .8) - .23 * ridge ** 2 + .24 * roll;
+    const variation = .58 * spread * Math.sin(Math.PI * u + phase);
+    return datum + nominal * (profileAt(u) + flow * shape + variation);
+  };
 }
 
 // Add roof vertices within existing cap triangles. The outline and courtyard edges remain shared with the walls.
@@ -345,6 +451,7 @@ export function generateMassing(cell, config, sample, palette) {
   const clipped = layout.split === 'balanced' ? balancedPieces(parents, basis, config, seam, rand)
     : splitMasks.length ? splitMasks.flatMap(mask => intersection(parents, [mask])) : boolean(parents, [], Clipper.ClipType.ctUnion);
   const split = layout.split === 'balanced' ? clipped.length > 1 : splitMasks.length > 0;
+  const block = config.detail === 'faceted';
   const softenSeam = config.pieceRoundness ?? config.roundness * .65;
   const final = [];
   for (const piece of clipped) {
@@ -358,13 +465,16 @@ export function generateMassing(cell, config, sample, palette) {
       // Open courtyards only in modules with enough contiguous interior for a usable opening.
       if (areaOf(inner) >= 4) polygons = difference(cleaned, inner);
     }
-    final.push(...polygons.map(polygon => config.detail === 'faceted'
-      ? facetedOutline(polygon, outer, raw, Math.min(.20, seam * .17)) : polygon));
+    final.push(...(block ? polygons.flatMap(polygon => blockFootprints(polygon, basis, Math.min(.35, seam * .18))) : polygons));
   }
 
   const progress = point => Math.min(1, Math.max(0, (basis.local(point)[0] - uMin) / (uMax - uMin)));
   const profileAt = t => config.depthProfile === 'crest' ? .71 + .46 * Math.sin(Math.PI * t)
     : config.depthProfile === 'terrace' ? .66 + .68 * t : 1;
+  const nominal = config.height * (1 - (config.riverReduction ?? 0));
+  const podium = config.podium ?? 'solid';
+  const lift = podium === 'solid' ? 0 : config.podiumHeight;
+  const sharedRoof = block ? sharedBlockRoof(config, basis, bounds, nominal, sample(cell.center.x, cell.center.z, cell.y), profileAt) : null;
   for (const polygon of final) {
     const area = areaOf(ringsOf(polygon));
     if (area < 2) continue;
@@ -375,16 +485,14 @@ export function generateMassing(cell, config, sample, palette) {
     const t = progress({ x, z });
     const profile = profileAt(t);
     const variation = (rand() * 2 - 1) * config.heightVariation / 100;
-    const nominal = config.height * (1 - (config.riverReduction ?? 0));
     const height = Math.max(2, nominal * profile * (1 + variation));
     const grade = Math.max(...outline.map(point => sample(point.x, point.z, cell.y)));
-    const roofAt = roofField(config, basis, bounds, localBounds([polygon.outer], basis), nominal, height);
+    const roofAt = block ? fitRoofPlane(outline, point => sharedRoof(point) - grade, config.roofStyle === 'level' || config.roofFlow === 0)
+      : roofField(config, basis, bounds, localBounds([polygon.outer], basis), nominal, height);
     for (const loop of loops) for (const point of loop) point.roof = roofAt?.(point) ?? height;
     result.builtArea += area;
-    const podium = config.podium ?? 'solid';
-    const lift = podium === 'solid' ? 0 : config.podiumHeight;
     result.masses.push({ x, z, y: grade + lift, ground: grade, height: Math.max(roofAt?.({ x, z }) ?? height, ...loops.flat().map(point => point.roof)),
-      polygon: outline, holes: loops.slice(1), roofAt, color: palette[config.use][1], faceted: config.detail === 'faceted',
+      polygon: outline, holes: loops.slice(1), roofAt, color: palette[config.use][1], faceted: block, block,
       podium, screen: config.screen, openness: config.openness });
   }
   if (!result.masses.length && split) return generateMassing(cell, { ...config, split: 'continuous', envelope: 'contour' }, sample, palette);
@@ -499,16 +607,22 @@ export function mergeAcrossPath(formsA, formsB, config, onPath, grade) {
     const theta = Math.atan2(dz, dx);
     const radius = config.width / 2;
     const faceted = a.form.faceted && b.form.faceted;
-    const segments = faceted ? 5 : 12;
-    const polygon = [];
-    for (const [point, start] of [[bInset, theta - Math.PI / 2], [aInset, theta + Math.PI / 2]]) {
-      for (let index = 0; index <= segments; index++) {
-        const angle = start + Math.PI * index / segments;
-        polygon.push({ x: point.x + Math.cos(angle) * radius, z: point.z + Math.sin(angle) * radius,
-          roof: config.roofDepth });
+    const block = a.form.block && b.form.block;
+    let polygon;
+    if (block) {
+      polygon = [[aInset, -1], [bInset, -1], [bInset, 1], [aInset, 1]].map(([point, side]) =>
+        ({ x: point.x - side * dz * radius, z: point.z + side * dx * radius, roof: config.roofDepth }));
+    } else {
+      const segments = faceted ? 5 : 12;
+      polygon = [];
+      for (const [point, start] of [[bInset, theta - Math.PI / 2], [aInset, theta + Math.PI / 2]]) {
+        for (let index = 0; index <= segments; index++) {
+          const angle = start + Math.PI * index / segments;
+          polygon.push({ x: point.x + Math.cos(angle) * radius, z: point.z + Math.sin(angle) * radius, roof: config.roofDepth });
+        }
       }
     }
-    return { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2, y, polygon, holes: [], distance, clearance: y - pathY, color: a.form.color, faceted };
+    return { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2, y, polygon, holes: [], distance, clearance: y - pathY, color: a.form.color, faceted, block };
   }
   return { error: encounteredPath
     ? 'The span needs room to land and roofs above the passage. Try lower clearance, less overlap, or taller forms.'
