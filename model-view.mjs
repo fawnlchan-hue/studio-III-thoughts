@@ -35,9 +35,12 @@ export function meshLabel(path) {
   return path.split('|').at(-2).replaceAll('_', ' ');
 }
 
-export function createViewport(stage, data, onSelect, { pickGroups = editableGroups, roamingTracks = [], onCameraChange, onMiss } = {}) {
-  const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+export function createViewport(stage, data, onSelect, {
+  pickGroups = editableGroups, roamingTracks = [], onCameraChange, onMiss, onContextLost,
+  preserveDrawingBuffer = true, pixelRatioLimit = 2,
+} = {}) {
+  const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, pixelRatioLimit));
   renderer.localClippingEnabled = true;
   renderer.setClearColor('#e9e5df');
   renderer.domElement.setAttribute('aria-label', 'West Village model');
@@ -115,7 +118,7 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
   }
   projectBounds.expandByVector(new THREE.Vector3(42, 3, 42));
 
-  let studyObjects;
+  let studyObjects, studyOutline;
   let view = 'axo';
   let frame = 'project';
   let size = 100;
@@ -126,25 +129,30 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
   let animalFrame = 0;
   let lastAnimalFrame = 0;
   let wildlifeTime = 0;
+  let drawCost = 0;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const available = () => !renderer.getContext().isContextLost();
+  const visible = () => !stage.hidden && stage.clientWidth > 0 && !document.hidden && available();
   function render() {
+    const start = performance.now();
     renderer.render(scene, camera);
+    drawCost = Math.max(performance.now() - start, drawCost * .8);
   }
   function repaint() {
     if (queued) return;
     queued = true;
     requestAnimationFrame(() => {
       queued = false;
-      render();
+      if (visible()) render();
     });
   }
   function moveFauna(time) {
     animalFrame = 0;
-    if (!(fauna?.group.visible || people?.group.visible) || stage.hidden || !stage.clientWidth || document.hidden || reducedMotion.matches) {
+    if (!(fauna?.group.visible || people?.group.visible) || !visible() || reducedMotion.matches) {
       lastAnimalFrame = 0;
       return;
     }
-    if (!lastAnimalFrame || time - lastAnimalFrame >= 65) {
+    if (!lastAnimalFrame || time - lastAnimalFrame >= Math.max(65, drawCost * 3)) {
       wildlifeTime += lastAnimalFrame ? Math.min(.12, (time - lastAnimalFrame) / 1000) : 0;
       lastAnimalFrame = time;
       if (fauna?.group.visible) fauna.step(wildlifeTime, true);
@@ -177,6 +185,7 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
     repaint();
   }
   document.addEventListener('visibilitychange', wakeFauna);
+  document.addEventListener('visibilitychange', repaint);
   reducedMotion.addEventListener('change', wakeFauna);
   function cameraState() {
     return { view, frame, size, zoom: camera.zoom, position: camera.position.toArray(), target: controls.target.toArray() };
@@ -225,6 +234,7 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
   }
   new ResizeObserver(resize).observe(stage);
   renderer.domElement.addEventListener('webglcontextrestored', resize);
+  renderer.domElement.addEventListener('webglcontextlost', () => onContextLost?.());
 
   function setView(nextView, nextFrame = frame, focusBox) {
     view = nextView;
@@ -358,11 +368,21 @@ export function createViewport(stage, data, onSelect, { pickGroups = editableGro
   }
 
   return {
-    meshes, bounds, apply, select, setView, exportObj, showFauna, showPeople, setStudyPaths, cameraState, restoreCamera,
+    meshes, bounds, apply, select, setView, exportObj, showFauna, showPeople, setStudyPaths, cameraState, restoreCamera, available,
     setStudyObjects(objects) {
       studyObjects?.removeFromParent();
       studyObjects = objects;
       scene.add(objects);
+      repaint();
+    },
+    setStudyOutline(outline) {
+      if (studyOutline) {
+        studyOutline.removeFromParent();
+        studyOutline.geometry.dispose();
+        studyOutline.material.dispose();
+      }
+      studyOutline = outline;
+      if (studyOutline) scene.add(studyOutline);
       repaint();
     },
     png(callback) {

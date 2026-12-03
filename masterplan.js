@@ -20,6 +20,25 @@ import {
 const $ = id => document.getElementById(id);
 const map = $('map');
 const key = 'west-village-masterplan-1';
+function yieldToBrowser() {
+  if (globalThis.scheduler?.yield) return globalThis.scheduler.yield();
+  return new Promise(resolve => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => { port1.close(); port2.close(); resolve(); };
+    port2.postMessage(null);
+  });
+}
+
+async function renderInBatches(steps, isCurrent = () => true) {
+  let start = performance.now();
+  for (const _ of steps) {
+    if (performance.now() - start < 16) continue;
+    await yieldToBrowser();
+    if (!isCurrent()) return false;
+    start = performance.now();
+  }
+  return true;
+}
 const podiumFields = {
   podiumHeight: ['Podium height', 1, 12, .25, ' m'],
   podiumTiers: ['Slab levels', 2, 5, 1, ''],
@@ -139,8 +158,18 @@ function download(contents, type, name) {
 function loadDatabase() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(key, 1);
+    let blocked = false;
     request.onupgradeneeded = () => request.result.createObjectStore('studies');
-    request.onsuccess = () => resolve(request.result);
+    request.onblocked = () => {
+      blocked = true;
+      reject(new Error('The study database is open in another tab.'));
+    };
+    request.onsuccess = () => {
+      const database = request.result;
+      database.onversionchange = () => database.close();
+      if (blocked) database.close();
+      else resolve(database);
+    };
     request.onerror = () => reject(request.error);
   });
 }
@@ -621,7 +650,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
   let addingNote = false;
   let walk = state.walk;
   let cachedWalkOptions;
-  let view3D, frame3D = 'project';
+  let view3D, frame3D = 'project', viewRequest = 0;
   let savedCamera;
   let sheets;
   let sheetsLoading;
@@ -638,6 +667,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
   const parkCache = new Map();
   const spanCache = new Map();
   const groundGeometry = new Map();
+  const retiredGeometry = new Set();
   const deckGeometry = new Map();
   let mergeDraft = { ...mergeDefaults };
   let activeMerge = null;
@@ -1491,7 +1521,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       }
     }
     updateNodes();
-    refresh();
+    if (!restoring) renderSelection();
     saveWorkspace();
   }
 
@@ -1866,13 +1896,13 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
   }
 
 
-  let currentGroup;
+  let currentGroup, pendingScene;
   let peopleLayout = '';
   function geometryForDeck(layer) {
     const thickness = state.appearance.paths[layer.tier].thickness;
     const entry = deckGeometry.get(layer.tier);
     if (entry?.thickness === thickness) return entry;
-    entry?.geometry.dispose();
+    if (entry) retiredGeometry.add(entry.geometry);
     const { positions, indices, topSize } = thickenDeck(layer, thickness);
     const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     const uv = [];
@@ -1927,8 +1957,39 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     }
     return paths.slice(0, limit);
   }
-  function rebuild3D() {
+  function disposeStudyScene(group) {
+    group?.traverse(node => {
+      if (node.userData.studyGeometry) node.geometry?.dispose();
+      if (node.userData.studyMaterial) for (const material of [].concat(node.material ?? [])) material.dispose();
+    });
+  }
+
+  async function rebuild3D() {
     if (!view3D || view !== '3d') return;
+    const group = new THREE.Group();
+    pendingScene = group;
+    const isCurrent = () => pendingScene === group && view === '3d';
+    try {
+      await yieldToBrowser();
+      if (!isCurrent() || !await renderInBatches(buildStudyScene(group), isCurrent) || !isCurrent()) return;
+      view3D.setStudyObjects(group);
+      disposeStudyScene(currentGroup);
+      for (const geometry of retiredGeometry) geometry.dispose();
+      retiredGeometry.clear();
+      currentGroup = group;
+      $('stage').hidden = false;
+      $('plan-stage').hidden = true;
+      update3DSelection();
+      $('view-notice').hidden = true;
+    } catch (error) {
+      if (isCurrent()) show3DUnavailable(error);
+    } finally {
+      if (currentGroup !== group) disposeStudyScene(group);
+      if (pendingScene === group) pendingScene = null;
+    }
+  }
+
+  function* buildStudyScene(scene) {
     const activity = state.context3D.activity;
     const visible = key => state.context3D[key] && (activity || !activityLayers.has(key));
     for (const [id, key] of sceneLayers) {
@@ -1958,13 +2019,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       layers: { ...Object.fromEntries(Object.keys(groups).map(group => [group, visible(group)])), parcels: false, network: !decks.length && visible('network') },
       cut: { axis: 'off', level: 0 }, edits: {}, materials: networkMaterials,
     });
-    if (currentGroup) {
-      currentGroup.traverse(node => {
-        if (node.userData.studyGeometry) node.geometry?.dispose();
-        if (node.userData.studyMaterial) for (const material of [].concat(node.material ?? [])) material.dispose();
-      });
-    }
-    currentGroup = new THREE.Group();
+    yield;
     function addSurface({ positions, indices }, color, flatShading = false, overlay = 0) {
       if (!indices.length) return;
       const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -1973,7 +2028,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, flatShading,
         polygonOffset: overlay !== 0, polygonOffsetFactor: -overlay, polygonOffsetUnits: -overlay }));
       mesh.userData = { studyGeometry: true, studyMaterial: true };
-      currentGroup.add(mesh);
+      scene.add(mesh);
     }
     for (const layer of visible('network') ? decks : []) {
       const style = state.appearance.paths[layer.tier];
@@ -1984,7 +2039,8 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       const edge = new THREE.MeshLambertMaterial({ color: new THREE.Color(style.color).lerp(new THREE.Color('#3d4355'), .28), side: THREE.DoubleSide });
       const mesh = new THREE.Mesh(geometry, [cap, edge]);
       mesh.userData.studyMaterial = true;
-      currentGroup.add(mesh);
+      scene.add(mesh);
+      yield;
     }
     if (mobility3D) addSurface(mobility3D.surface, mobilityHue(state.appearance.paths.high.color), false, 3);
     if (visible('terrain')) {
@@ -2019,7 +2075,8 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     for (const [id, cell] of state.context3D.parcels ? cells : []) {
       const grade = parcelGrades.get(id);
       if (!groundGeometry.has(id) || groundGeometry.get(id).grade !== grade) {
-        groundGeometry.get(id)?.geometry.dispose();
+        const oldGeometry = groundGeometry.get(id)?.geometry;
+        if (oldGeometry) retiredGeometry.add(oldGeometry);
         let positions, indices;
         if (grade) {
           positions = grade.surface.positions.map((value, i) => i % 3 === 1 ? value + .075 : value);
@@ -2039,9 +2096,10 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
         transparent: true, opacity, depthWrite: opacity > 0, flatShading: Boolean(grade) });
       const surface = new THREE.Mesh(groundGeometry.get(id).geometry, material);
       surface.userData = { cellId: id, studyMaterial: true };
-      currentGroup.add(surface);
+      scene.add(surface);
+      yield;
     }
-    const addSoftMass = (form, parent = currentGroup, style, glazed = false) => {
+    const addSoftMass = (form, parent = scene, style, glazed = false) => {
       const { x, y, z, color, faceted = false } = form;
       const geometry = organicGeometry(form, glazed);
       if (!geometry) return;
@@ -2054,7 +2112,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       parent.add(mesh);
     };
     const addPodium = (slabs, style) => {
-      for (const slab of slabs) addSoftMass(slab, currentGroup, { ...style, color: podiumTone(style.color, slab.tier) });
+      for (const slab of slabs) addSoftMass(slab, scene, { ...style, color: podiumTone(style.color, slab.tier) });
     };
     if (state.context3D.generated) {
       for (const [id, forms] of displayed) {
@@ -2063,12 +2121,13 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
         const glazed = program === 'residential' && effectiveRules(id).residentialType === 'apartments';
         addPodium(massingCache.get(id).podiums, style);
         for (const form of forms) {
-          for (const support of form.groundParts) addSoftMass(support, currentGroup, style);
-          addSoftMass(form, currentGroup, style, glazed);
+          for (const support of form.groundParts) addSoftMass(support, scene, style);
+          addSoftMass(form, scene, style, glazed);
           addStructure(form, style.color);
         }
+        yield;
       }
-      for (const span of spans) if (!span.error) addSoftMass(span, currentGroup, state.appearance.programs[cellUse(span.config.a)]);
+      for (const span of spans) if (!span.error) addSoftMass(span, scene, state.appearance.programs[cellUse(span.config.a)]);
       const byKind = new Map();
       const surfaces = [...[...displayedParks.values()].flatMap(parkSurfaces), ...parkLinks.map(link => walkwayMesh(link, 'underpass'))];
       for (const surface of surfaces) {
@@ -2079,7 +2138,8 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
         for (const index of surface.indices) buffer.indices.push(index + offset);
       }
       for (const [kind, surface] of byKind) addSurface(surface, parkPalette[kind], kind === 'grass' || kind === 'parkEdge');
-      addParkObjects(currentGroup, displayedParks.values());
+      addParkObjects(scene, displayedParks.values());
+      yield;
     }
     for (const [id, config] of state.context3D.generated ? Object.entries(state.placed) : []) {
       const item = placementFor(id, config);
@@ -2099,7 +2159,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
         const polygon = ovalFootprint(item.w, item.d).map(point => ({ ...point, roof: item.height }));
         addSoftMass({ x: 0, y: 0, z: 0, color: item.color, polygon, holes: [] }, pivot, style);
       }
-      currentGroup.add(pivot);
+      scene.add(pivot);
       addStructure(item, style.color);
       addPodium(item.podiums, style);
       addPodium(item.footings, style);
@@ -2110,14 +2170,15 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
         geometry.computeVertexNormals();
         const plaza = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color: '#d5a962', side: THREE.DoubleSide }));
         plaza.userData = { studyGeometry: true, studyMaterial: true };
-        currentGroup.add(plaza);
+        scene.add(plaza);
       }
       const marker = new THREE.Mesh(new THREE.SphereGeometry(1.6, 10, 8), new THREE.MeshLambertMaterial({ color: '#f4d369' }));
       marker.position.set(item.entrance.x, item.y + 1.5, item.entrance.z);
       marker.userData = { studyGeometry: true, studyMaterial: true };
-      currentGroup.add(marker);
+      scene.add(marker);
       const target=item.node??item.pathEntry;
       if (target && state.context3D.routes) addPath({ ...item.entrance, y: item.y }, target, '#f1c77a');
+      yield;
     }
     for (const [color, { positions, indices }] of structure) {
       const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -2126,7 +2187,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       const tone = new THREE.Color(color).lerp(new THREE.Color('#eadccb'), .25);
       const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color: tone, side: THREE.DoubleSide, flatShading: true }));
       mesh.userData = { studyGeometry: true, studyMaterial: true };
-      currentGroup.add(mesh);
+      scene.add(mesh);
     }
     for (const { a, b, tier } of state.context3D.routes ? graph.guides : []) {
       if (!graph.grounds[tier].visible) continue;
@@ -2153,7 +2214,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineBasicMaterial({ color, depthTest: false }));
       line.userData = { studyGeometry: true, studyMaterial: true };
       line.renderOrder = 5;
-      currentGroup.add(line);
+      scene.add(line);
     }
     function addGroundStrip(a, b, style, ground) {
       const run = meters(a, b);
@@ -2180,28 +2241,29 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       geometry.computeVertexNormals();
       const strip = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color: style.color, map: textureFor(style), side: THREE.DoubleSide, transparent: true, opacity: .66 }));
       strip.userData = { studyGeometry: true, studyMaterial: true };
-      currentGroup.add(strip);
+      scene.add(strip);
     }
+  }
+
+  function update3DSelection() {
+    if (!view3D || view !== '3d') return;
+    $('selection-marker').hidden = !selected;
+    const placed = mode === 'building' && state.placed[selected];
+    let outline;
     if (selected) {
-      const ids = [selected, ...(mode === 'building' ? state.placed[selected]?.siteCells ?? [] : [])];
+      const ids = [selected, ...(placed?.siteCells ?? [])];
       const points = ids.flatMap(id => {
         const cell = cells.get(id);
         return cell.rings.flatMap(ring => ring.flatMap((point, index) =>
           [point, ring[(index + 1) % ring.length]].map(([x, z]) => new THREE.Vector3(x, parcelGround(selected, x, z, cell.y) + .6, z))));
       });
       const geometry = new THREE.BufferGeometry().setFromPoints(points);
-      const outline = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: '#ffed70', depthTest: false, depthWrite: false }));
-      outline.userData = { studyGeometry: true, studyMaterial: true };
+      outline = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: '#ffed70', depthTest: false, depthWrite: false }));
       outline.renderOrder = 20;
-      currentGroup.add(outline);
-    }
-    $('selection-marker').hidden = !selected;
-    if (selected) {
-      const placed = mode === 'building' && state.placed[selected];
       $('selection-name').textContent = placed ? buildingName(placed) : cells.get(selected).label + ' · ' + parcelUses[cellUse(selected)][0];
       $('frame-cell').textContent = placed ? 'Frame building' : 'Frame parcel';
     }
-    view3D.setStudyObjects(currentGroup);
+    view3D.setStudyOutline(outline);
   }
 
   function* prepareDesign() {
@@ -2253,12 +2315,17 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     if (persist) stash();
   }
 
-  function renderDesign() {
+  function renderSelection() {
     updateCell();
     if (selected) { updateMergeStatus(); renderMerges(); }
     draw();
     if (tool === 'network') compareWalks();
     if (tool === 'network') updateTransfers();
+    update3DSelection();
+  }
+
+  function renderDesign() {
+    renderSelection();
     rebuild3D();
     if (mode === 'drawing' && drawingTab === 'sheets') sheets?.project();
     $('apply-tier').disabled = $('delete-edge').disabled = edgeSelection === null || !state.edges[edgeSelection];
@@ -2270,43 +2337,61 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       + (tight ? ' · ' + tight + ' with no fit' : '') + ' · ' + Object.keys(state.placed).length + ' landmarks';
   }
 
+  function show3DUnavailable(error) {
+    setView('plan');
+    $('view-notice').textContent = '3D is unavailable. You can keep working in Plan or choose 3D to retry.';
+    $('view-notice').hidden = false;
+    if (error) console.error(error);
+  }
+
   function setView(next) {
+    const request = ++viewRequest;
     if (next === '3d') cancelMergePick();
     $('view-notice').hidden = true;
     view = next;
-    $('plan-stage').hidden = view !== 'plan' || (mode === 'drawing' && drawingTab !== 'diagram');
-    $('stage').hidden = view !== '3d';
+    $('plan-stage').hidden = view === '3d' ? Boolean(currentGroup) : mode === 'drawing' && drawingTab !== 'diagram';
+    $('stage').hidden = view !== '3d' || !currentGroup;
     $('model-layers').hidden = view !== '3d';
     $('plan-view').setAttribute('aria-pressed', view === 'plan');
     $('model-view').setAttribute('aria-pressed', view === '3d');
     $('zoom-in').disabled = $('zoom-out').disabled = view === '3d';
     if (view === '3d') {
-      if (!view3D) {
-        try {
-          view3D = createViewport($('stage'), viewModel, (id, { x, z }) => {
-            if (tool !== 'parcels') return;
-            if (cells.has(id) && cells.get(id).inCell(x, z)) { selectCell(id); return; }
-            const pieces = piecesBySource.get(id) ?? [];
-            const match = pieces.find(cell => cell.inCell(x, z)) ?? [...cells.values()].find(cell => cell.inCell(x, z));
-            selectCell(match?.id ?? '');
-          }, {
-            pickGroups: ['parcels', 'network'], roamingTracks: partition.roamingTracks ?? [],
-            onCameraChange(camera) { savedCamera = camera; saveWorkspace(); },
-            onMiss() { if (tool === 'parcels' && selected) selectCell(''); },
-          });
-        } catch (error) {
-          $('stage').querySelector('canvas')?.remove();
-          setView('plan');
-          $('view-notice').textContent = 'The 3D renderer could not start. Choose 3D to retry.';
-          $('view-notice').hidden = false;
-          console.error(error);
-          return;
-        }
-      }
-      if (!view3D.restoreCamera(savedCamera)) view3D.setView('axo', frame3D);
-      rebuild3D();
+      $('view-notice').textContent = 'Preparing 3D…';
+      $('view-notice').hidden = Boolean(currentGroup);
+      void open3D(request);
+    } else {
+      pendingScene = null;
     }
     saveWorkspace();
+  }
+
+  async function open3D(request) {
+    await yieldToBrowser();
+    if (request !== viewRequest) return;
+    try {
+      if (!view3D) {
+        view3D = createViewport($('stage'), viewModel, (id, { x, z }) => {
+          if (tool !== 'parcels') return;
+          if (cells.has(id) && cells.get(id).inCell(x, z)) { selectCell(id); return; }
+          const pieces = piecesBySource.get(id) ?? [];
+          const match = pieces.find(cell => cell.inCell(x, z)) ?? [...cells.values()].find(cell => cell.inCell(x, z));
+          selectCell(match?.id ?? '');
+        }, {
+          pickGroups: ['parcels', 'network'], roamingTracks: partition.roamingTracks ?? [],
+          preserveDrawingBuffer: false, pixelRatioLimit: 1.5,
+          onCameraChange(camera) { savedCamera = camera; saveWorkspace(); },
+          onContextLost() { if (view === '3d') show3DUnavailable(); },
+          onMiss() { if (tool === 'parcels' && selected) selectCell(''); },
+        });
+      }
+      if (!view3D.available()) { show3DUnavailable(); return; }
+      if (!view3D.restoreCamera(savedCamera)) view3D.setView('axo', frame3D);
+      update3DSelection();
+      rebuild3D();
+    } catch (error) {
+      if (!view3D) $('stage').querySelector('canvas')?.remove();
+      show3DUnavailable(error);
+    }
   }
 
   function drawingSnapshot(spec) {
@@ -2472,7 +2557,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     $('sync-studio').hidden = !studio;
     $('map-footer').hidden = studio;
     document.querySelector('.plan-workspace').classList.toggle('studio-open', studio);
-    $('plan-stage').hidden = sheet || studio || view !== 'plan';
+    $('plan-stage').hidden = sheet || studio || (view === '3d' && Boolean(currentGroup));
     $('plan-view').setAttribute('aria-pressed', !sheet && !studio && view === 'plan');
     $('open-sheets').setAttribute('aria-pressed', sheet);
     $('open-studio').setAttribute('aria-pressed', studio);
@@ -2501,7 +2586,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     frame3D = name;
     savedCamera = null;
     updateFrame();
-    if (view === '3d') view3D.setView('axo', name);
+    if (view === '3d') view3D?.setView('axo', name);
   }
 
   function setTracing(next) {
@@ -3365,19 +3450,16 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     showMerge(mergeDraft);
   }
   $('studio-opening').textContent = 'Preparing the model…';
-  let frameBudget = performance.now();
-  for (const _ of prepareDesign()) {
-    if (performance.now() - frameBudget < 24) continue;
-    await new Promise(resolve => setTimeout(resolve, 0));
-    frameBudget = performance.now();
-  }
+  await renderInBatches(prepareDesign());
   renderDesign();
   document.querySelector('[data-tool="' + (['parcels', 'rules', 'network', 'appearance'].includes(restored.tool) ? restored.tool : 'parcels') + '"]').click();
   const entry = new URLSearchParams(location.search);
   drawingTab = ['diagram','sheets','studio'].includes(restored.drawingTab) ? restored.drawingTab : 'studio';
-  if (entry.get('mode') === 'drawing' || (entry.get('view') !== '3d' && restored.mode === 'drawing')) document.querySelector('[data-mode="drawing"]').click();
-  else if (entry.get('mode') === 'building' || restored.mode === 'building') document.querySelector('[data-mode="building"]').click();
-  else if (entry.get('view') === '3d' || restored.view === '3d') setView('3d');
+  if (entry.get('view') !== 'plan') {
+    if (entry.get('mode') === 'drawing' || (entry.get('view') !== '3d' && restored.mode === 'drawing')) document.querySelector('[data-mode="drawing"]').click();
+    else if (entry.get('mode') === 'building' || restored.mode === 'building') document.querySelector('[data-mode="building"]').click();
+    else if (entry.get('view') === '3d' || restored.view === '3d') setView('3d');
+  }
   for (const item of document.querySelectorAll('.plan-tools summary')) {
     const id = item.closest('.plan-tools').id + '/' + (item.closest('[id]')?.id ?? '') + '/' + item.textContent;
     if (typeof restored.details?.[id] === 'boolean') item.parentElement.open = restored.details[id];
