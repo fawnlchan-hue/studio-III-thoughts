@@ -15,13 +15,14 @@ const map = $('map');
 const key = 'west-village-masterplan-1';
 const fillFields = {
   envelope: ['Fill pattern', { contour: 'Follow cell edges', clusters: 'Space out clusters' }],
+  detail: ['Geometry detail', { faceted: 'Low polygon', rounded: 'Smooth curves' }],
   setback: ['Setback from paths', 0, 18, .5, ' m'],
   occupancy: ['Interior coverage', 45, 100, 1, '%'],
   roundness: ['Overall fillet radius', 0, 12, .25, ' m'],
   courtyards: ['Courtyards', { none: 'None', cell: 'Whole cell', modules: 'Individual modules', both: 'Cell and modules' }],
   courtDepth: ['Cell courtyard edge depth', 2, 26, .5, ' m'],
   moduleCourtDepth: ['Module courtyard edge depth', 1, 14, .5, ' m'],
-  split: ['Split pattern', { continuous: 'Single continuous form', bands: 'Curved bands', paired: 'Paired ribbons', staggered: 'Staggered ribbons', fan: 'Radial fan' }],
+  split: ['Split pattern', { balanced: 'Proportional pieces', continuous: 'Single continuous form', bands: 'Curved bands', paired: 'Paired ribbons', staggered: 'Staggered ribbons', fan: 'Radial fan' }],
   density: ['Split count', 1, 12, 1, ''],
   turn: ['Split rotation', -90, 90, 1, '°'],
   bend: ['Seam curvature', -100, 100, 1, '%'],
@@ -65,6 +66,7 @@ const mergeFields = {
 const drawingLayers = { river: 'River', guide: 'Maya network guide', cells: 'Parcel boundaries', massing: 'Proposed massing', merges: 'Overhead merges', envelopes: 'Parent form outlines', routes: 'Route hierarchy', test: 'Tested walk', notes: 'Callouts' };
 const profileLabels = { resident: 'Resident', visitor: 'Visitor', event: 'Event crowd' };
 const sceneLayers = [
+  ['show-activity', 'activity', 'People & animals'],
   ['show-terrain', 'terrain', 'Terrain'], ['show-river', 'river', 'River'],
   ['show-context', 'context', 'Existing buildings'], ['show-cells', 'parcels', 'Colored cells'],
   ['show-guide', 'network', 'Maya path network'], ['show-source-massing', 'massing', 'Maya massing'],
@@ -72,6 +74,7 @@ const sceneLayers = [
   ['show-generated', 'generated', 'Study massing & landmarks'], ['show-routes', 'routes', 'Study routes'],
   ['show-fauna', 'fauna', 'Fauna'], ['show-people', 'people', 'People & bikes'],
 ];
+const activityLayers = new Set(['figures', 'people', 'fauna']);
 const readSceneLayers = source => Object.fromEntries(sceneLayers.map(([, key]) => [key, source?.[key] !== false]));
 
 function blankStudy() {
@@ -1359,10 +1362,15 @@ async function run(model, partition, arenaText) {
   }
   function rebuild3D() {
     if (!view3D || view !== '3d') return;
-    for (const [id, key] of sceneLayers) $(id).setAttribute('aria-pressed', state.context3D[key]);
-    view3D.showFauna(state.context3D.fauna);
-    view3D.showPeople(state.context3D.people);
-    if (state.context3D.people) {
+    const activity = state.context3D.activity;
+    const visible = key => state.context3D[key] && (activity || !activityLayers.has(key));
+    for (const [id, key] of sceneLayers) {
+      $(id).setAttribute('aria-pressed', visible(key));
+      $(id).disabled = !activity && activityLayers.has(key);
+    }
+    view3D.showFauna(visible('fauna'));
+    view3D.showPeople(visible('people'));
+    if (visible('people')) {
       const key = [...displayed.keys()].map(id => id + ':' + massingCache.get(id)?.key).join('|');
       if (key !== peopleLayout) {
         peopleLayout = key;
@@ -1378,7 +1386,7 @@ async function run(model, partition, arenaText) {
       });
     }
     view3D.apply({
-      layers: { ...Object.fromEntries(Object.keys(groups).map(group => [group, true])), ...state.context3D, parcels: false },
+      layers: { ...Object.fromEntries(Object.keys(groups).map(group => [group, visible(group)])), parcels: false },
       cut: { axis: 'off', level: 0 }, edits: {}, materials: networkMaterials,
     });
     if (currentGroup) {
@@ -1403,10 +1411,11 @@ async function run(model, partition, arenaText) {
       surface.userData = { cellId: id, studyMaterial: true };
       currentGroup.add(surface);
     }
-    const addSoftMass = ({ x, y, z, color, polygon, holes }, parent = currentGroup, style) => {
+    const addSoftMass = ({ x, y, z, color, polygon, holes, faceted = false }, parent = currentGroup, style) => {
       const geometry = organicGeometry(polygon, holes, x, z);
       if (!geometry) return;
-      const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color: style?.color ?? color, map: style ? textureFor(style) : null, side: THREE.DoubleSide }));
+      const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color: style?.color ?? color, map: style ? textureFor(style) : null,
+        side: THREE.DoubleSide, flatShading: faceted }));
       mesh.position.set(x, y, z);
       mesh.userData = { studyGeometry: true, studyMaterial: true };
       parent.add(mesh);
@@ -2080,6 +2089,7 @@ async function run(model, partition, arenaText) {
   $('model-view').addEventListener('click', () => setView('3d'));
   for (const [id, group, label] of sceneLayers) {
     const button = Object.assign(document.createElement('button'), { type: 'button', id, textContent: label });
+    if (group === 'activity') button.title = 'Toggle roaming people, bikes, animals, and Maya scale figures together';
     button.addEventListener('click', () => {
       state.context3D[group] = !state.context3D[group];
       refresh(true);
@@ -2423,6 +2433,7 @@ async function run(model, partition, arenaText) {
     ['connection', 'Connect the entrance', 'Building Design', 'building', 'landmark threshold approach junction'],
     ['merge-apply', 'Merge cells', 'Selected cell', 'parcels', 'tunnel bridge join adjacent neighboring cell'],
     ['scene-layer-toggle', 'Scene layers', 'Masterplan 3D', 'scene', 'terrain buildings cells routes fauna visibility hide show'],
+    ['show-activity', 'People & animals', 'Masterplan 3D', 'scene', 'toggle fauna bikes bicycles wildlife scale figures hide show'],
     ['appearance-family', 'Color or texture', 'Appearance', 'appearance', 'hierarchy program style hatch massing path'],
     ['tier', 'Route hierarchy', 'Network', 'network', 'high moderate low trace tiers'],
     ['ground-tier', 'Network layers', 'Network', 'network', 'stack vertical horizontal elevated recessed underlying'],
