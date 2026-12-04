@@ -27,6 +27,7 @@ const files = {
   '/vendor/clipper.mjs': 'vendor/clipper.mjs',
   '/data/path-cells.json': 'data/path-cells.json',
   '/data/networks-layered.json': 'data/networks-layered.json',
+  '/data/high-deck-outline.json': 'data/high-deck-outline.json',
   '/data/micromobility.json': 'data/micromobility.json',
   '/data/grading-areas.json': 'data/grading-areas.json',
   '/data/arena.obj': 'data/arena.obj',

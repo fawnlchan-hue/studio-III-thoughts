@@ -490,10 +490,17 @@ export function generateMassing(cell, config, sample, palette) {
   result.availableArea = areaOf(cell.paths);
   if (result.availableArea < 3) return result;
 
-  const span = Math.min(cell.box[2] - cell.box[0], cell.box[3] - cell.box[1]);
-  const fillInset = (1 - config.occupancy / 100) * Math.min(span / 2, Math.sqrt(result.availableArea) / 2);
+  const podium = config.podium ?? 'solid';
+  const hasFrontage = podium === 'frontage';
+  const hasPodium = podium === 'layered';
+  const hasRaisedBase = hasFrontage || hasPodium;
   let parents = soften(cell.paths, config.roundness);
-  const upperLimit = offset(parents, -fillInset);
+  let upperLimit;
+  if (hasRaisedBase) {
+    const span = Math.min(cell.box[2] - cell.box[0], cell.box[3] - cell.box[1]);
+    const fillInset = (1 - config.occupancy / 100) * Math.min(span / 2, Math.sqrt(result.availableArea) / 2);
+    upperLimit = offset(parents, -fillInset);
+  }
   if (config.envelope === 'courtyard' || config.courtyards === 'cell' || config.courtyards === 'both') {
     const inner = offset(parents, -config.courtDepth);
     if (areaOf(inner) >= 4) parents = difference(parents, inner).flatMap(ringsOf);
@@ -517,8 +524,7 @@ export function generateMassing(cell, config, sample, palette) {
   const softenSeam = config.pieceRoundness ?? config.roundness * .65;
   const nominal = config.height * (1 - (config.riverReduction ?? 0));
   const frontageHeight = Math.min(config.frontageHeight ?? 3.8, Math.max(2, nominal * .72));
-  const podium = config.podium ?? 'solid';
-  const upperStep = podium === 'passage' ? .1 : Math.min(2.4, Math.max(.8, (nominal - frontageHeight) * .22));
+  const upperStep = Math.min(2.4, Math.max(.8, (nominal - frontageHeight) * .22));
   const color = palette[config.use][1];
   const width = parents.length && (split || hasModuleSpace(parents, config.minModuleWidth)) ? config.minModuleWidth : 0;
   const fit = (shapes, minimum) => block ? shapes.flatMap(shape => blockFootprints(shape, basis, Math.min(.35, seam * .18), minimum))
@@ -543,17 +549,16 @@ export function generateMassing(cell, config, sample, palette) {
       const rings = ringsOf(polygon);
       const area = areaOf(rings);
       if (area < 2) continue;
-      const step = Math.min(upperStep, Math.sqrt(area) * .1);
-      const stepped = intersection(offset(rings, -step), upperLimit);
-      let upper = fit(stepped.filter(shape => areaOf(ringsOf(shape)) >= 2), width);
-      if (!upper.length) upper = fit([polygon], width);
+      const volumes = hasRaisedBase ? intersection(offset(rings, -Math.min(upperStep, Math.sqrt(area) * .1)), upperLimit) : [polygon];
+      let upper = fit(volumes, width);
+      if (!upper.length && hasRaisedBase) upper = fit([polygon], width);
       if (!upper.length && split) return simpler();
       if (!upper.length) upper = fit([polygon], 0);
       if (!width && !split && !polygon.holes.length && upper.length > 1) {
         upper = [upper.reduce((largest, shape) => areaOf(ringsOf(shape)) > areaOf(ringsOf(largest)) ? shape : largest)];
       }
       if (!upper.length) continue;
-      frontage.push(polygon);
+      if (hasRaisedBase) frontage.push(polygon);
       final.push(...upper);
     }
   }
@@ -561,7 +566,6 @@ export function generateMassing(cell, config, sample, palette) {
   const progress = point => Math.min(1, Math.max(0, (basis.local(point)[0] - uMin) / (uMax - uMin)));
   const profileAt = t => config.depthProfile === 'crest' ? .71 + .46 * Math.sin(Math.PI * t)
     : config.depthProfile === 'terrace' ? .66 + .68 * t : 1;
-  const hasPodium = podium === 'layered';
   const pieces = final.filter(polygon => areaOf(ringsOf(polygon)) >= 2);
   const gradeRings = hasPodium ? [...parents, ...pieces.map(piece => piece.outer)] : [];
   const podiumTop = hasPodium ? gradeRings.reduce((grade, ring) => ring.reduce((high, point) => {
@@ -577,9 +581,8 @@ export function generateMassing(cell, config, sample, palette) {
     opening = path([[lo - 4, -half], [hi + 4, -half], [hi + 4, half], [lo - 4, half]]
       .map(([x, z]) => openingAxis.world(x, z + openingShift)));
   }
-  if (!hasPodium) {
-    const bases = opening ? frontage.flatMap(piece => difference(ringsOf(piece), [opening])) : frontage;
-    for (const part of bases) {
+  if (hasFrontage) {
+    for (const part of frontage) {
       const area = areaOf(ringsOf(part));
       if (area < .1) continue;
       const [polygon, ...holes] = ringsOf(part).map(ring => ring.map(xy));
@@ -621,7 +624,9 @@ export function generateMassing(cell, config, sample, palette) {
       roofAt = point => original(point) + extra - openingHeight;
       const remnants = difference(ringsOf(polygon), [opening]);
       for (const remnant of block ? remnants.flatMap(p => blockFootprints(p, basis, 0)) : remnants) {
-        if (areaOf(ringsOf(remnant)) < 2) continue;
+        const supportArea = areaOf(ringsOf(remnant));
+        if (supportArea < 2) continue;
+        result.builtArea += supportArea;
         const [polygon, ...holes] = ringsOf(remnant).map(ring => ring.map(xy));
         const base = Math.min(...polygon.map(point => sample(point.x, point.z, grade)));
         const roof = grade + openingHeight - base;
@@ -629,6 +634,7 @@ export function generateMassing(cell, config, sample, palette) {
         groundParts.push({ polygon, holes, x, z, y: base, height: roof, color: palette[config.use][1], block, faceted: block });
       }
     }
+    if (!hasRaisedBase && !raised) result.builtArea += area;
     for (const loop of loops) for (const point of loop) {
       point.roof = roofAt?.(point) ?? height;
       if (config.followGround && !hasPodium && !raised) point.base = sample(point.x, point.z, grade) - grade - .08;

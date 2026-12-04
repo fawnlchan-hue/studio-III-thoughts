@@ -2,10 +2,9 @@ import * as THREE from 'three';
 import { OBJLoader } from './vendor/OBJLoader.js';
 import { createViewport, groups } from './model-view.mjs';
 import { blockFaces, buildCells, generateMassing, layeredPodium, projectedFootprint, pathOracle, mergeAcrossPath, mergeDefaults, refineRoof } from './cell-massing.mjs';
-import { apartmentGlazing, glazingRepeat, makeAppearance, mobilityHue, pathRoles, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
+import { apartmentGlazing, glazingRepeat, makeAppearance, pathRoles, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
 import { addParkObjects, generatePark, parkDefaults, parkFeatureRing, parkLabels, parkPalette, parkPlanSymbols, parkSurfaces, parkThemes } from './parks.mjs';
 import { parkPassages, trailDistance, walkwayMesh } from './park-landscape.mjs';
-import { buildMobilityLanes, mobilityDefaults } from './mobility-lanes.mjs';
 import { deckGround, deckGroundPalette } from './network-ground.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges } from './site-grading.mjs';
 import { podiumKinds, screenKinds, tectonicMesh } from './tectonics.mjs';
@@ -135,7 +134,7 @@ const readSceneLayers = source => Object.fromEntries(sceneLayers.map(([, key]) =
 
 function blankStudy(parcelRevision) {
   return { version: 2, parcelRevision, fills: {}, placed: {}, merges: [], nodes: [], edges: [], grounds: {}, links: [], separate: {}, notes: [], assets: {}, walk: null,
-    context3D: readSceneLayers(), appearance: makeAppearance(), mobility: { ...mobilityDefaults }, grading: { ...gradingDefaults, parcels: {} },
+    context3D: readSceneLayers(), appearance: makeAppearance(), grading: { ...gradingDefaults, parcels: {} },
     site: { enabled: false, rules: {}, riverGradient: 0 }, programRules: {}, classifications: {}, excluded: {}, drawing: {
     title: 'West Village · Ground connections',
     layers: Object.fromEntries(Object.keys(drawingLayers).map(name => [name, name !== 'envelopes'])),
@@ -235,7 +234,7 @@ function bindFields(container, fields, callback, live = true) {
     }
     row.append(control);
     section.append(row);
-    if (['courtDepth', 'moduleCourtDepth', 'roofFlow', 'roofTwist', 'openness', 'frontageHeight', ...openingFields].includes(name) || Object.hasOwn(podiumFields, name)
+    if (['courtDepth', 'moduleCourtDepth', 'roofFlow', 'roofTwist', 'openness', 'occupancy', 'frontageHeight', ...openingFields].includes(name) || Object.hasOwn(podiumFields, name)
       || subdivisionSettings.has(name)) show[name] = row;
   }
   return values => {
@@ -250,10 +249,11 @@ function bindFields(container, fields, callback, live = true) {
       row.hidden = name === 'courtDepth' ? !['cell', 'both'].includes(values.courtyards)
         : name === 'moduleCourtDepth' ? !['modules', 'both'].includes(values.courtyards)
           : name === 'roofFlow' || name === 'roofTwist' ? values.roofStyle === 'level'
-            : name === 'frontageHeight' ? ground === 'layered'
-            : Object.hasOwn(podiumFields, name) ? ground !== 'layered' && !(name === 'podiumHeight' && ground === 'passage')
-              : openingFields.includes(name) ? ground !== 'passage'
-                : name === 'openness' ? values.screen === 'none' : values.split === 'continuous' && values.envelope !== 'clusters';
+            : name === 'frontageHeight' ? ground !== 'frontage'
+              : name === 'occupancy' ? ground !== 'frontage' && ground !== 'layered'
+                : Object.hasOwn(podiumFields, name) ? ground !== 'layered' && !(name === 'podiumHeight' && ground === 'passage')
+                  : openingFields.includes(name) ? ground !== 'passage'
+                    : name === 'openness' ? values.screen === 'none' : values.split === 'continuous' && values.envelope !== 'clusters';
     }
   };
 }
@@ -447,7 +447,6 @@ function readStudy(value, cells, legacyCenters, partition) {
   result.site.riverGradient = bound(value.site?.riverGradient, 0, 90, 0);
   result.context3D = readSceneLayers(value.context3D);
   result.appearance = makeAppearance(value.appearance);
-  result.mobility = { enabled: value.mobility?.enabled !== false, width: bound(value.mobility?.width, 2.8, 4.6, mobilityDefaults.width) };
   result.grading = { enabled: value.grading?.enabled !== false, rise: bound(value.grading?.rise, 2, 18, gradingDefaults.rise),
     reach: bound(value.grading?.reach, 15, 95, gradingDefaults.reach), parcels: {} };
   for (const [id, mode] of Object.entries(value.grading?.parcels ?? {})) {
@@ -550,7 +549,7 @@ function readStudy(value, cells, legacyCenters, partition) {
 }
 
 
-async function run(model, partition, arenaText, decks, mobilityLayout, gradingAreas) {
+async function run(model, partition, arenaText, decks, highDeckOutline, gradingAreas) {
   const cells = buildCells(partition);
   const gradeZones = new Map([...cells].map(([id, cell]) => [id, gradingAreas?.[id]?.map(area => buildCells({ cells: [{ ...area, id, y: cell.y }] }).get(id)) ?? [cell]]));
   const nearRiver = riverProximity(model, cells);
@@ -600,17 +599,6 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
   ] });
   const deckGrade = terrainSampler({ objects: deckSurfaces.map(object => ({ ...object, group: 'terrain' })) });
   const tierGrades = new Map(deckSurfaces.map((object, i) => [decks[i].tier, terrainSampler({ objects: [{ ...object, group: 'terrain' }] })]));
-  const mobilityDeck = decks.find(layer => layer.tier === 'high');
-  let laneCache;
-  function mobility() {
-    const { enabled, width } = state.mobility;
-    if (!enabled || !mobilityLayout?.branches?.length || !mobilityDeck) return null;
-    if (laneCache?.width !== width) {
-      laneCache = buildMobilityLanes(mobilityLayout, width, tierGrades.get('high'), mobilityDeck);
-      laneCache.width = width;
-    }
-    return laneCache;
-  }
   const samplePath = (x, z, fallback) => deckGrade(x, z) ?? legacyPathGrade(x, z, fallback);
   const onPath = pathOracle(partition);
   const bankEdges = [];
@@ -684,7 +672,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
   $('use-arena').disabled = !arena;
   const assets = new Map();
   const cellGraphics = new Map();
-  const blueOutline = mobilityDeck && mobilityLayout?.outline ? ringPath(mobilityLayout.outline) : null;
+  const blueOutline = decks.some(layer => layer.tier === 'high') && highDeckOutline ? ringPath(highDeckOutline) : null;
   const networkBase = Object.entries(pathRoles).map(([name, tier]) => [tier === 'high' && blueOutline ? blueOutline : ringPath(partition.paths[name].flat()), tier]);
   const riverBase = meshDrawing(model.objects.filter(object => object.group === 'river'));
   const named = [...cells].map(([id, cell]) => [id, cell.label]);
@@ -1104,13 +1092,6 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     showGround(ground);
     $('ground-visible').checked = ground.visible;
     $('ground-walkable').checked = ground.walkable;
-  }
-
-  function updateMobility() {
-    $('mobility-enabled').checked = state.mobility.enabled;
-    $('mobility-width').value = state.mobility.width;
-    $('mobility-width').disabled = !state.mobility.enabled;
-    $('mobility-width-value').textContent = state.mobility.width + ' m';
   }
 
   function updateTransfers() {
@@ -1706,15 +1687,6 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     svgGroup('river')?.append(svg('path', { d: riverBase, fill: '#c6d7d9' }));
     const guide = svgGroup('guide');
     if (guide) for (const [d, tier] of networkBase) guide.append(svg('path', { d, fill: planPaint(state.appearance, 'paths', tier), 'fill-rule': 'evenodd' }));
-    const band = guide && mobility();
-    if (band) {
-      band.planPath ??= ringPath(band.rings.map(ring => ring.map(p => p.map(value => value.toFixed(2)))));
-      const mask = svg('clipPath', { id: 'mobility-deck-clip' });
-      mask.append(svg('path', { d: blueOutline, 'clip-rule': 'evenodd' }));
-      guide.append(mask);
-      guide.append(svg('path', { d: band.planPath, fill: mobilityHue(state.appearance.paths.high.color), 'fill-rule': 'nonzero',
-        'clip-path': 'url(#mobility-deck-clip)', 'pointer-events': 'none', 'data-mobility-lane': '' }));
-    }
     const parcels = svgGroup('cells', { stroke: '#b4a8ac', 'stroke-width': '0.55', 'stroke-linejoin': 'round' });
     if (parcels) {
       for (const [id, d] of cellGraphics) {
@@ -1935,7 +1907,8 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       if (paths.length >= limit) break;
       const cell = cells.get(id);
       const { frontages, podiums } = massingCache.get(id);
-      const occupied = [...frontages, ...podiums.filter(slab => slab.tier === 0), ...forms.flatMap(form => form.groundParts)];
+      const occupied = [...frontages, ...podiums.filter(slab => slab.tier === 0),
+        ...forms.flatMap(form => form.openingHeight ? form.groundParts : [form])];
       const passable = point => cell.inCell(point.x, point.z) && occupied.every(form => !inside(point,form.polygon) || form.holes.some(hole=>inside(point,hole)));
       for (const form of occupied) for (const loop of form.holes) {
         const center=loop.reduce((p,v)=>({x:p.x+v.x/loop.length,z:p.z+v.z/loop.length}),{x:0,z:0});
@@ -2007,13 +1980,11 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     }
     view3D.showFauna(visible('fauna'));
     view3D.showPeople(visible('people'));
-    const mobility3D = visible('network') && state.appearance.paths.high.deckVisible ? mobility() : null;
     if (visible('people')) {
-      const key = (mobility3D?.width ?? '') + ':' + (visible('generated') ? parkLinkKey
-        + [...displayed.keys()].map(id => id + ':' + massingCache.get(id)?.key).join('|') : '');
+      const key = visible('generated') ? parkLinkKey + [...displayed.keys()].map(id => id + ':' + massingCache.get(id)?.key).join('|') : '';
       if (key !== peopleLayout) {
         peopleLayout = key;
-        view3D.setStudyPaths(visible('generated') ? walkingPathsInCells() : [], mobility3D?.ridingTracks ?? []);
+        view3D.setStudyPaths(visible('generated') ? walkingPathsInCells() : [], []);
       }
     }
     const networkMaterials = {};
@@ -2029,14 +2000,13 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       cut: { axis: 'off', level: 0 }, edits: {}, materials: networkMaterials,
     });
     yield;
-    function addSurface({ positions, indices, uv }, color, flatShading = false, overlay = 0, map = null) {
+    function addSurface({ positions, indices, uv }, color, flatShading = false, map = null) {
       if (!indices.length) return;
       const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
       if (uv) geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
       geometry.setIndex(indices);
       geometry.computeVertexNormals();
-      const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color, map, side: THREE.DoubleSide, flatShading,
-        polygonOffset: overlay !== 0, polygonOffsetFactor: -overlay, polygonOffsetUnits: -overlay }));
+      const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color, map, side: THREE.DoubleSide, flatShading }));
       mesh.userData = { studyGeometry: true, studyMaterial: true };
       scene.add(mesh);
     }
@@ -2052,7 +2022,6 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       scene.add(mesh);
       yield;
     }
-    if (mobility3D) addSurface(mobility3D.surface, mobilityHue(state.appearance.paths.high.color), false, 3);
     if (visible('terrain')) {
       const land = new Map();
       for (const grade of parcelGrades.values()) for (const part of [grade.surface, grade.walls, ...grade.entries.flatMap(entry => entry.mesh ?? [])]) {
@@ -2153,7 +2122,7 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       }
       for (const [program, buffer] of streetMeshes) {
         const style = state.appearance.programs[program];
-        addSurface(buffer, frontageTone(style.color), true, 0, textureFor(style));
+        addSurface(buffer, frontageTone(style.color), true, textureFor(style));
       }
       for (const span of spans) if (!span.error) addSoftMass(span, scene, state.appearance.programs[cellUse(span.config.a)]);
       const byKind = new Map();
@@ -2484,8 +2453,6 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       if (!decks.length) for (const pieces of Object.values(partition.paths)) for (const rings of pieces) {
         for (const ring of rings) trace(ring, 'network', (x,z) => samplePath(x,z,0));
       }
-      const band = mobility();
-      if (band) for (const ring of band.rings) trace(ring, 'network', (x, z) => samplePath(x, z, 0) + .035);
       if (state.context3D.deckGround) for (const part of terrainConnections().inherited) addMesh(part.positions, part.indices, 'network');
     }
     if (spec.layers.routes) for (const {a,b,tier} of graph.guides) {
@@ -3116,18 +3083,6 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     refresh(true);
   });
   $('ground-tier').addEventListener('change', updateGround);
-  $('mobility-enabled').addEventListener('change', event => {
-    state.mobility.enabled = event.target.checked;
-    updateMobility();
-    refresh(true);
-  });
-  $('mobility-width').addEventListener('input', event => {
-    $('mobility-width-value').textContent = event.target.value + ' m';
-  });
-  $('mobility-width').addEventListener('change', event => {
-    state.mobility.width = event.target.valueAsNumber;
-    refresh(true);
-  });
   for (const field of ['visible', 'walkable']) {
     $('ground-' + field).addEventListener('change', event => {
       const tier = $('ground-tier').value;
@@ -3282,7 +3237,6 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
       updateRules();
       updateAppearance();
       updateGround();
-      updateMobility();
       updateGrading();
       selectCell('');
       restoreWalkControls();
@@ -3320,8 +3274,6 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
     ['appearance-family', 'Color or texture', 'Appearance', 'appearance', 'hierarchy program style hatch massing path'],
     ['appearance-thickness', 'Network deck thickness', 'Appearance', 'decks', 'path layer layered simplified depth thickness'],
     ['tier', 'Route hierarchy', 'Network', 'network', 'high moderate low trace tiers'],
-    ['mobility-enabled', 'Micromobility lane', 'Network', 'network', 'dark blue high bikes ebike e-bike scooter skateboard golf cart'],
-    ['mobility-width', 'Micromobility lane width', 'Network', 'network', 'dark blue high cycle track bike scooter cart'],
     ['ground-tier', 'Network layers', 'Network', 'network', 'stack vertical horizontal elevated recessed underlying'],
     ['ground-visible', 'Show a network layer', 'Network', 'network', 'hide visibility tier isolate'],
     ['ground-walkable', 'Include a layer in route tests', 'Network', 'network', 'exclude isolate single network'],
@@ -3452,7 +3404,6 @@ async function run(model, partition, arenaText, decks, mobilityLayout, gradingAr
   updateDrawing();
   updateRules();
   updateGround();
-  updateMobility();
   updateGrading();
   updateAppearance();
   const previousWorkspace = restored.parcelRevision !== partition.parcelRevision ? partition.previousCells : null;
@@ -3508,12 +3459,12 @@ async function loadStudioData(file, format = 'json') {
   return response[format]();
 }
 
-const [model, partition, arena, decks, mobility, grades] = await Promise.all([
+const [model, partition, arena, decks, highDeckOutline, grades] = await Promise.all([
   loadStudioData('west-village.json'),
   loadStudioData('path-cells.json'),
   loadStudioData('arena.obj', 'text').catch(() => ''),
   loadStudioData('networks-layered.json').catch(() => []),
-  loadStudioData('micromobility.json').catch(() => null),
+  loadStudioData('high-deck-outline.json').catch(() => null),
   loadStudioData('grading-areas.json').catch(() => null),
 ]);
-await run(model, partition, arena, decks, mobility, grades);
+await run(model, partition, arena, decks, highDeckOutline, grades);

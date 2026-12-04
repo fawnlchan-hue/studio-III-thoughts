@@ -171,12 +171,6 @@
       </div>
       <div id="network-panel" hidden>
         <h2>Pedestrian network</h2>
-        <details id="mobility-settings"><summary>Micromobility</summary>
-          <label class="check"><input id="mobility-enabled" type="checkbox"> Micromobility lane</label>
-          <label for="mobility-width">Lane width <output id="mobility-width-value"></output></label>
-          <input id="mobility-width" type="range" min="2.8" max="4.6" step=".1">
-          <p class="hint">An edge band for bikes, e-bikes, e-scooters, skateboards, and golf carts. It narrows where the dark-blue deck pinches.</p>
-        </details>
         <details id="building-points-panel" hidden><summary>Building points of interest</summary><ul id="building-points" class="cell-merges"></ul></details>
         <label for="tier">Route hierarchy</label><select id="tier"></select>
         <div class="actions"><button id="trace" class="primary" aria-pressed="false">Trace path</button><button id="undo-route">Undo segment</button><button id="apply-tier" disabled>Set selected tier</button><button id="delete-edge" disabled>Delete selected</button></div>
@@ -244,7 +238,7 @@
     const revision = Date.now().toString(36);
     const fresh = path => path + '?studio=' + revision;
     const modules = [
-      'appearance', 'cell-massing', 'drawing-sheets', 'fauna', 'mobility-lanes', 'model-view', 'network-decks', 'network-ground',
+      'appearance', 'cell-massing', 'drawing-sheets', 'fauna', 'model-view', 'network-decks', 'network-ground',
       'parcel-migration', 'park-landscape', 'parks', 'people', 'plan-core', 'site-grading', 'tectonics'
     ];
     const imports = { three: './vendor/three.module.js' };
