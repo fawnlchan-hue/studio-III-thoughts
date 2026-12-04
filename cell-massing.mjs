@@ -1,4 +1,5 @@
 import Clipper from './vendor/clipper.mjs';
+import { minMassingHeight, minMassingWidth } from './plan-core.mjs';
 
 const scale = 1000;
 const path = ring => ring.map(([x, z]) => ({ X: Math.round(x * scale), Y: Math.round(z * scale) }));
@@ -300,15 +301,27 @@ function simplifyRing(ring, tolerance) {
 
 const turnAt = (a, b, c) => (b.X - a.X) * (c.Y - b.Y) - (b.Y - a.Y) * (c.X - b.X);
 
-function fitBlock(outline, area, width) {
-  const direction = Math.sign(Clipper.Clipper.Area(outline));
-  const convex = points => points.every((point, i) => direction * turnAt(point, points[(i + 1) % points.length], points[(i + 2) % points.length]) > 1);
-  const wideEnough = (ring, size) => size >= width ** 2 && (!width || ring.every((a, i) => {
+function convexWidthAtLeast(ring, width) {
+  return ring.every((a, i) => {
     const b = ring[(i + 1) % ring.length];
     const dx = b.X - a.X, dy = b.Y - a.Y;
     return Math.max(...ring.map(p => Math.abs(dx * (p.Y - a.Y) - dy * (p.X - a.X)))) >= width * scale * Math.hypot(dx, dy);
-  }));
-  if (outline.length <= 4 && convex(outline)) return wideEnough(outline, area) ? { outer: outline, holes: [] } : null;
+  });
+}
+
+function fitsMassingWidth(polygon, width) {
+  if (hasModuleSpace(ringsOf(polygon), width)) return true;
+  if (polygon.holes.length) return false;
+  const ring = polygon.outer;
+  const direction = Math.sign(Clipper.Clipper.Area(ring));
+  return ring.every((a, i) => direction * turnAt(a, ring[(i + 1) % ring.length], ring[(i + 2) % ring.length]) >= 0)
+    && convexWidthAtLeast(ring, width);
+}
+
+function fitBlock(outline, area, width) {
+  const direction = Math.sign(Clipper.Clipper.Area(outline));
+  const convex = points => points.every((point, i) => direction * turnAt(point, points[(i + 1) % points.length], points[(i + 2) % points.length]) > 1);
+  if (outline.length <= 4 && convex(outline)) return convexWidthAtLeast(outline, width) ? { outer: outline, holes: [] } : null;
 
   let tolerance = Math.max(.09, Math.sqrt(area) * .019) * scale;
   let points = outline;
@@ -325,7 +338,7 @@ function fitBlock(outline, area, width) {
     const ring = indices.map(i => points[i]);
     if (!convex(ring)) return;
     const size = areaOf([ring]);
-    if (size < 2 || !wideEnough(ring, size)) return;
+    if (size < 2 || (width && !convexWidthAtLeast(ring, width))) return;
     const shortest = Math.min(...ring.map((p, i) => Math.hypot(p.X - ring[(i + 1) % ring.length].X, p.Y - ring[(i + 1) % ring.length].Y) / scale));
     const shape = Math.min(1, shortest / (Math.sqrt(size) * .19));
     candidates.push({ ring, score: size * (.90 + .10 * shape) * (ring.length === 4 ? 1 : .95) });
@@ -344,7 +357,7 @@ function fitBlock(outline, area, width) {
 function blockFootprints(piece, basis, gap, width = 0, depth = 0) {
   const rings = ringsOf(piece);
   const area = areaOf(rings);
-  if (area < Math.max(2, width ** 2)) return [];
+  if (area < 2) return [];
   const fit = piece.holes.length ? null : fitBlock(piece.outer, area, width);
   const fittedArea = fit ? areaOf([fit.outer]) : 0;
   if (fit && (fittedArea >= area * .68 || depth >= 2 || area < 14)) return [fit];
@@ -380,7 +393,7 @@ export function blockFaces(corners) {
   return [base, roof, ...walls];
 }
 
-function fitRoofPlane(outline, target, level) {
+function fitRoofPlane(outline, target, level, minimumHeight) {
   const count = outline.length;
   const x = outline.reduce((sum, p) => sum + p.x, 0) / count;
   const z = outline.reduce((sum, p) => sum + p.z, 0) / count;
@@ -402,11 +415,11 @@ function fitRoofPlane(outline, target, level) {
   sx /= limiter;
   sz /= limiter;
   const slope = point => (point.x - x) * sx + (point.z - z) * sz;
-  const datum = Math.max(mean, 2 - Math.min(...outline.map(slope)));
+  const datum = Math.max(mean, minimumHeight - Math.min(...outline.map(slope)));
   return point => datum + slope(point);
 }
 
-function roofField(config, basis, cellBounds, pieceBounds, nominal, height) {
+function roofField(config, basis, cellBounds, pieceBounds, nominal, height, minimumHeight) {
   if (config.roofStyle === 'level' || config.roofFlow === 0) return null;
   const [u0, u1, v0, v1] = cellBounds;
   const [a, b, c, d] = pieceBounds;
@@ -433,7 +446,7 @@ function roofField(config, basis, cellBounds, pieceBounds, nominal, height) {
   }
 
   const midpoint = relief((a + b) / 2, (c + d) / 2);
-  return point => Math.max(2, height + strength * (relief(...basis.local(point)) - midpoint));
+  return point => Math.max(minimumHeight, height + strength * (relief(...basis.local(point)) - midpoint));
 }
 
 function sharedBlockRoof(config, basis, bounds, nominal, datum, profileAt) {
@@ -485,7 +498,7 @@ export function refineRoof(caps, outline, roofAt, limit) {
 export function generateMassing(cell, config, sample, palette) {
   const result = { masses: [], frontages: [], podiums: [], envelope: [], availableArea: 0, builtArea: 0 };
   if (!config) return result;
-  config = { ...config, minModuleWidth: config.minModuleWidth ?? 6 };
+  config = { ...config, minModuleWidth: Math.max(minMassingWidth, config.minModuleWidth ?? 6) };
   const rand = randomSequence(config.seed >>> 0);
   result.availableArea = areaOf(cell.paths);
   if (result.availableArea < 3) return result;
@@ -522,13 +535,15 @@ export function generateMassing(cell, config, sample, palette) {
     : generateMassing(cell, { ...config, split: 'continuous', envelope: 'contour' }, sample, palette);
   const block = config.detail === 'faceted';
   const softenSeam = config.pieceRoundness ?? config.roundness * .65;
-  const nominal = config.height * (1 - (config.riverReduction ?? 0));
-  const frontageHeight = Math.min(config.frontageHeight ?? 3.8, Math.max(2, nominal * .72));
+  const nominal = Math.max(minMassingHeight, config.height) * (1 - (config.riverReduction ?? 0));
+  const frontageHeight = Math.max(minMassingHeight, Math.min(config.frontageHeight ?? minMassingHeight, nominal * .72));
+  const minimumRoof = hasFrontage ? frontageHeight + .15 : minMassingHeight;
+  const podiumHeight = Math.max(minMassingHeight, config.podiumHeight);
   const upperStep = Math.min(2.4, Math.max(.8, (nominal - frontageHeight) * .22));
   const color = palette[config.use][1];
-  const width = parents.length && (split || hasModuleSpace(parents, config.minModuleWidth)) ? config.minModuleWidth : 0;
+  const width = split || hasModuleSpace(parents, config.minModuleWidth) ? config.minModuleWidth : minMassingWidth;
   const fit = (shapes, minimum) => block ? shapes.flatMap(shape => blockFootprints(shape, basis, Math.min(.35, seam * .18), minimum))
-    : shapes.filter(shape => !minimum || hasModuleSpace(ringsOf(shape), minimum));
+    : shapes.filter(shape => fitsMassingWidth(shape, minimum));
   const final = [];
   const frontage = [];
   for (const piece of clipped) {
@@ -553,8 +568,8 @@ export function generateMassing(cell, config, sample, palette) {
       let upper = fit(volumes, width);
       if (!upper.length && hasRaisedBase) upper = fit([polygon], width);
       if (!upper.length && split) return simpler();
-      if (!upper.length) upper = fit([polygon], 0);
-      if (!width && !split && !polygon.holes.length && upper.length > 1) {
+      if (!upper.length && width > minMassingWidth) upper = fit([polygon], minMassingWidth);
+      if (width < config.minModuleWidth && !polygon.holes.length && upper.length > 1) {
         upper = [upper.reduce((largest, shape) => areaOf(ringsOf(shape)) > areaOf(ringsOf(largest)) ? shape : largest)];
       }
       if (!upper.length) continue;
@@ -571,7 +586,7 @@ export function generateMassing(cell, config, sample, palette) {
   const podiumTop = hasPodium ? gradeRings.reduce((grade, ring) => ring.reduce((high, point) => {
     const { x, z } = xy(point);
     return Math.max(high, sample(x, z, cell.y));
-  }, grade), sample(cell.center.x, cell.center.z, cell.y)) + config.podiumHeight : null;
+  }, grade), sample(cell.center.x, cell.center.z, cell.y)) + podiumHeight : null;
   let opening, openingAxis;
   const openingShift = config.openingShift ?? 0;
   if (podium === 'passage') {
@@ -607,10 +622,10 @@ export function generateMassing(cell, config, sample, palette) {
     const t = progress({ x, z });
     const profile = profileAt(t);
     const variation = (rand() * 2 - 1) * config.heightVariation / 100;
-    const height = Math.max(2, nominal * profile * (1 + variation));
+    const height = Math.max(minimumRoof, nominal * profile * (1 + variation));
     const grade = Math.max(...outline.map(point => sample(point.x, point.z, cell.y)));
-    let roofAt = block ? fitRoofPlane(outline, point => sharedRoof(point) - grade, config.roofStyle === 'level' || config.roofFlow === 0)
-      : roofField(config, basis, bounds, localBounds([polygon.outer], basis), nominal, height);
+    let roofAt = block ? fitRoofPlane(outline, point => sharedRoof(point) - grade, config.roofStyle === 'level' || config.roofFlow === 0, minimumRoof)
+      : roofField(config, basis, bounds, localBounds([polygon.outer], basis), nominal, height, minimumRoof);
     const openingSides = openingAxis ? outline.map(point => openingAxis.local(point)[1] - openingShift) : [];
     const cross = opening && Math.min(...openingSides) < -.15 && Math.max(...openingSides) > .15;
     const voids = cross ? intersection(ringsOf(polygon), [opening]) : [];
@@ -620,8 +635,8 @@ export function generateMassing(cell, config, sample, palette) {
     const groundParts = [];
     if (raised) {
       const original = roofAt ?? (() => height);
-      const extra = Math.max(0, openingHeight + 2 - Math.min(...loops.flat().map(original)));
-      roofAt = point => original(point) + extra - openingHeight;
+      const shift = Math.max(-openingHeight, minimumRoof - Math.min(...loops.flat().map(original)));
+      roofAt = point => block ? original(point) + shift : Math.max(minimumRoof, original(point) + shift);
       const remnants = difference(ringsOf(polygon), [opening]);
       for (const remnant of block ? remnants.flatMap(p => blockFootprints(p, basis, 0)) : remnants) {
         const supportArea = areaOf(ringsOf(remnant));
@@ -648,7 +663,7 @@ export function generateMassing(cell, config, sample, palette) {
     const outline = boolean(pieces.flatMap(ringsOf), [], Clipper.ClipType.ctUnion).flatMap(ringsOf);
     const foot = boolean(frontage.flatMap(ringsOf), [], Clipper.ClipType.ctUnion).flatMap(ringsOf);
     result.podiums = podiumSlabs(outline, parents, frontage.flatMap(piece => piece.holes), podiumTop, {
-      ...config, ...cell.center, grade: cell.y, color,
+      ...config, ...cell.center, podiumHeight, grade: cell.y, color,
     }, sample, foot);
     result.builtArea = areaOf(foot);
   }

@@ -12,7 +12,7 @@ import { thickenDeck } from './network-decks.mjs';
 import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
 import {
   tiers, profiles, destinationUses, parcelUses, landmarks, fillDefaults, residentialTypes, residentialRules, landmarkDefaults, meters,
-  tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
+  minMassingWidth, minMassingHeight, tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
   trianglesOf, terrainSampler, riverProximity, footprint, fits, groundBase, route,
 } from './plan-core.mjs';
 
@@ -55,13 +55,13 @@ const fillFields = {
   moduleCourtDepth: ['Module courtyard edge depth', 1, 14, .5, ' m'],
   split: ['Split pattern', { balanced: 'Proportional pieces', continuous: 'Single continuous form', bands: 'Curved bands', paired: 'Paired ribbons', staggered: 'Staggered ribbons', fan: 'Radial fan' }],
   density: ['Split count', 1, 12, 1, ''],
-  minModuleWidth: ['Minimum module width', 4, 14, .5, ' m'],
+  minModuleWidth: ['Minimum module width', minMassingWidth, 14, .5, ' m'],
   turn: ['Split rotation', -90, 90, 1, '°'],
   bend: ['Seam curvature', -100, 100, 1, '%'],
   seam: ['Seam width', 0, 12, .25, ' m'],
   pieceRoundness: ['Piece fillet radius', 0, 10, .25, ' m'],
   diversity: ['Split diversity', 0, 100, 5, '%'],
-  height: ['Typical height', 3, 70, 1, ' m'],
+  height: ['Typical height', minMassingHeight, 70, 1, ' m'],
   depthProfile: ['Cell height profile', { flat: 'Even', crest: 'Raised centre', terrace: 'Rising terrace' }],
   roofStyle: ['Roof shape', { flowing: 'Flowing crest', canopy: 'Raised canopy', saddle: 'Twisted saddle', level: 'Level roof' }],
   roofFlow: ['Roof relief', 0, 100, 5, '%'],
@@ -70,7 +70,7 @@ const fillFields = {
   screen: ['Edge screen', screenKinds],
   openness: ['Screen openness', 15, 85, 5, '%'],
   podium: ['Ground condition', podiumKinds],
-  frontageHeight: ['Street frontage height', 2.5, 6, .1, ' m'],
+  frontageHeight: ['Street frontage height', minMassingHeight, 6, .1, ' m'],
   ...podiumFields,
   openingWidth: ['Passage width', 2, 20, .5, ' m'],
   openingTurn: ['Passage direction', -90, 90, 1, '°'],
@@ -220,7 +220,7 @@ function bindFields(container, fields, callback, live = true) {
       row.append(output);
       controls[name] = value => {
         control.value = value;
-        output.textContent = Number(Number(value).toFixed(2)) + suffix;
+        output.textContent = control.value + suffix;
       };
       control.addEventListener('input', () => {
         output.textContent = control.value + suffix;
@@ -242,9 +242,10 @@ function bindFields(container, fields, callback, live = true) {
     if (show.podiumHeight) {
       const passage = ground === 'passage';
       show.podiumHeight.querySelector('label').textContent = passage ? 'Ground clearance' : podiumFields.podiumHeight[0];
-      show.podiumHeight.querySelector('input').min = passage ? 2.5 : podiumFields.podiumHeight[1];
+      const min = fields === fillFields && ground === 'layered' ? minMassingHeight : podiumFields.podiumHeight[1];
+      show.podiumHeight.querySelector('input').min = passage ? 2.5 : min;
     }
-    for (const [name, update] of Object.entries(controls)) update(name === 'podiumHeight' && ground === 'passage' ? Math.max(2.5, values[name]) : values[name]);
+    for (const [name, update] of Object.entries(controls)) update(values[name]);
     for (const [name, row] of Object.entries(show)) {
       row.hidden = name === 'courtDepth' ? !['cell', 'both'].includes(values.courtyards)
         : name === 'moduleCourtDepth' ? !['modules', 'both'].includes(values.courtyards)
@@ -990,8 +991,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const owner = buildingOwner(selected);
     const origin = owner && !state.placed[owner].keepMassing ? 'Building site' : state.excluded[selected] ? 'Kept open'
       : state.fills[selected] && hasMassing(selected) ? 'Cell override' : hasMassing(selected) ? 'Inherited massing' : 'Unpopulated';
-    const gap = hasMassing(selected) && !count && !park
-      ? generated?.availableArea < 3 ? ' · This parcel is too small for massing' : ' · Subdivision leaves no usable footprint' : '';
+    const gap = hasMassing(selected) && !count && !park ? ' · No footprint fits the ' + minMassingWidth + ' m minimum width' : '';
     const off = state.site.enabled && !programEnabled(cellUse(selected)) && !state.fills[selected] && !state.excluded[selected]
       ? ' · This program is turned off in Site rules' : '';
     const countLabel = effectiveRules(selected).detail === 'faceted' ? ' blocks' : ' forms';

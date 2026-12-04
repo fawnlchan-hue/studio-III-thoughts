@@ -106,13 +106,15 @@ export const landmarks = {
 };
 
 const podiumDefaults = { podiumHeight: 4.5, podiumTiers: 3, podiumSpread: 2.5 };
+export const minMassingWidth = 3;
+export const minMassingHeight = 5;
 
 export const fillDefaults = {
   use: 'residential', envelope: 'contour', split: 'balanced', density: 4, detail: 'faceted',
   occupancy: 100, roundness: 1.6, pieceRoundness: 1.05, courtyards: 'none', courtDepth: 9, moduleCourtDepth: 4,
   turn: 0, bend: 26, seam: 1.5, diversity: 20, minModuleWidth: 6, seed: 1,
   height: 12, heightVariation: 16, depthProfile: 'crest', roofStyle: 'flowing', roofFlow: 60, roofTwist: 25,
-  ...podiumDefaults, frontageHeight: 3.8, screen: 'none', openness: 55, podium: 'solid', openingWidth: 6, openingTurn: 0, openingShift: 0,
+  ...podiumDefaults, frontageHeight: minMassingHeight, screen: 'none', openness: 55, podium: 'solid', openingWidth: 6, openingTurn: 0, openingShift: 0,
 };
 
 export const residentialTypes = {
