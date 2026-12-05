@@ -393,71 +393,20 @@ export function blockFaces(corners) {
   return [base, roof, ...walls];
 }
 
-function fitRoofPlane(outline, target, level, minimumHeight) {
-  const count = outline.length;
-  const x = outline.reduce((sum, p) => sum + p.x, 0) / count;
-  const z = outline.reduce((sum, p) => sum + p.z, 0) / count;
-  const roof = outline.map(target);
-  const mean = roof.reduce((sum, y) => sum + y, 0) / count;
-  let xx = 0, zz = 0, xz = 0, xy = 0, zy = 0;
-  for (const [i, point] of outline.entries()) {
-    const dx = point.x - x, dz = point.z - z, dy = roof[i] - mean;
-    xx += dx * dx;
-    zz += dz * dz;
-    xz += dx * dz;
-    xy += dx * dy;
-    zy += dz * dy;
+function parcelRoof(config, basis, bounds, nominal, datum) {
+  if (config.roofStyle === 'level' || !config.roofFlow) {
+    return { at: () => datum + nominal, clip: polygon => [polygon] };
   }
-  const det = xx * zz - xz * xz;
-  let sx = !level && det > 1e-9 ? (zz * xy - xz * zy) / det : 0;
-  let sz = !level && det > 1e-9 ? (xx * zy - xz * xy) / det : 0;
-  const limiter = Math.max(1, Math.hypot(sx, sz) / 1.15);
-  sx /= limiter;
-  sz /= limiter;
-  const slope = point => (point.x - x) * sx + (point.z - z) * sz;
-  const datum = Math.max(mean, minimumHeight - Math.min(...outline.map(slope)));
-  return point => datum + slope(point);
-}
-
-function roofField(config, basis, cellBounds, pieceBounds, nominal, height, minimumHeight) {
-  if (config.roofStyle === 'level' || config.roofFlow === 0) return null;
-  const [u0, u1, v0, v1] = cellBounds;
-  const [a, b, c, d] = pieceBounds;
+  const columns = Math.min(6, Math.max(2, Math.ceil((bounds[1] - bounds[0]) / 15)));
+  const rows = Math.min(3, Math.max(1, Math.ceil((bounds[3] - bounds[2]) / 16)));
+  // Extend past the perimeter by two clip units so snapping cannot shorten the roof along the edge.
+  const [u0, u1, v0, v1] = bounds.map((value, i) => value + (i % 2 === 0 ? -2 : 2) / scale);
   const twist = (config.roofTwist ?? 25) / 100;
-  const strength = nominal * config.roofFlow / 100;
-
-  function relief(x, z) {
-    const u = (x - u0) / (u1 - u0), v = (z - v0) / (v1 - v0);
-    const s = (x - a) / Math.max(.1, b - a), t = (z - c) / Math.max(.1, d - c);
-    const along = 2 * u - 1, across = 2 * v - 1;
-    const roll = twist * along * across;
-    if (config.roofStyle === 'saddle') {
-      return .42 * (along ** 2 - across ** 2) + .55 * roll
-        + .38 * ((s - .5) ** 2 - (t - .5) ** 2) + .28 * twist * (s - .5) * (t - .5);
-    }
-    const ridge = .5 + .16 * Math.sin(2 * Math.PI * u - .6) + .26 * twist * along;
-    const side = v - ridge;
-    if (config.roofStyle === 'canopy') {
-      return .62 * Math.sin(Math.PI * u) - 1.16 * side ** 2 + .31 * roll
-        + .40 * Math.sin(Math.PI * s) * Math.sin(Math.PI * t);
-    }
-    return .44 * Math.sin(2 * Math.PI * (u - .10) + twist * across * .9) - 1.35 * side ** 2 + .43 * roll
-      + .25 * Math.sin(Math.PI * s) + .23 * Math.sin(Math.PI * (t + .34 * twist * (s - .5)));
-  }
-
-  const midpoint = relief((a + b) / 2, (c + d) / 2);
-  return point => Math.max(minimumHeight, height + strength * (relief(...basis.local(point)) - midpoint));
-}
-
-function sharedBlockRoof(config, basis, bounds, nominal, datum, profileAt) {
-  const [u0, u1, v0, v1] = bounds;
-  const twist = (config.roofTwist ?? 25) / 100;
-  const flow = config.roofStyle === 'level' ? 0 : config.roofFlow / 100;
+  const flow = config.roofFlow / 100;
   const spread = config.heightVariation / 100;
   const phase = randomSequence(config.seed >>> 0)() * Math.PI * 2;
-  return point => {
-    const [x, z] = basis.local(point);
-    const u = (x - u0) / (u1 - u0), v = (z - v0) / (v1 - v0);
+  const grid = Array.from({ length: rows + 1 }, (_, row) => Array.from({ length: columns + 1 }, (_, column) => {
+    const u = column / columns, v = row / rows;
     const along = 2 * u - 1, across = 2 * v - 1;
     const roll = twist * along * across;
     const ridge = across - .33 * twist * Math.sin(Math.PI * along);
@@ -465,34 +414,63 @@ function sharedBlockRoof(config, basis, bounds, nominal, datum, profileAt) {
       : config.roofStyle === 'canopy' ? .38 * Math.sin(Math.PI * u) - .30 * ridge ** 2 + .24 * roll
         : .34 * Math.sin(2 * Math.PI * (u - .10) + twist * across * .8) - .23 * ridge ** 2 + .24 * roll;
     const variation = .58 * spread * Math.sin(Math.PI * u + phase);
-    return datum + nominal * (profileAt(u) + flow * shape + variation);
-  };
+    const profile = config.depthProfile === 'crest' ? .71 + .46 * Math.sin(Math.PI * u)
+      : config.depthProfile === 'terrace' ? .66 + .68 * u : 1;
+    return {
+      point: path([basis.world(u0 + (u1 - u0) * u, v0 + (v1 - v0) * v)])[0],
+      height: datum + nominal * (profile + flow * shape + variation),
+    };
+  }));
+
+  const facets = [];
+  for (let j = 0; j < rows; j++) for (let i = 0; i < columns; i++) {
+    const a = grid[j][i].point, b = grid[j][i + 1].point;
+    const c = grid[j + 1][i + 1].point, d = grid[j + 1][i].point;
+    for (const ring of [[a, b, c], [a, c, d]]) facets.push({ ring, box: pathBounds(ring) });
+  }
+
+  function at(point) {
+    const [u, v] = basis.local(point);
+    const s = Math.max(0, Math.min(columns, (u - u0) / (u1 - u0) * columns));
+    const t = Math.max(0, Math.min(rows, (v - v0) / (v1 - v0) * rows));
+    const i = Math.min(columns - 1, Math.floor(s)), j = Math.min(rows - 1, Math.floor(t));
+    const x = s - i, z = t - j;
+    const a = grid[j][i].height, c = grid[j + 1][i + 1].height;
+    if (z <= x) return a * (1 - x) + grid[j][i + 1].height * (x - z) + c * z;
+    return a * (1 - z) + grid[j + 1][i].height * (z - x) + c * x;
+  }
+
+  function clip(polygon) {
+    const [x0, z0, x1, z1] = pathBounds(polygon.outer);
+    const rings = ringsOf(polygon);
+    return facets.flatMap(({ ring, box: [a, b, c, d] }) =>
+      x0 < c && z0 < d && a < x1 && b < z1 ? intersection(rings, [ring]) : []);
+  }
+  return { at, clip };
 }
 
-// Add roof vertices within existing cap triangles. The outline and courtyard edges remain shared with the walls.
-export function refineRoof(caps, outline, roofAt, limit) {
-  if (!roofAt || !limit) return { points: outline, faces: caps };
-  const points = outline.slice(), faces = caps.slice();
-  const cross = (a, b, c) => Math.abs((b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x));
-  const totalArea = caps.reduce((sum, [a, b, c]) => sum + cross(points[a], points[b], points[c]) / 2, 0);
-  for (let i = 0; i < limit; i++) {
-    let best;
-    for (const [index, face] of faces.entries()) {
-      const [a, b, c] = face.map(vertex => points[vertex]);
-      const area = cross(a, b, c) / 2;
-      if (area < Math.max(.15, totalArea * .012)) continue;
-      const center = { x: (a.x + b.x + c.x) / 3, z: (a.z + b.z + c.z) / 3 };
-      const roof = roofAt(center);
-      const difference = Math.abs(roof - (a.roof + b.roof + c.roof) / 3);
-      const score = difference * Math.sqrt(area);
-      if (difference >= .09 && (!best || score > best.score)) best = { index, center, roof, score };
+function pathBounds(ring) {
+  return ring.reduce(([x0, z0, x1, z1], { X, Y }) =>
+    [Math.min(x0, X), Math.min(z0, Y), Math.max(x1, X), Math.max(z1, Y)], [Infinity, Infinity, -Infinity, -Infinity]);
+}
+
+function roofWallRings(loops, roofPatches) {
+  const vertices = [...new Map(roofPatches.flat(2).map(point => [point.x + ':' + point.z, point])).values()];
+  return loops.map(ring => ring.flatMap((a, i) => {
+    const b = ring[(i + 1) % ring.length];
+    const dx = b.x - a.x, dz = b.z - a.z, length = Math.hypot(dx, dz);
+    if (length <= .002) return [a];
+    const breaks = [];
+    for (const point of vertices) {
+      const x = point.x - a.x, z = point.z - a.z;
+      const along = (x * dx + z * dz) / length;
+      if (along <= .001 || along >= length - .001 || Math.abs(x * dz - z * dx) > .0015 * length) continue;
+      breaks.push({ point, along });
     }
-    if (!best) break;
-    const [a, b, c] = faces[best.index];
-    const tip = points.push({ ...best.center, roof: best.roof }) - 1;
-    faces.splice(best.index, 1, [a, b, tip], [b, c, tip], [c, a, tip]);
-  }
-  return { points, faces };
+    breaks.sort((left, right) => left.along - right.along);
+    const base = a.base ?? 0, rise = (b.base ?? 0) - base;
+    return [a, ...breaks.map(({ point, along }) => ({ ...point, base: base + rise * along / length }))];
+  }));
 }
 
 export function generateMassing(cell, config, sample, palette) {
@@ -525,6 +503,9 @@ export function generateMassing(cell, config, sample, palette) {
   const bounds = localBounds(parents, basis);
   const [uMin, uMax, vMin, vMax] = bounds;
   if (Math.min(uMax - uMin, vMax - vMin) < .1) return result;
+  const nominal = Math.max(minMassingHeight, config.height) * (1 - (config.riverReduction ?? 0));
+  const parcelGrade = sample(cell.center.x, cell.center.z, cell.y);
+  const roof = parcelRoof(config, basis, bounds, nominal, parcelGrade);
   const layout = config.envelope === 'clusters' && config.split === 'continuous' ? { ...config, split: 'staggered' } : config;
   const seam = config.seam * (config.envelope === 'clusters' ? 1.65 : 1);
   const splitMasks = layout.split === 'balanced' ? [] : masks(parents, layout, basis, uMin, uMax, vMin, vMax, seam, rand);
@@ -535,7 +516,6 @@ export function generateMassing(cell, config, sample, palette) {
     : generateMassing(cell, { ...config, split: 'continuous', envelope: 'contour' }, sample, palette);
   const block = config.detail === 'faceted';
   const softenSeam = config.pieceRoundness ?? config.roundness * .65;
-  const nominal = Math.max(minMassingHeight, config.height) * (1 - (config.riverReduction ?? 0));
   const frontageHeight = Math.max(minMassingHeight, Math.min(config.frontageHeight ?? minMassingHeight, nominal * .72));
   const minimumRoof = hasFrontage ? frontageHeight + .15 : minMassingHeight;
   const podiumHeight = Math.max(minMassingHeight, config.podiumHeight);
@@ -578,15 +558,12 @@ export function generateMassing(cell, config, sample, palette) {
     }
   }
 
-  const progress = point => Math.min(1, Math.max(0, (basis.local(point)[0] - uMin) / (uMax - uMin)));
-  const profileAt = t => config.depthProfile === 'crest' ? .71 + .46 * Math.sin(Math.PI * t)
-    : config.depthProfile === 'terrace' ? .66 + .68 * t : 1;
   const pieces = final.filter(polygon => areaOf(ringsOf(polygon)) >= 2);
   const gradeRings = hasPodium ? [...parents, ...pieces.map(piece => piece.outer)] : [];
   const podiumTop = hasPodium ? gradeRings.reduce((grade, ring) => ring.reduce((high, point) => {
     const { x, z } = xy(point);
     return Math.max(high, sample(x, z, cell.y));
-  }, grade), sample(cell.center.x, cell.center.z, cell.y)) + podiumHeight : null;
+  }, grade), parcelGrade) + podiumHeight : null;
   let opening, openingAxis;
   const openingShift = config.openingShift ?? 0;
   if (podium === 'passage') {
@@ -602,7 +579,7 @@ export function generateMassing(cell, config, sample, palette) {
       if (area < .1) continue;
       const [polygon, ...holes] = ringsOf(part).map(ring => ring.map(xy));
       const { x, z } = cell.center;
-      const y = sample(x, z, cell.y);
+      const y = parcelGrade;
       for (const ring of [polygon, ...holes]) for (const point of ring) {
         const ground = sample(point.x, point.z, cell.y) - y;
         point.base = ground - .08;
@@ -612,31 +589,27 @@ export function generateMassing(cell, config, sample, palette) {
       result.builtArea += area;
     }
   }
-  const sharedRoof = block ? sharedBlockRoof(config, basis, bounds, nominal, sample(cell.center.x, cell.center.z, cell.y), profileAt) : null;
+  let lift = 0;
   for (const polygon of pieces) {
     const area = areaOf(ringsOf(polygon));
     const loops = ringsOf(polygon).map(ring => ring.map(xy));
     const outline = loops[0];
     const x = outline.reduce((sum, p) => sum + p.x, 0) / outline.length;
     const z = outline.reduce((sum, p) => sum + p.z, 0) / outline.length;
-    const t = progress({ x, z });
-    const profile = profileAt(t);
-    const variation = (rand() * 2 - 1) * config.heightVariation / 100;
-    const height = Math.max(minimumRoof, nominal * profile * (1 + variation));
+    const roofPatches = roof.clip(polygon).map(part => ringsOf(part).map(ring => ring.map(xy)));
+    if (!roofPatches.length) continue;
     const grade = Math.max(...outline.map(point => sample(point.x, point.z, cell.y)));
-    let roofAt = block ? fitRoofPlane(outline, point => sharedRoof(point) - grade, config.roofStyle === 'level' || config.roofFlow === 0, minimumRoof)
-      : roofField(config, basis, bounds, localBounds([polygon.outer], basis), nominal, height, minimumRoof);
     const openingSides = openingAxis ? outline.map(point => openingAxis.local(point)[1] - openingShift) : [];
     const cross = opening && Math.min(...openingSides) < -.15 && Math.max(...openingSides) > .15;
     const voids = cross ? intersection(ringsOf(polygon), [opening]) : [];
     const voidArea = areaOf(voids.flatMap(ringsOf));
     const raised = voidArea > 1.4 && area - voidArea >= Math.max(4, area * .12);
     const openingHeight = raised ? Math.max(2.5, config.podiumHeight) : 0;
+    const y = podiumTop ?? grade + openingHeight;
+    const lowestRoof = Math.min(...[...loops.flat(), ...roofPatches.flat(2)].map(roof.at));
+    lift = Math.max(lift, y + minimumRoof - lowestRoof + .000001);
     const groundParts = [];
     if (raised) {
-      const original = roofAt ?? (() => height);
-      const shift = Math.max(-openingHeight, minimumRoof - Math.min(...loops.flat().map(original)));
-      roofAt = point => block ? original(point) + shift : Math.max(minimumRoof, original(point) + shift);
       const remnants = difference(ringsOf(polygon), [opening]);
       for (const remnant of block ? remnants.flatMap(p => blockFootprints(p, basis, 0)) : remnants) {
         const supportArea = areaOf(ringsOf(remnant));
@@ -650,14 +623,21 @@ export function generateMassing(cell, config, sample, palette) {
       }
     }
     if (!hasRaisedBase && !raised) result.builtArea += area;
-    for (const loop of loops) for (const point of loop) {
-      point.roof = roofAt?.(point) ?? height;
-      if (config.followGround && !hasPodium && !raised) point.base = sample(point.x, point.z, grade) - grade - .08;
+    if (config.followGround && !hasPodium && !raised) {
+      for (const loop of loops) for (const point of loop) point.base = sample(point.x, point.z, grade) - grade - .08;
     }
-    result.masses.push({ x, z, y: podiumTop ?? grade + openingHeight, height: Math.max(roofAt?.({ x, z }) ?? height, ...loops.flat().map(point => point.roof)),
-      polygon: outline, holes: loops.slice(1), roofAt, color: palette[config.use][1], faceted: block, block,
+    result.masses.push({ x, z, y, polygon: outline, holes: loops.slice(1), roofPatches, color, faceted: block, block,
       podium: podium === 'passage' && !raised ? 'solid' : podium, screen: config.screen, openness: config.openness,
       groundParts, opening: raised ? voids.map(p => ringsOf(p).map(ring => ring.map(xy))) : [], openingHeight });
+  }
+  // Fit the single roof above every base and passage without changing the height at the seams.
+  for (const form of result.masses) {
+    const loops = [form.polygon, ...form.holes];
+    form.roofAt = point => roof.at(point) + lift - form.y;
+    const roofVertices = form.roofPatches.flat(2);
+    for (const point of [...loops.flat(), ...roofVertices]) point.roof = form.roofAt(point);
+    form.wallRings = roofWallRings(loops, form.roofPatches);
+    form.height = Math.max(...roofVertices.map(point => point.roof));
   }
   if (hasPodium && pieces.length) {
     const outline = boolean(pieces.flatMap(ringsOf), [], Clipper.ClipType.ctUnion).flatMap(ringsOf);

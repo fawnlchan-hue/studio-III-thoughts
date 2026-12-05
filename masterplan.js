@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OBJLoader } from './vendor/OBJLoader.js';
 import { createViewport, groups } from './model-view.mjs';
-import { blockFaces, buildCells, generateMassing, layeredPodium, projectedFootprint, pathOracle, mergeAcrossPath, mergeDefaults, refineRoof } from './cell-massing.mjs';
+import { blockFaces, buildCells, generateMassing, layeredPodium, projectedFootprint, pathOracle, mergeAcrossPath, mergeDefaults } from './cell-massing.mjs';
 import { apartmentGlazing, glazingRepeat, makeAppearance, pathRoles, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
 import { addParkObjects, generatePark, parkDefaults, parkFeatureRing, parkLabels, parkPalette, parkPlanSymbols, parkSurfaces, parkThemes } from './parks.mjs';
 import { parkPassages, trailDistance, walkwayMesh } from './park-landscape.mjs';
@@ -323,28 +323,35 @@ function ovalFootprint(w, d) {
   });
 }
 
-function organicGeometry({ polygon, holes, x, z, roofAt, block }, glazed = false) {
-  const loops = [polygon, ...holes];
+function organicGeometry({ polygon, holes, x, z, roofPatches, wallRings, block }, glazed = false) {
+  const loops = wallRings ?? [polygon, ...holes];
   const points = loops.flat();
   const count = points.length;
   const positions = points.flatMap(point => [point.x - x, point.base ?? 0, point.z - z]);
   const triangles = [], glazing = [];
-  if (block) {
-    for (const point of polygon) positions.push(point.x - x, point.roof, point.z - z);
+  for (const point of points) positions.push(point.x - x, point.roof, point.z - z);
+  function cap(outlines) {
+    const rings = outlines.map(loop => loop.map(point => new THREE.Vector2(point.x - x, point.z - z)));
+    return THREE.ShapeUtils.triangulateShape(rings[0], rings.slice(1));
+  }
+  if (block && !roofPatches) {
     const faces = blockFaces(count);
     for (const face of glazed ? faces.slice(0, 2) : faces) {
       for (let i = 1; i < face.length - 1; i++) triangles.push(face[0], face[i], face[i + 1]);
     }
   } else {
-    const rings = loops.map(loop => loop.map(point => new THREE.Vector2(point.x - x, point.z - z)));
-    const caps = THREE.ShapeUtils.triangulateShape(rings[0], rings.slice(1));
+    const caps = cap(loops);
     if (!caps.length) return null;
-    const roof = refineRoof(caps, points, roofAt, 8);
-    for (const point of roof.points) positions.push(point.x - x, point.roof, point.z - z);
     for (const [a, b, c] of caps) triangles.push(a, b, c);
-    for (const [a, b, c] of roof.faces) triangles.push(c + count, b + count, a + count);
+    if (roofPatches) {
+      for (const patch of roofPatches) {
+        const offset = positions.length / 3;
+        for (const point of patch.flat()) positions.push(point.x - x, point.roof, point.z - z);
+        for (const [a, b, c] of cap(patch)) triangles.push(c + offset, b + offset, a + offset);
+      }
+    } else for (const [a, b, c] of caps) triangles.push(c + count, b + count, a + count);
   }
-  if (!block && !glazed) {
+  if ((!block || roofPatches) && !glazed) {
     let start = 0;
     for (const ring of loops) {
       for (let index = 0; index < ring.length; index++) {
