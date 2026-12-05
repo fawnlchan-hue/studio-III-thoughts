@@ -56,7 +56,6 @@ const fillFields = {
   density: ['Split count', 1, 12, 1, ''],
   minModuleWidth: ['Minimum module width', minMassingWidth, 14, .5, ' m'],
   turn: ['Split rotation', -90, 90, 1, '°'],
-  bend: ['Seam curvature', -100, 100, 1, '%'],
   seam: ['Seam width', minMassingGap, 12, .25, ' m'],
   pieceRoundness: ['Piece fillet radius', 0, 10, .25, ' m'],
   diversity: ['Split diversity', 0, 100, 5, '%'],
@@ -75,7 +74,20 @@ const fillFields = {
   openingTurn: ['Passage direction', -90, 90, 1, '°'],
   openingShift: ['Passage offset', -30, 30, .5, ' m'],
 };
-const subdivisionSettings = new Set(['density', 'minModuleWidth', 'turn', 'bend', 'seam', 'pieceRoundness', 'diversity']);
+const subdivisionSettings = new Set(['density', 'minModuleWidth', 'turn', 'seam', 'pieceRoundness', 'diversity']);
+const massingSections = {
+  occupancy: ['Boundary & fill', 'Fit buildings to the parcel edge and carve an optional courtyard with a walk between edges.'],
+  split: ['Subdivision', 'Set the number, spacing, and angle of the cuts. Each connected piece follows the shared parcel roof.'],
+  height: ['Height', 'Shape one roof across the parcel. Adjust its height, slope, and the amount of rise and fall.'],
+  screen: ['Tectonic intent', 'Adjust the screens along building edges to shape shade and views.'],
+  podium: ['Ground & openings', 'Choose how the mass meets the ground, from a solid base to terraces or a walk-through passage.'],
+};
+const splitDescriptions = {
+  balanced: 'Divide the parcel into pieces of comparable area, as space allows.',
+  continuous: 'Keep the parcel as one continuous mass around any openings.',
+  paired: 'Arrange pieces in two side-by-side rows where the parcel is wide enough.',
+  fan: 'Fan the pieces out around an open junction with paths to the parcel edge.',
+};
 const placementFields = {
   rotation: ['Rotation', -180, 180, 1, '°'],
   scale: ['Scale', 5, 250, 1, '%'],
@@ -194,15 +206,22 @@ function bindFields(container, fields, callback, live = true) {
   const controls = {};
   const show = {};
   let section = container;
-  const sections = fields === fillFields ? { occupancy: 'Boundary & fill', split: 'Subdivision', height: 'Height', screen: 'Tectonic intent', podium: 'Ground & openings' }
-    : fields === placementFields ? { rotation: 'Position & form', ground: 'Ground', entrance: 'Pedestrian approach' } : {};
+  const sections = fields === fillFields ? massingSections
+    : fields === placementFields ? { rotation: ['Position & form'], ground: ['Ground'], entrance: ['Pedestrian approach'] } : {};
   for (const [name, [label, values, max, step, suffix]] of Object.entries(fields)) {
     if (sections[name]) {
+      const [title, description] = sections[name];
       section = document.createElement('details');
       section.open = ['occupancy', 'split', 'rotation', 'podium', 'ground'].includes(name);
       const heading = document.createElement('summary');
-      heading.textContent = sections[name];
+      heading.textContent = title;
       section.append(heading);
+      if (description) {
+        const hint = document.createElement('p');
+        hint.className = 'hint';
+        hint.textContent = description;
+        section.append(hint);
+      }
       container.append(section);
     }
     const row = document.createElement('div');
@@ -232,6 +251,18 @@ function bindFields(container, fields, callback, live = true) {
       control.addEventListener('change', () => callback(name, control.value));
     }
     row.append(control);
+    if (fields === fillFields && name === 'split') {
+      const hint = document.createElement('p');
+      hint.id = control.id + '-description';
+      hint.className = 'hint';
+      control.setAttribute('aria-describedby', hint.id);
+      const setValue = controls[name];
+      controls[name] = value => {
+        setValue(value);
+        hint.textContent = splitDescriptions[control.value] ?? '';
+      };
+      row.append(hint);
+    }
     section.append(row);
     if (['courtDepth', 'roofFlow', 'roofTwist', 'openness', 'occupancy', 'frontageHeight', ...openingFields].includes(name) || Object.hasOwn(podiumFields, name)
       || subdivisionSettings.has(name)) show[name] = row;
@@ -1705,7 +1736,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (!layer) return;
     layer.replaceChildren();
     if (!state.solar.overlay || !solarResults) return;
-    const shades = ['#403a6c', '#b05a58', '#f8d66f'].map(color => new THREE.Color(color));
+    const shades = ['#454374', '#ce804b', '#ffde80'].map(color => new THREE.Color(color));
     const maximum = solarScale();
     for (const [id, { power }] of solarResults) {
       const t = Math.min(1, power / maximum) * 2;
@@ -3615,7 +3646,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   updateAppearance();
   if (selected && restored.fillDraft) {
     fillDraft = { ...fillDraft, ...restored.fillDraft };
-    for (const obsolete of ['setback', 'envelope', 'detail', 'roundness', 'moduleCourtDepth']) delete fillDraft[obsolete];
+    for (const obsolete of ['setback', 'envelope', 'detail', 'roundness', 'moduleCourtDepth', 'bend']) delete fillDraft[obsolete];
     if (fillDraft.courtyards !== undefined) fillDraft.courtyards = courtyardKind(fillDraft.courtyards);
     if (fillDraft.split !== undefined) fillDraft.split = massingSplitKind(fillDraft.split);
     if (fillDraft.podium !== undefined) fillDraft.podium = podiumKind(fillDraft.podium);

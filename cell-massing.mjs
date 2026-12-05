@@ -37,8 +37,10 @@ function soften(paths, radius) {
   for (let r = radius; r >= .08; r *= .55) {
     const core = offset(paths, -r);
     if (areaOf(core) < area * .18) continue;
-    const rounded = intersection(offset(core, r), paths).flatMap(ringsOf);
-    if (areaOf(rounded) >= area * .7) return rounded;
+    const rounded = intersection(offset(core, r), paths);
+    if (rounded.length !== 1) continue;
+    const rings = ringsOf(rounded[0]);
+    if (areaOf(rings) >= area * .7) return rings;
   }
   return paths;
 }
@@ -179,12 +181,9 @@ function balancedPieces(parents, basis, config, seam, rand) {
     for (const direction of directions) {
       const [lo, hi, start, end] = localBounds(rings, direction);
       const margin = Math.max(hi - lo, end - start) + 2;
-      const deflect = Math.min(end - start, (hi - lo) / count) * config.bend / 100 * .3;
-      const clip = u => {
-        const seam = [[u - deflect, start - 1], [u + deflect, end + 1]];
-        return path([[lo - margin, start - 1], ...seam, [lo - margin, end + 1]].map(([x, z]) => direction.world(x, z)));
-      };
-      const u = locateCut(lo - Math.abs(deflect), hi + Math.abs(deflect), area * share,
+      const clip = u => path([[lo - margin, start - 1], [u, start - 1], [u, end + 1], [lo - margin, end + 1]]
+        .map(([x, z]) => direction.world(x, z)));
+      const u = locateCut(lo, hi, area * share,
         value => areaOf(intersection(rings, [clip(value)]).flatMap(ringsOf)));
       const cutter = clip(u);
       const a = intersection(rings, [cutter]), b = difference(rings, [cutter]);
@@ -197,7 +196,7 @@ function balancedPieces(parents, basis, config, seam, rand) {
   }
 }
 
-function masks(parents, config, basis, uMin, uMax, vMin, vMax, gap, rand, hub) {
+function masks(parents, config, basis, [uMin, uMax, vMin, vMax], gap, rand, hub) {
   if (config.split === 'continuous') return [];
   const span = uMax - uMin, depth = vMax - vMin;
   const area = areaOf(parents);
@@ -206,11 +205,10 @@ function masks(parents, config, basis, uMin, uMax, vMin, vMax, gap, rand, hub) {
   const countFor = (available, request = limit) => Math.min(request, Math.max(1, Math.floor(available / minimum)));
   if (limit < 2) return [];
   const diversity = config.diversity / 100;
-  const bend = config.bend / 100;
   const fractions = n => Array.from({ length: n - 1 }, (_, i) => (i + 1 + (rand() - .5) * diversity * .55) / n);
   if (config.split === 'fan') {
     if (!hub) return [];
-    const { u, v } = hub;
+    const [u, v] = basis.local(hub);
     const radius = Math.hypot(Math.max(u - uMin, uMax - u), Math.max(v - vMin, vMax - v)) * 1.3 + 5;
     const n = countFor(area);
     if (n === 1) return [];
@@ -229,158 +227,43 @@ function masks(parents, config, basis, uMin, uMax, vMin, vMax, gap, rand, hub) {
   }
   const output = [];
   const rows = area < minimum * 3 || depth < (config.minModuleWidth + gap) * 2 ? 1 : 2;
-  const vPad = depth + 3, uPad = span + 3;
-  function cut(u) {
-    const steps = 8;
-    return Array.from({ length: steps + 1 }, (_, i) => {
-      const t = i / steps;
-      return basis.world(u + Math.sin(t * Math.PI * 2) * bend * Math.min(span, depth) * .26, vMin - vPad + (depth + 2 * vPad) * t);
-    });
-  }
-  const left = cut(uMin - uPad);
-  const right = cut(uMax + uPad);
-  const drift = Math.abs(bend) * Math.min(span, depth) * .26;
-  const half = (center, outside) => {
-    const steps = 16;
-    const curve = Array.from({ length: steps + 1 }, (_, j) => {
-      const u = uMin - uPad + (span + 2 * uPad) * j / steps;
-      const t = Math.min(1, Math.max(0, (u - uMin) / span));
-      return basis.world(u, center + depth * bend * .20 * Math.sin(t * Math.PI * 2));
-    });
-    return path([...curve, basis.world(uMax + uPad, outside), basis.world(uMin - uPad, outside)]);
-  };
-  const cross = rows === 2 ? locateCut(vMin - depth * .2, vMax + depth * .2, area / 2,
-    value => areaOf(intersection(parents, [half(value, vMin - vPad)]).flatMap(ringsOf))) : 0;
+  const left = uMin - 1, right = uMax + 1, bottom = vMin - 1, top = vMax + 1;
+  const rectangle = (u0, u1, v0, v1) => path([[u0, v0], [u1, v0], [u1, v1], [u0, v1]]
+    .map(([u, v]) => basis.world(u, v)));
+  const cross = rows === 2 ? locateCut(vMin, vMax, area / 2,
+    value => areaOf(intersection(parents, [rectangle(left, right, bottom, value)]).flatMap(ringsOf))) : 0;
   for (let row = 0; row < rows; row++) {
-    let rowMask, rowRings = parents;
-    if (rows === 2) {
-      rowMask = half(cross, row === 0 ? vMin - vPad : vMax + vPad);
-      rowRings = intersection(parents, [rowMask]).flatMap(ringsOf);
-    }
+    const start = rows === 2 && row === 1 ? cross : bottom;
+    const end = rows === 2 && row === 0 ? cross : top;
+    const rowRings = rows === 2 ? intersection(parents, [rectangle(left, right, start, end)]).flatMap(ringsOf) : parents;
     const rowArea = areaOf(rowRings);
     if (rowArea < 2) continue;
     const n = countFor(rowArea, rows === 1 ? limit : Math.floor((limit + row) / 2));
-    const curves = [left, ...fractions(n).map(fraction => {
-      const u = locateCut(uMin - drift, uMax + drift, fraction * rowArea, value =>
-        areaOf(intersection(rowRings, [path([...left, ...cut(value).reverse()])]).flatMap(ringsOf)));
-      return cut(u);
-    }), right];
+    const cuts = [left, ...fractions(n).map(fraction => locateCut(uMin, uMax, fraction * rowArea, value =>
+      areaOf(intersection(rowRings, [rectangle(left, value, start, end)]).flatMap(ringsOf)))), right];
     for (let i = 0; i < n; i++) {
-      const band = path([...curves[i], ...curves[i + 1].slice().reverse()]);
-      if (rowMask) output.push(...intersection([band], [rowMask]).map(piece => piece.outer));
-      else output.push(band);
+      output.push(rectangle(cuts[i], cuts[i + 1], start, end));
     }
   }
   return output;
 }
 
-function simplifyRing(ring, tolerance) {
-  const start = ring[0];
-  let opposite = 1, distance = 0;
-  for (let i = 1; i < ring.length; i++) {
-    const d = (ring[i].X - start.X) ** 2 + (ring[i].Y - start.Y) ** 2;
-    if (d > distance) { distance = d; opposite = i; }
-  }
-  const vertices = [...ring, start];
-  const reduced = [start];
-  simplify(0, opposite);
-  simplify(opposite, ring.length);
-  reduced.pop();
-  return reduced.length >= 3 ? reduced : ring;
-
-  function simplify(first, last) {
-    const a = vertices[first], b = vertices[last];
-    const dx = b.X - a.X, dy = b.Y - a.Y, length = dx ** 2 + dy ** 2;
-    let max = tolerance ** 2, index = first;
-    for (let i = first + 1; i < last; i++) {
-      const { X, Y } = vertices[i];
-      const t = Math.max(0, Math.min(1, ((X - a.X) * dx + (Y - a.Y) * dy) / (length || 1)));
-      const error = (X - a.X - dx * t) ** 2 + (Y - a.Y - dy * t) ** 2;
-      if (error > max) { max = error; index = i; }
-    }
-    if (index > first) {
-      simplify(first, index);
-      simplify(index, last);
-    } else reduced.push(b);
-  }
-}
-
-const turnAt = (a, b, c) => (b.X - a.X) * (c.Y - b.Y) - (b.Y - a.Y) * (c.X - b.X);
-
-function convexWidthAtLeast(ring, width) {
-  return ring.every((a, i) => {
-    const b = ring[(i + 1) % ring.length];
-    const dx = b.X - a.X, dy = b.Y - a.Y;
-    return Math.max(...ring.map(p => Math.abs(dx * (p.Y - a.Y) - dy * (p.X - a.X)))) >= width * scale * Math.hypot(dx, dy);
-  });
-}
-
-function fitBlock(outline, area, width) {
-  const direction = Math.sign(Clipper.Clipper.Area(outline));
-  const convex = points => points.every((point, i) => direction * turnAt(point, points[(i + 1) % points.length], points[(i + 2) % points.length]) > 1);
-  if (outline.length <= 4 && convex(outline)) return convexWidthAtLeast(outline, width) ? { outer: outline, holes: [] } : null;
-
-  let tolerance = Math.max(.09, Math.sqrt(area) * .019) * scale;
-  let points = outline;
-  for (let i = 0; i < 10 && points.length > 20; i++) {
-    points = simplifyRing(outline, tolerance);
-    tolerance *= 1.4;
-  }
-  if (points.length > 20) points = Array.from({ length: 20 }, (_, i) => points[Math.floor(i * points.length / 20)]);
-  const valid = points.map((a, i) => points.map((b, j) => i !== j && [.25, .5, .75].every(t =>
-    Clipper.Clipper.PointInPolygon({ X: a.X + (b.X - a.X) * t, Y: a.Y + (b.Y - a.Y) * t }, outline) !== 0)));
-  const candidates = [];
-  function rank(indices) {
-    if (!indices.every((i, j) => valid[i][indices[(j + 1) % indices.length]])) return;
-    const ring = indices.map(i => points[i]);
-    if (!convex(ring)) return;
-    const size = areaOf([ring]);
-    if (size < 2 || (width && !convexWidthAtLeast(ring, width))) return;
-    const shortest = Math.min(...ring.map((p, i) => Math.hypot(p.X - ring[(i + 1) % ring.length].X, p.Y - ring[(i + 1) % ring.length].Y) / scale));
-    const shape = Math.min(1, shortest / (Math.sqrt(size) * .19));
-    candidates.push({ ring, score: size * (.90 + .10 * shape) * (ring.length === 4 ? 1 : .95) });
-  }
-  for (let a = 0; a < points.length - 2; a++) for (let b = a + 1; b < points.length - 1; b++) {
-    for (let c = b + 1; c < points.length; c++) {
-      rank([a, b, c]);
-      for (let d = c + 1; d < points.length; d++) rank([a, b, c, d]);
-    }
-  }
-  candidates.sort((a, b) => b.score - a.score);
-  const fit = candidates.find(({ ring }) => areaOf(difference([ring], [outline]).flatMap(ringsOf)) <= .001);
-  return fit ? { outer: fit.ring, holes: [] } : null;
-}
-
-function blockFootprints(piece, basis, gap, width = 0, depth = 0) {
+function usableFootprint(piece, width) {
+  const { outer, holes } = piece;
   const rings = ringsOf(piece);
-  const area = areaOf(rings);
-  if (area < 2) return [];
-  const fit = piece.holes.length ? null : fitBlock(piece.outer, area, width);
-  const fittedArea = fit ? areaOf([fit.outer]) : 0;
-  if (fit && (fittedArea >= area * .68 || depth >= 2 || area < 14)) return [fit];
-  if (depth >= 6) return fit ? [fit] : [];
-
-  const [u0, u1, v0, v1] = localBounds(rings, basis);
-  const hole = piece.holes.at(0);
-  const [a, b, c, d] = hole ? localBounds([hole], basis) : [u0, u1, v0, v1];
-  const u = (a + b) / 2, v = (c + d) / 2;
-  const candidates = u1 - u0 >= v1 - v0 ? ['u', 'v'] : ['v', 'u'];
-  for (const axis of candidates) {
-    const cutter = path([[u0 - 1, v0 - 1], [axis === 'u' ? u : u1 + 1, v0 - 1],
-      [axis === 'u' ? u : u1 + 1, axis === 'v' ? v : v1 + 1], [u0 - 1, axis === 'v' ? v : v1 + 1]]
-      .map(([x, z]) => basis.world(x, z)));
-    const halves = [intersection(rings, [cutter]), difference(rings, [cutter])];
-    if (halves.some(side => areaOf(side.flatMap(ringsOf)) < Math.max(2, width ** 2))) continue;
-    const sides = halves.map(side => side.flatMap(part => {
-      const separated = openSeam(ringsOf(part), rings, gap);
-      return boolean(separated, [], Clipper.ClipType.ctUnion).flatMap(item => blockFootprints(item, basis, gap, width, depth + 1));
-    }));
-    // A fit cut must leave a usable block on each side of its opening.
-    if (sides.some(side => !side.length)) continue;
-    const blocks = sides.flat();
-    if (blocks.length && (!fit || areaOf(blocks.flatMap(ringsOf)) > fittedArea * 1.18)) return blocks;
-  }
-  return fit ? [fit] : [];
+  if (areaOf(rings) < 2) return false;
+  const direction = Math.sign(Clipper.Clipper.Area(outer));
+  const convex = !holes.length && outer.every((a, i) => {
+    const b = outer[(i + 1) % outer.length], c = outer[(i + 2) % outer.length];
+    return direction * ((b.X - a.X) * (c.Y - b.Y) - (b.Y - a.Y) * (c.X - b.X)) >= 0;
+  });
+  if (!convex) return hasModuleSpace(rings, width);
+  return outer.every((a, i) => {
+    const b = outer[(i + 1) % outer.length];
+    const dx = b.X - a.X, dy = b.Y - a.Y;
+    const span = width * scale * Math.hypot(dx, dy);
+    return outer.some(p => Math.abs(dx * (p.Y - a.Y) - dy * (p.X - a.X)) >= span);
+  });
 }
 
 export function blockFaces(corners) {
@@ -550,7 +433,7 @@ export function generateMassing(cell, config, sample, palette) {
     const fillInset = (1 - config.occupancy / 100) * Math.min(span / 2, Math.sqrt(result.availableArea) / 2);
     upperLimit = offset(parents, -fillInset);
   }
-  const basis = axes(cell.paths[0], cell.center, config.turn);
+  const basis = axes(cell.paths[0], cell.center, 0);
   const bounds = localBounds(parents, basis);
   const [uMin, uMax, vMin, vMax] = bounds;
   if (Math.min(uMax - uMin, vMax - vMin) < .1) return result;
@@ -559,9 +442,14 @@ export function generateMassing(cell, config, sample, palette) {
   const roof = parcelRoof(config, basis, bounds, nominal, parcelGrade);
   const interior = config.split === 'fan' || config.courtyards === 'cell' ? parcelInterior(cell, basis, bounds) : null;
   const court = config.courtyards === 'cell' ? parcelCourtyard(cell, basis, interior, config.courtDepth) : null;
+  const splitBasis = config.turn ? axes(cell.paths[0], cell.center, config.turn) : basis;
+  const splitBounds = config.turn ? localBounds(parents, splitBasis) : bounds;
+  const [hubX, hubZ] = interior ? basis.world(interior.u, interior.v) : [];
   // Allow for polygon snapping and the chord approximation around offset corners.
-  const seam = Math.max(minMassingGap, config.seam ?? minMassingGap) + .012;
-  const splitMasks = config.split === 'balanced' ? [] : masks(parents, config, basis, uMin, uMax, vMin, vMax, seam, rand, interior);
+  const gapAllowance = .012;
+  const seam = Math.max(minMassingGap, config.seam ?? minMassingGap) + gapAllowance;
+  const splitMasks = config.split === 'balanced' ? [] : masks(parents, config, splitBasis, splitBounds, seam, rand,
+    interior && { x: hubX, z: hubZ });
   let hub = [];
   if (config.split === 'fan' && splitMasks.length) {
     const radius = Math.min(interior.radius * .6, Math.max(1.25, seam * .72));
@@ -573,11 +461,15 @@ export function generateMassing(cell, config, sample, palette) {
   const openings = [...hub, ...(court?.paths ?? [])];
   const buildable = openings.length ? difference(parents, openings).flatMap(ringsOf) : parents;
   result.envelope = buildable.map(ring => ring.map(xy));
-  const clipped = config.split === 'balanced' ? balancedPieces(parents, basis, config, seam, rand)
-    : splitMasks.length ? splitMasks.flatMap(mask => intersection(parents, [mask])) : boolean(parents, [], Clipper.ClipType.ctUnion);
+  const masked = splitMasks.map(mask => intersection(parents, [mask]));
+  // A cut can sweep across a recess and leave two unrelated islands in a single mask.
+  // Reduce the split count before accepting a layout that creates those extra pieces.
+  const clipped = config.split === 'balanced' ? balancedPieces(parents, splitBasis, config, seam, rand)
+    : masked.length ? masked.flat() : boolean(parents, [], Clipper.ClipType.ctUnion);
   const split = config.split === 'balanced' ? clipped.length > 1 : splitMasks.length > 0;
   const simpler = () => config.density > 2 ? generateMassing(cell, { ...config, density: Math.floor(config.density * .7) }, sample, palette)
     : generateMassing(cell, { ...config, split: 'continuous' }, sample, palette);
+  if (masked.some(parts => parts.length > 1)) return simpler();
   const softenSeam = config.pieceRoundness ?? 1.05;
   const frontageHeight = Math.max(minMassingHeight, Math.min(config.frontageHeight ?? minMassingHeight, nominal * .72));
   const minimumRoof = hasFrontage ? frontageHeight + .15 : minMassingHeight;
@@ -585,7 +477,7 @@ export function generateMassing(cell, config, sample, palette) {
   const upperStep = Math.min(2.4, Math.max(.8, (nominal - frontageHeight) * .22));
   const color = palette[config.use][1];
   const width = split || hasModuleSpace(parents, config.minModuleWidth) ? config.minModuleWidth : minMassingWidth;
-  const fit = (shapes, minimum) => shapes.flatMap(shape => blockFootprints(shape, basis, seam, minimum));
+  const fit = (shapes, minimum) => shapes.filter(shape => usableFootprint(shape, minimum));
   const final = [];
   const frontage = [];
   for (const piece of clipped) {
@@ -594,7 +486,9 @@ export function generateMassing(cell, config, sample, palette) {
     const spaced = split ? openSeam(raw, parents, seam) : raw;
     const rounded = split ? soften(spaced, softenSeam) : spaced;
     const cleaned = Clipper.Clipper.CleanPolygons(rounded, .025 * scale);
-    for (const polygon of intersection(cleaned, parents)) {
+    const connected = intersection(cleaned, parents);
+    if (split && connected.length !== 1) return simpler();
+    for (const polygon of connected) {
       const rings = ringsOf(polygon);
       const area = areaOf(rings);
       if (area < 2) continue;
@@ -603,13 +497,16 @@ export function generateMassing(cell, config, sample, palette) {
       if (!upper.length && hasRaisedBase) upper = fit([polygon], width);
       if (!upper.length && split) return simpler();
       if (!upper.length && width > minMassingWidth) upper = fit([polygon], minMassingWidth);
-      if (width < config.minModuleWidth && !polygon.holes.length && upper.length > 1) {
-        upper = [upper.reduce((largest, shape) => areaOf(ringsOf(shape)) > areaOf(ringsOf(largest)) ? shape : largest)];
-      }
       // Keep the fan's access junction and the courtyard open through all building layers.
       if (openings.length) upper = upper.flatMap(piece => {
         const footprint = ringsOf(piece);
-        return intersection(footprint, openings).length ? fit(difference(footprint, openings), minMassingWidth) : [piece];
+        if (!intersection(footprint, openings).length) return [piece];
+        const parts = difference(footprint, openings);
+        if (parts.length < 2) return fit(parts, minMassingWidth);
+        // Where a through-walk reaches the perimeter, its two sides can touch at a sharp tip.
+        const remaining = parts.flatMap(ringsOf);
+        const spaced = parts.flatMap(part => boolean(openSeam(ringsOf(part), remaining, minMassingGap + gapAllowance), [], Clipper.ClipType.ctUnion));
+        return fit(spaced, minMassingWidth);
       });
       if (!upper.length) continue;
       if (hasRaisedBase) frontage.push(...(openings.length ? difference(rings, openings) : [polygon]));
@@ -626,7 +523,7 @@ export function generateMassing(cell, config, sample, palette) {
   let opening, openingAxis;
   const openingShift = config.openingShift ?? 0;
   if (podium === 'passage') {
-    openingAxis = axes(cell.paths[0], cell.center, config.turn + (config.openingTurn ?? 0));
+    openingAxis = axes(cell.paths[0], cell.center, config.openingTurn ?? 0);
     const [lo, hi] = localBounds(parents, openingAxis);
     const half = (config.openingWidth ?? 6) / 2;
     opening = path([[lo - 4, -half], [hi + 4, -half], [hi + 4, half], [lo - 4, half]]
@@ -670,7 +567,7 @@ export function generateMassing(cell, config, sample, palette) {
     const groundParts = [];
     if (raised) {
       const remnants = difference(ringsOf(polygon), [opening]);
-      for (const remnant of remnants.flatMap(p => blockFootprints(p, basis, 0))) {
+      for (const remnant of remnants) {
         const supportArea = areaOf(ringsOf(remnant));
         if (supportArea < 2) continue;
         result.builtArea += supportArea;
@@ -678,7 +575,7 @@ export function generateMassing(cell, config, sample, palette) {
         const base = Math.min(...polygon.map(point => sample(point.x, point.z, grade)));
         const roof = grade + openingHeight - base;
         for (const loop of [polygon, ...holes]) for (const point of loop) point.roof = roof;
-        groundParts.push({ polygon, holes, x, z, y: base, height: roof, color, block: true, faceted: true });
+        groundParts.push({ polygon, holes, x, z, y: base, height: roof, color, faceted: true });
       }
     }
     if (!hasRaisedBase && !raised) result.builtArea += area;

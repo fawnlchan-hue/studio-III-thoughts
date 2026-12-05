@@ -65,6 +65,7 @@ export function createViewport(stage, data, onSelect, {
   const sun = new THREE.DirectionalLight('#fff6ed', 1.75);
   sun.position.set(-420, 700, 450);
   const ambient = new THREE.HemisphereLight('#fff8f4', '#a29caa', 1.5);
+  const daylight = { sun: sun.color.clone(), sky: ambient.color.clone(), ground: ambient.groundColor.clone() };
   scene.add(sun, sun.target, ambient);
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.shadowMap.autoUpdate = false;
@@ -165,14 +166,20 @@ export function createViewport(stage, data, onSelect, {
     if (solar) {
       sun.target.position.copy(shadowCenter);
       sun.position.fromArray(solar.direction).multiplyScalar(2 * shadowRadius).add(shadowCenter);
-      sun.intensity = 2.15 * solar.beam / 1050;
-      ambient.intensity = solar.altitude > 0 ? .86 : .32;
+      sun.color.set('#ffd084');
+      sun.intensity = 3.05 * solar.beam / 1050;
+      ambient.color.set('#bac6ff');
+      ambient.groundColor.set('#8271ac');
+      ambient.intensity = solar.altitude > 0 ? 1.03 : .37;
       renderer.domElement.dataset.sunAltitude = solar.altitude.toFixed(2);
       renderer.domElement.dataset.sunAzimuth = solar.azimuth.toFixed(2);
     } else {
       sun.target.position.set(0, 0, 0);
       sun.position.set(-420, 700, 450);
+      sun.color.copy(daylight.sun);
       sun.intensity = 1.75;
+      ambient.color.copy(daylight.sky);
+      ambient.groundColor.copy(daylight.ground);
       ambient.intensity = 1.5;
       delete renderer.domElement.dataset.sunAltitude;
       delete renderer.domElement.dataset.sunAzimuth;
