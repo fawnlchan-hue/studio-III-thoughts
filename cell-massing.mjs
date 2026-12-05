@@ -424,20 +424,16 @@ function parcelCourtyard(cell, parcelBasis, interior, config) {
     const fraction = (distance - v) / (distance < v ? v - start : end - v);
     return u + bend * Math.sin(Math.PI * Math.max(-1, Math.min(1, fraction)));
   };
-  const routeStations = Array.from({ length: 17 }, (_, i) => start + .15 + (end - start - .30) * i / 16);
-  if (routeStations.some(station => !cell.inCell(...basis.world(along(station), station)))) bend = 0;
+  const centreline = Array.from({ length: 17 }, (_, i) => start + .15 + (end - start - .30) * i / 16);
+  if (centreline.some(station => !cell.inCell(...basis.world(along(station), station)))) bend = 0;
   const stations = Array.from({ length: 13 }, (_, i) => start - 4 + (end - start + 8) * i / 12);
   const sides = sign => stations.map(value => basis.world(along(value) + half * sign, value));
-  const walk = path([...sides(1), ...sides(-1).reverse()]);
-  const joined = boolean([room, walk], [], Clipper.ClipType.ctUnion).flatMap(ringsOf);
+  const corridor = path([...sides(1), ...sides(-1).reverse()]);
+  const joined = boolean([room, corridor], [], Clipper.ClipType.ctUnion).flatMap(ringsOf);
   const center = path([basis.world(u, v)])[0];
   const opening = intersection(joined, cell.paths).find(part => Clipper.Clipper.PointInPolygon(center, part.outer) !== 0);
   if (!opening) return null;
-  const route = routeStations.map(station => {
-    const [x, z] = basis.world(along(station), station);
-    return { x, z };
-  });
-  return { paths: ringsOf(opening), route, width: half * 2, roomSize: [right - left, back - front], limited };
+  return { paths: ringsOf(opening), roomSize: [right - left, back - front], limited };
 }
 
 export function generateMassing(cell, config, sample, palette) {
@@ -628,10 +624,7 @@ export function generateMassing(cell, config, sample, palette) {
     result.builtArea = areaOf(foot);
   }
   if (!result.masses.length && split) return simpler();
-  if (court && result.masses.length) {
-    const { paths, ...details } = court;
-    result.courtyard = { ...details, rings: paths.map(ring => ring.map(xy)) };
-  }
+  if (court && result.masses.length) result.courtyard = { roomSize: court.roomSize, limited: court.limited };
   return result;
 }
 

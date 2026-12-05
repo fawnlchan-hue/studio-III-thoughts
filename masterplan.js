@@ -4,7 +4,7 @@ import { createViewport, groups } from './model-view.mjs';
 import { blockFaces, buildCells, generateMassing, layeredPodium, projectedFootprint, pathOracle, mergeAcrossPath, mergeDefaults } from './cell-massing.mjs';
 import { apartmentGlazing, glazingRepeat, makeAppearance, pathRoles, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
 import { addParkObjects, generatePark, parkDefaults, parkFeatureRing, parkLabels, parkPalette, parkPlanSymbols, parkSurfaces, parkThemes } from './parks.mjs';
-import { landscapeSurface, parkPassages, trailDistance, walkwayMesh } from './park-landscape.mjs';
+import { parkPassages, trailDistance, walkwayMesh } from './park-landscape.mjs';
 import { deckGround, deckGroundPalette } from './network-ground.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges } from './site-grading.mjs';
 import { podiumKinds, screenKinds, tectonicMesh } from './tectonics.mjs';
@@ -56,7 +56,7 @@ const courtyardFields = {
 };
 const fillFields = {
   occupancy: ['Upper-floor coverage', 45, 100, 1, '%'],
-  courtyards: ['Courtyard', { none: 'None', cell: 'Parcel courtyard with through-walk' }],
+  courtyards: ['Courtyard', { none: 'None', cell: 'Parcel courtyard opening' }],
   ...courtyardFields,
   split: ['Split pattern', massingSplits],
   density: ['Split count', 1, 12, 1, ''],
@@ -80,7 +80,7 @@ const fillFields = {
 };
 const subdivisionSettings = new Set(['density', 'minModuleWidth', 'turn', 'seam']);
 const massingSections = {
-  occupancy: ['Boundary & fill', 'Fit buildings to the parcel edge. Stretch the courtyard along its through-walk, or rotate both together. The parcel limits how large the opening can grow.'],
+  occupancy: ['Boundary & fill', 'Fit buildings to the parcel edge. Resize, stretch, or turn the courtyard opening within the parcel.'],
   split: ['Subdivision', 'Set the number, spacing, and angle of the cuts. Each connected piece follows the shared parcel roof.'],
   height: ['Height', 'Shape one roof of connected low-poly planes across the parcel. Use relief to adjust the rise and fall, and twist to roll the roof across its width.'],
   screen: ['Tectonic intent', 'Adjust the screens along building edges to shape shade and views.'],
@@ -94,10 +94,10 @@ const splitDescriptions = {
 };
 const massingFieldHints = {
   occupancy: 'Set how much of the frontage or podium the upper floors cover.',
-  courtyards: 'Open a shared courtyard with a walk between two parcel edges.',
+  courtyards: 'Cut an opening through the massing and expose the existing ground.',
   courtSize: 'Scale the central opening in both directions.',
-  courtStretch: 'Lengthen the opening along the walk while keeping its width where space allows.',
-  courtTurn: 'Turn the opening and the walk together around the courtyard centre.',
+  courtStretch: 'Lengthen the opening while keeping its width where space allows.',
+  courtTurn: 'Turn the opening around the courtyard centre.',
   courtDepth: 'Set the starting depth of massing around the opening before resizing it.',
   density: 'Set the target number of pieces. Tight parcels can fit fewer.',
   minModuleWidth: 'Keep a usable width in each piece before making more cuts.',
@@ -343,7 +343,6 @@ const ringPath = rings => rings.map(ring => 'M' + ring.map(point => point.join('
 const massPath = rings => ringPath(rings.map(ring => ring.map(point => [point.x.toFixed(3), point.z.toFixed(3)])));
 const podiumTone = (color, tier) => '#' + new THREE.Color(color).lerp(new THREE.Color('#eee0ce'), .16 + .065 * tier).getHexString();
 const frontageTone = color => podiumTone(color, 1);
-const courtyardColor = '#d5ba9a';
 
 const validBuildingAsset = id => Object.hasOwn(landmarks, id) || /^obj-[a-f0-9-]{36}$/.test(id);
 const buildingFileName = name => name.replace(/\.obj$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 70) || 'Building';
@@ -1077,7 +1076,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       ? ' · This program is turned off in Site rules' : '';
     const openingCount = displayed.get(selected)?.filter(form => form.opening.length).length ?? 0;
     const court = generated?.courtyard;
-    const courtSummary = court ? ' · Courtyard ' + court.roomSize.map(Math.round).join(' × ') + ' m with through-walk'
+    const courtSummary = court ? ' · Courtyard opening ' + court.roomSize.map(Math.round).join(' × ') + ' m'
       + (court.limited ? ' · Size limited by parcel' : '') : ' · Courtyard needs more room';
     const shaped = parcelGrades.get(selected);
     const namedType = !$('cell-residential').hidden && draft.residentialType !== 'general' ? residentialTypes[draft.residentialType]?.[0] : '';
@@ -1948,9 +1947,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           'data-cell': id, 'data-podium-tier': slab.tier }));
       }
       for (const [id, forms] of displayed) {
-        const { frontages, podiums, courtyard } = massingCache.get(id);
-        if (courtyard) massing.append(svg('path', { d: massPath(courtyard.rings), 'fill-rule': 'evenodd',
-          fill: courtyardColor, stroke: '#947d66', 'stroke-width': .5, 'data-cell': id, 'data-courtyard': id }));
+        const { frontages, podiums } = massingCache.get(id);
         for (const base of frontages) massing.append(svg('path', { d: massPath([base.polygon, ...base.holes]), 'fill-rule': 'evenodd',
           fill: frontageTone(state.appearance.programs[cellUse(id)].color), 'stroke-linejoin': 'round', 'stroke-width': '.45',
           'data-cell': id, 'data-frontage': id }));
@@ -2124,8 +2121,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     for (const [id, forms] of displayed) {
       if (paths.length >= limit) break;
       const cell = cells.get(id);
-      const { frontages, podiums, courtyard } = massingCache.get(id);
-      if (courtyard) paths.push({ points: courtyard.route.map(({ x, z }) => [x, z, parcelGround(id, x, z, cell.y) + .065]), closed: false });
+      const { frontages, podiums } = massingCache.get(id);
       const occupied = [...frontages, ...podiums.filter(slab => slab.tier === 0),
         ...forms.flatMap(form => form.openingHeight ? form.groundParts : [form])];
       const passable = point => cell.inCell(point.x, point.z) && occupied.every(form => !inside(point,form.polygon) || form.holes.some(hole=>inside(point,hole)));
@@ -2157,14 +2153,6 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
     }
     return paths.slice(0, limit);
-  }
-  const courtyardGeometry = new WeakMap();
-  function courtyardSurface(id, courtyard) {
-    if (!courtyardGeometry.has(courtyard)) {
-      const rings = courtyard.rings.map(ring => ring.map(({ x, z }) => [x, z]));
-      courtyardGeometry.set(courtyard, landscapeSurface(rings, (x, z) => parcelGround(id, x, z, cells.get(id).y) + .045, 'courtyard', 6));
-    }
-    return courtyardGeometry.get(courtyard);
   }
   function disposeStudyScene(group) {
     group?.traverse(node => {
@@ -2326,8 +2314,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         const program = cellUse(id);
         const style = state.appearance.programs[program];
         const glazed = program === 'residential' && effectiveRules(id).residentialType === 'apartments';
-        const { frontages, podiums, courtyard } = massingCache.get(id);
-        if (courtyard) addSurface(courtyardSurface(id, courtyard), courtyardColor, true);
+        const { frontages, podiums } = massingCache.get(id);
         if (!streetMeshes.has(program)) streetMeshes.set(program, { positions: [], indices: [], uv: [] });
         const buffer = streetMeshes.get(program);
         for (const frontage of frontages) {
@@ -2696,11 +2683,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (spec.layers.routes && state.context3D.deckGround) for (const part of terrainConnections().traced) addMesh(part.positions, part.indices, 'routes');
     if (spec.layers.study) {
       for (const [id, forms] of displayed) {
-        const { frontages, podiums, courtyard } = massingCache.get(id);
-        if (courtyard) {
-          const { positions, indices } = courtyardSurface(id, courtyard);
-          addMesh(positions, indices, 'study');
-        }
+        const { frontages, podiums } = massingCache.get(id);
         for (const base of frontages) solid(base, 'study');
         for (const slab of podiums) solid(slab, 'study');
         for (const item of forms) {
@@ -3556,7 +3539,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   const massingSearchWords = {
     turn: 'rotation orientation', density: 'number count segmentation', seam: 'gap separation spacing',
     roofStyle: 'flowing form canopy ridge crest saddle organic top', roofFlow: 'roof flow amplitude variation',
-    courtyards: 'whole cell central opening cross parcel walk', courtSize: 'area widen larger smaller scale resize',
+    courtyards: 'whole cell central opening courtyard void', courtSize: 'area widen larger smaller scale resize',
     courtStretch: 'length elongated oval longer', courtTurn: 'angle direction orientation rotate',
     frontageHeight: 'ground floor human scale street edge pedestrian', minModuleWidth: 'human scale minimum building size small fragments subdivision',
   };
