@@ -64,7 +64,10 @@ export function createViewport(stage, data, onSelect, {
 
   const sun = new THREE.DirectionalLight('#fff6ed', 1.75);
   sun.position.set(-420, 700, 450);
-  scene.add(sun, new THREE.HemisphereLight('#fff8f4', '#a29caa', 1.5));
+  const ambient = new THREE.HemisphereLight('#fff8f4', '#a29caa', 1.5);
+  scene.add(sun, sun.target, ambient);
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.shadowMap.autoUpdate = false;
 
   const clipPlane = new THREE.Plane();
   const clipPlanes = [clipPlane];
@@ -101,6 +104,8 @@ export function createViewport(stage, data, onSelect, {
     const mesh = new THREE.Mesh(geometry, materials);
     mesh.name = object.path;
     mesh.position.copy(anchor);
+    mesh.castShadow = !['parcels', 'river', 'figures'].includes(object.group);
+    mesh.receiveShadow = object.group !== 'figures';
 
     const editable = editableGroups.includes(object.group);
     const record = { mesh, colors, anchor, group: object.group, editable, label: meshLabel(object.path) };
@@ -117,6 +122,16 @@ export function createViewport(stage, data, onSelect, {
     if (group === 'massing' || group === 'detail') projectBounds.expandByObject(mesh);
   }
   projectBounds.expandByVector(new THREE.Vector3(42, 3, 42));
+  const shadowCenter = bounds.getCenter(new THREE.Vector3());
+  const shadowRadius = bounds.getSize(new THREE.Vector3()).length() * .6;
+  const frustum = sun.shadow.camera;
+  Object.assign(frustum, { left: -shadowRadius, right: shadowRadius, top: shadowRadius, bottom: -shadowRadius, far: 4 * shadowRadius });
+  frustum.updateProjectionMatrix();
+  sun.shadow.mapSize.set(2048, 2048);
+  const shadowTexel = 2 * shadowRadius / sun.shadow.mapSize.x;
+  sun.shadow.normalBias = shadowTexel * .9;
+  sun.shadow.bias = -shadowTexel * .8 / frustum.far;
+  sun.shadow.radius = .7;
 
   let studyObjects, studyOutline;
   let view = 'axo';
@@ -145,6 +160,27 @@ export function createViewport(stage, data, onSelect, {
       queued = false;
       if (visible()) render();
     });
+  }
+  function setSolar(solar, shadows) {
+    if (solar) {
+      sun.target.position.copy(shadowCenter);
+      sun.position.fromArray(solar.direction).multiplyScalar(2 * shadowRadius).add(shadowCenter);
+      sun.intensity = 2.15 * solar.beam / 1050;
+      ambient.intensity = solar.altitude > 0 ? .86 : .32;
+      renderer.domElement.dataset.sunAltitude = solar.altitude.toFixed(2);
+      renderer.domElement.dataset.sunAzimuth = solar.azimuth.toFixed(2);
+    } else {
+      sun.target.position.set(0, 0, 0);
+      sun.position.set(-420, 700, 450);
+      sun.intensity = 1.75;
+      ambient.intensity = 1.5;
+      delete renderer.domElement.dataset.sunAltitude;
+      delete renderer.domElement.dataset.sunAzimuth;
+    }
+    sun.castShadow = renderer.shadowMap.enabled = Boolean(shadows && solar?.beam > .001);
+    renderer.shadowMap.needsUpdate = sun.castShadow;
+    renderer.domElement.dataset.sunShadows = String(sun.castShadow);
+    repaint();
   }
   function moveFauna(time) {
     animalFrame = 0;
@@ -233,7 +269,10 @@ export function createViewport(stage, data, onSelect, {
     wakeFauna();
   }
   new ResizeObserver(resize).observe(stage);
-  renderer.domElement.addEventListener('webglcontextrestored', resize);
+  renderer.domElement.addEventListener('webglcontextrestored', () => {
+    renderer.shadowMap.needsUpdate = sun.castShadow;
+    resize();
+  });
   renderer.domElement.addEventListener('webglcontextlost', () => onContextLost?.());
 
   function setView(nextView, nextFrame = frame, focusBox) {
@@ -299,6 +338,7 @@ export function createViewport(stage, data, onSelect, {
       }
     }
     if (outline) outline.material.clippingPlanes = clip;
+    if (sun.castShadow) renderer.shadowMap.needsUpdate = true;
     repaint();
   }
 
@@ -368,11 +408,17 @@ export function createViewport(stage, data, onSelect, {
   }
 
   return {
-    meshes, bounds, apply, select, setView, exportObj, showFauna, showPeople, setStudyPaths, cameraState, restoreCamera, available,
+    meshes, bounds, apply, select, setView, exportObj, showFauna, showPeople, setStudyPaths, cameraState, restoreCamera, available, setSolar,
     setStudyObjects(objects) {
       studyObjects?.removeFromParent();
       studyObjects = objects;
+      objects.traverse(node => {
+        if (!node.isMesh) return;
+        node.receiveShadow = true;
+        node.castShadow = !node.userData.cellId;
+      });
       scene.add(objects);
+      if (sun.castShadow) renderer.shadowMap.needsUpdate = true;
       repaint();
     },
     setStudyOutline(outline) {

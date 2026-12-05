@@ -10,6 +10,7 @@ import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gr
 import { podiumKinds, screenKinds, tectonicMesh } from './tectonics.mjs';
 import { thickenDeck } from './network-decks.mjs';
 import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
+import { calgaryInstant, calgaryLabel, openSolarWorker, solarPosition, solarSettings } from './solar-study.mjs';
 import {
   tiers, profiles, destinationUses, parcelUses, landmarks, fillDefaults, residentialTypes, residentialRules, landmarkDefaults, meters,
   minMassingWidth, minMassingHeight, tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
@@ -134,7 +135,7 @@ const readSceneLayers = source => Object.fromEntries(sceneLayers.map(([, key]) =
 
 function blankStudy(parcelRevision) {
   return { version: 2, parcelRevision, fills: {}, placed: {}, merges: [], nodes: [], edges: [], grounds: {}, links: [], separate: {}, notes: [], assets: {}, walk: null,
-    context3D: readSceneLayers(), appearance: makeAppearance(), grading: { ...gradingDefaults, parcels: {} },
+    context3D: readSceneLayers(), appearance: makeAppearance(), grading: { ...gradingDefaults, parcels: {} }, solar: solarSettings(),
     site: { enabled: false, rules: {}, riverGradient: 0 }, programRules: {}, classifications: {}, excluded: {}, drawing: {
     title: 'West Village · Ground connections',
     layers: Object.fromEntries(Object.keys(drawingLayers).map(name => [name, name !== 'envelopes'])),
@@ -454,6 +455,7 @@ function readStudy(value, cells, legacyCenters, partition) {
   result.site.enabled = value.site?.enabled === true;
   result.site.riverGradient = bound(value.site?.riverGradient, 0, 90, 0);
   result.context3D = readSceneLayers(value.context3D);
+  result.solar = solarSettings(value.solar);
   result.appearance = makeAppearance(value.appearance);
   result.grading = { enabled: value.grading?.enabled !== false, rise: bound(value.grading?.rise, 2, 18, gradingDefaults.rise),
     reach: bound(value.grading?.reach, 15, 95, gradingDefaults.reach), parcels: {} };
@@ -640,6 +642,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   let mode = 'development';
   let tool = 'parcels';
   let view = 'plan';
+  let solarWorker, solarTimer, solarBusy = false, solarModelSent = false;
+  let solarKey = '', solarRequest = 0, solarResults = null, solarError = '';
   let selected = '';
   let buildingPicker = null;
   let modelRead = 0;
@@ -685,6 +689,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   const riverBase = meshDrawing(model.objects.filter(object => object.group === 'river'));
   const named = [...cells].map(([id, cell]) => [id, cell.label]);
   options($('cell'), named, 'Choose a cell');
+  options($('sun-parcel'), named, 'Choose a parcel');
   const tierItems = Object.entries(tiers).map(([id, item]) => [id, item.label]);
   options($('tier'), tierItems);
   options($('ground-tier'), tierItems);
@@ -1682,6 +1687,134 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       tabindex: 0, role: 'button', 'aria-label': 'Merge with ' + cells.get(id).label }));
   }
 
+  const solarActive = () => mode === 'development' && tool === 'sun';
+  const solarUnits = () => state.solar.metric === 'daily' ? 'kWh/m²' : 'W/m²';
+  const solarScale = () => state.solar.metric === 'daily' ? 8 : 1000;
+
+  function updateSolarReadout() {
+    $('sun-parcel').value = selected;
+    const data = solarResults?.get(selected);
+    $('sun-result').textContent = solarError || (!solarResults ? 'Calculating parcel exposure…' : !data ? 'Select a parcel to read its exposure.'
+      : cells.get(selected).label + ' · ' + (state.solar.metric === 'daily'
+        ? data.power.toFixed(2) + ' ' + solarUnits() + ' · ' + data.sunlit.toFixed(1) + ' h average direct sun'
+        : Math.round(data.power) + ' ' + solarUnits() + ' · ' + Math.round(data.sunlit * 100) + '% sunlit'));
+  }
+
+  function drawSolarOverlay() {
+    const layer = map.querySelector('[data-layer="solar"]');
+    if (!layer) return;
+    layer.replaceChildren();
+    if (!state.solar.overlay || !solarResults) return;
+    const shades = ['#403a6c', '#b05a58', '#f8d66f'].map(color => new THREE.Color(color));
+    const maximum = solarScale();
+    for (const [id, { power }] of solarResults) {
+      const t = Math.min(1, power / maximum) * 2;
+      const band = Math.min(1, Math.floor(t));
+      const color = shades[band].clone().lerp(shades[band + 1], t - band);
+      layer.append(svg('path', { d: cellGraphics.get(id), fill: '#' + color.getHexString(), 'fill-rule': 'evenodd',
+        'fill-opacity': .74, stroke: id === selected ? '#fff4dd' : 'none', 'stroke-width': 1.25, 'data-solar-cell': id,
+        'data-solar-value': power.toFixed(4) }));
+    }
+  }
+
+  function solarSamples() {
+    return [...cells].map(([id, cell]) => {
+      const [x0, z0, x1, z1] = cell.box;
+      const width = x1 - x0, depth = z1 - z0;
+      const columns = Math.min(22, Math.max(3, Math.round(Math.sqrt(72 * width / Math.max(.1, depth)))));
+      const rows = Math.min(22, Math.max(3, Math.ceil(72 / columns)));
+      const ground = displayedParks.get(id)?.elevation ?? ((x, z) => parcelGround(id, x, z, cell.y));
+      const points = [];
+      function add(x, z) {
+        const dx = (ground(x - .2, z) - ground(x + .2, z)) / .4;
+        const dz = (ground(x, z - .2) - ground(x, z + .2)) / .4;
+        const length = Math.hypot(dx, 1, dz);
+        points.push([x, ground(x, z), z, [dx / length, 1 / length, dz / length]]);
+      }
+      for (let i = 0; i < columns; i++) for (let j = 0; j < rows; j++) {
+        const x = x0 + (i + .5) / columns * width, z = z0 + (j + .5) / rows * depth;
+        if (cell.inCell(x, z)) add(x, z);
+      }
+      if (!points.length) add(cell.center.x, cell.center.z);
+      return { id, points };
+    });
+  }
+
+  let solarSent;
+  function sendSolarRequest() {
+    if (!solarActive() || solarBusy || solarSent === solarRequest) return;
+    solarSent = solarRequest;
+    const failure = () => {
+      solarWorker?.terminate();
+      solarWorker = undefined;
+      solarModelSent = solarBusy = false;
+      solarError = 'Parcel exposure could not be calculated. Change the time or date to retry.';
+      updateSolarReadout();
+    };
+    try {
+      if (!solarWorker) {
+        solarWorker = openSolarWorker();
+        solarWorker.onerror = failure;
+        solarWorker.onmessage = ({ data }) => {
+          solarBusy = false;
+          if (data.error) { failure(); return; }
+          if (data.request === solarRequest) {
+            solarResults = new Map(data.results.map(item => [item.id, item]));
+            updateSolarReadout();
+            drawSolarOverlay();
+          } else sendSolarRequest();
+        };
+      }
+      const request = { request: solarRequest, settings: state.solar };
+      if (!solarModelSent) {
+        const visible = state.context3D;
+        request.meshes = drawingSnapshot({ scope: 'site', layers: { terrain: true, network: visible.network, context: visible.context,
+          massing: visible.massing, detail: visible.detail, study: visible.generated, landmarks: visible.generated } }).filter(mesh => mesh.indices?.length);
+        request.parcels = solarSamples();
+        solarModelSent = true;
+      }
+      solarBusy = true;
+      solarWorker.postMessage(request);
+    } catch {
+      failure();
+    }
+  }
+
+  function updateSolar() {
+    if (!solarActive()) { view3D?.setSolar(null, false); return; }
+    const settings = state.solar;
+    const instant = calgaryInstant(settings.date, settings.minutes);
+    const position = solarPosition(instant);
+    const label = calgaryLabel(instant);
+    $('sun-date').value = settings.date;
+    $('sun-clock').value = label.slice(0, 5);
+    $('sun-time').value = settings.minutes;
+    $('sun-time').setAttribute('aria-valuetext', label);
+    $('sun-local-time').textContent = label;
+    $('sun-position').textContent = position.altitude.toFixed(1) + '° elevation · ' + position.azimuth.toFixed(1) + '° azimuth from north'
+      + (position.altitude <= 0 ? ' · Below the horizon' : '');
+    $('sun-metric').value = settings.metric;
+    $('sun-surface').value = settings.surface;
+    $('sun-shadows').checked = settings.shadows;
+    $('sun-overlay').checked = settings.overlay;
+    $('sun-legend').hidden = !settings.overlay;
+    $('sun-legend-high').textContent = solarScale() + ' ' + solarUnits();
+    view3D?.setSolar(position, settings.shadows);
+    const key = [settings.date, settings.metric, settings.surface, settings.metric === 'instant' ? settings.minutes : ''].join('/');
+    if (key !== solarKey) {
+      solarKey = key;
+      solarRequest++;
+      solarResults = null;
+      solarError = '';
+    }
+    if (solarSent !== solarRequest) {
+      clearTimeout(solarTimer);
+      solarTimer = setTimeout(sendSolarRequest, 100);
+    }
+    updateSolarReadout();
+    drawSolarOverlay();
+  }
+
   function draw() {
     const svgGroup = (name, attrs) => {
       if (!drawingLayer(name)) return null;
@@ -1797,6 +1930,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         const envelope = displayed.has(id) ? massingCache.get(id)?.envelope : null;
         if (envelope?.length) envelopes?.append(svg('path', { d: massPath(envelope) }));
       }
+    }
+    if (solarActive()) {
+      svgGroup('solar', { 'pointer-events': 'none', 'aria-hidden': 'true' });
+      drawSolarOverlay();
     }
     const routes = svgGroup('routes', { fill: 'none', 'stroke-linecap': 'round' });
     if (routes) {
@@ -2325,12 +2462,18 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     draw();
     if (tool === 'network') compareWalks();
     if (tool === 'network') updateTransfers();
+    if (solarActive()) updateSolarReadout();
     update3DSelection();
   }
 
   function renderDesign() {
+    solarModelSent = false;
+    solarKey = '';
+    solarResults = null;
+    solarRequest++;
     renderSelection();
     rebuild3D();
+    if (solarActive()) updateSolar();
     if (mode === 'drawing' && drawingTab === 'sheets') sheets?.project();
     $('apply-tier').disabled = $('delete-edge').disabled = edgeSelection === null || !state.edges[edgeSelection];
     const tight = [...cells.keys()].filter(id => hasMassing(id) && !displayed.has(id) && !displayedParks.has(id)).length;
@@ -2375,7 +2518,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     try {
       if (!view3D) {
         view3D = createViewport($('stage'), viewModel, (id, { x, z }) => {
-          if (tool !== 'parcels') return;
+          if (tool !== 'parcels' && tool !== 'sun') return;
           if (cells.has(id) && cells.get(id).inCell(x, z)) { selectCell(id); return; }
           const pieces = piecesBySource.get(id) ?? [];
           const match = pieces.find(cell => cell.inCell(x, z)) ?? [...cells.values()].find(cell => cell.inCell(x, z));
@@ -2385,11 +2528,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           preserveDrawingBuffer: false, pixelRatioLimit: 1.5,
           onCameraChange(camera) { savedCamera = camera; saveWorkspace(); },
           onContextLost() { if (view === '3d') show3DUnavailable(); },
-          onMiss() { if (tool === 'parcels' && selected) selectCell(''); },
+          onMiss() { if ((tool === 'parcels' || tool === 'sun') && selected) selectCell(''); },
         });
       }
       if (!view3D.available()) { show3DUnavailable(); return; }
       if (!view3D.restoreCamera(savedCamera)) view3D.setView('axo', frame3D);
+      if (solarActive()) updateSolar();
       update3DSelection();
       rebuild3D();
     } catch (error) {
@@ -2864,6 +3008,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   });
 
   for (const button of document.querySelectorAll('[data-tool]')) button.addEventListener('click', () => {
+    const wasSolar = solarActive();
     if (button.dataset.tool !== 'parcels') cancelMergePick();
     tool = button.dataset.tool;
     for (const item of document.querySelectorAll('[data-tool]')) item.setAttribute('aria-pressed', item === button);
@@ -2871,14 +3016,17 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('rules-panel').hidden = tool !== 'rules';
     $('network-panel').hidden = tool !== 'network';
     $('appearance-panel').hidden = tool !== 'appearance';
+    $('sun-panel').hidden = tool !== 'sun';
     if (tool === 'appearance') updateAppearance();
     if (tool === 'parcels' && selected) showFill(effectiveRules(selected, fillDraft));
     if (tool === 'rules') updateRules();
     if (tool === 'network') { compareWalks(); updateTransfers(); }
     if (tool === 'network') setView('plan');
+    if (wasSolar || solarActive()) { updateSolar(); draw(); }
     setTracing(false);
   });
   for (const button of document.querySelectorAll('[data-mode]')) button.addEventListener('click', () => {
+    const wasSolar = solarActive();
     cancelMergePick();
     closeBuildingPicker();
     mode = button.dataset.mode;
@@ -2902,6 +3050,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     } else if (mode === 'development') $('parcels-panel').hidden = tool !== 'parcels';
     setView(mode === 'building' ? '3d' : 'plan');
     showDrawingTab(drawingTab);
+    if (wasSolar || solarActive()) { updateSolar(); draw(); }
     setTracing(false);
   });
   $('plan-view').addEventListener('click', () => {
@@ -2913,6 +3062,26 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   $('sync-studio').addEventListener('click', () => syncStudio(true));
   $('edit-building').addEventListener('click', () => document.querySelector('[data-mode="building"]').click());
   $('model-view').addEventListener('click', () => setView('3d'));
+  $('sun-parcel').addEventListener('change', event => selectCell(event.target.value));
+  $('sun-time').addEventListener('input', event => {
+    state.solar.minutes = event.target.valueAsNumber;
+    updateSolar();
+  });
+  $('sun-time').addEventListener('change', () => stash());
+  $('sun-clock').addEventListener('change', event => {
+    if (!event.target.validity.valid) return;
+    const [hours, minutes] = event.target.value.split(':').map(Number);
+    state.solar.minutes = hours * 60 + minutes;
+    updateSolar();
+    stash();
+  });
+  for (const key of ['date', 'metric', 'surface', 'shadows', 'overlay']) $('sun-' + key).addEventListener('change', event => {
+    const input = event.target;
+    if (!input.validity.valid) return;
+    state.solar[key] = input.type === 'checkbox' ? input.checked : input.value;
+    updateSolar();
+    stash();
+  });
   for (const [id, group, label] of sceneLayers) {
     const button = Object.assign(document.createElement('button'), { type: 'button', id, textContent: label });
     if (group === 'activity') button.title = 'Toggle roaming people, bikes, animals, and Maya scale figures together';
@@ -3254,6 +3423,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   });
 
   const searchItems = [
+    ['sun-time', 'Time of day', 'Sun study', 'sun', 'sun solar shade shadow azimuth elevation noon Calgary'],
+    ['sun-metric', 'Solar exposure', 'Sun study', 'sun', 'solar gains daily sunlight irradiance energy'],
+    ['sun-shadows', 'Cast shadows in 3D', 'Sun study', 'sun', 'solar shadows time sun'],
     ['context-enabled', 'Fill the site', 'Site rules', 'rules', 'context populate all master plan'],
     ['grading-enabled', 'Site grading', 'Site rules', 'rules', 'terrain terraces steep hills slopes network walkway landings parcel grade elevation terrain variation'],
     ['grading-rise', 'Maximum grade rise', 'Site rules', 'rules', 'terrain terraces hills elevation height ground level'],
@@ -3442,7 +3614,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   $('studio-opening').textContent = 'Preparing the model…';
   await renderInBatches(prepareDesign());
   renderDesign();
-  document.querySelector('[data-tool="' + (['parcels', 'rules', 'network', 'appearance'].includes(restored.tool) ? restored.tool : 'parcels') + '"]').click();
+  document.querySelector('[data-tool="' + (['parcels', 'rules', 'network', 'appearance', 'sun'].includes(restored.tool) ? restored.tool : 'parcels') + '"]').click();
   const entry = new URLSearchParams(location.search);
   drawingTab = ['diagram','sheets','studio'].includes(restored.drawingTab) ? restored.drawingTab : 'studio';
   if (entry.get('view') !== 'plan') {

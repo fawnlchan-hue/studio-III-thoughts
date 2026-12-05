@@ -64,7 +64,25 @@
       </div>
     </section>
     <aside id="dev-tools" class="plan-tools" aria-label="Development tools">
-      <div id="design-tools" class="views tool-switch" aria-label="Design panels"><button data-tool="parcels" aria-pressed="true">Parcels</button><button data-tool="rules" aria-pressed="false">Site rules</button><button data-tool="network" aria-pressed="false">Network</button><button data-tool="appearance" aria-pressed="false">Appearance</button></div>
+      <div id="design-tools" class="views tool-switch" aria-label="Design panels"><button data-tool="parcels" aria-pressed="true">Parcels</button><button data-tool="rules" aria-pressed="false">Site rules</button><button data-tool="network" aria-pressed="false">Network</button><button data-tool="appearance" aria-pressed="false">Appearance</button><button data-tool="sun" aria-pressed="false">Sun study</button></div>
+      <div id="sun-panel" hidden>
+        <h2>Sun study</h2>
+        <p class="hint">West Village, Calgary · 51.046° N, 114.100° W</p>
+        <div class="solar-controls">
+          <div><label for="sun-date">Date</label><input type="date" id="sun-date" min="1901-01-01" max="2099-12-31" required></div>
+          <div><label for="sun-clock">Calgary time</label><input type="time" id="sun-clock" required></div>
+        </div>
+        <div class="range-field"><label for="sun-time">Time of day</label><output id="sun-local-time" for="sun-time"></output><input id="sun-time" type="range" min="0" max="1439" step="1"></div>
+        <p id="sun-position" class="hint"></p>
+        <label for="sun-metric">Solar exposure</label><select id="sun-metric"><option value="instant">At selected time</option><option value="daily">Daily total</option></select>
+        <label for="sun-surface">Receiving surface</label><select id="sun-surface"><option value="top">Roofs and exposed ground</option><option value="ground">Ground, including beneath buildings</option></select>
+        <label class="check"><input id="sun-shadows" type="checkbox"> Cast shadows in 3D</label>
+        <label class="check"><input id="sun-overlay" type="checkbox"> Colour parcels in Plan</label>
+        <div id="sun-legend" class="solar-legend" aria-hidden="true"><span>0</span><span id="sun-legend-high"></span></div>
+        <label for="sun-parcel">Parcel</label><select id="sun-parcel"><option value="">Choose a parcel</option></select>
+        <p id="sun-result" role="status"></p>
+        <p class="hint">Clear-sky direct sun on sampled surfaces. Buildings, decks, and terrain can block it. The estimate excludes clouds, reflected light, and heat transfer into buildings.</p>
+      </div>
       <div id="appearance-panel" hidden>
         <h2>Appearance</h2>
         <label for="appearance-family">Style by</label><select id="appearance-family"><option value="programs">Massing program</option><option value="paths">Path hierarchy</option></select>
@@ -239,7 +257,7 @@
     const fresh = path => path + '?studio=' + revision;
     const modules = [
       'appearance', 'cell-massing', 'drawing-sheets', 'fauna', 'model-view', 'network-decks', 'network-ground',
-      'parcel-migration', 'park-landscape', 'parks', 'people', 'plan-core', 'site-grading', 'tectonics'
+      'parcel-migration', 'park-landscape', 'parks', 'people', 'plan-core', 'site-grading', 'solar-study', 'tectonics'
     ];
     const imports = { three: './vendor/three.module.js' };
     for (const name of modules) {
