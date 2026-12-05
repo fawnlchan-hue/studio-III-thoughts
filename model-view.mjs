@@ -97,7 +97,7 @@ export function createViewport(stage, data, onSelect, {
         : part.color ? new THREE.Color(...part.color)
         : new THREE.Color('#a59da1');
       colors.push(color);
-      return new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide });
+      return new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, flatShading: object.group === 'context' });
     });
     geometry.setIndex(indices);
     geometry.computeVertexNormals();

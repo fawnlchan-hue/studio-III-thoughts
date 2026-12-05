@@ -52,6 +52,10 @@ To refresh the derived mesh data with Maya 2027, run:
 
 The converter opens the scene with script nodes disabled and resolves no external references. It does not save the Maya file. The source Maya and course slides are kept outside the repository. The derived visible geometry in `data/west-village.json` is part of the app.
 
+The **Existing buildings** layer uses a simplified, flat-shaded copy of the Maya context. After a full Maya export, run the context simplifier once on the new snapshot. Use the `meshopt_simplifier.js` file from the [meshoptimizer 1.3.0 package](https://registry.npmjs.org/meshoptimizer/-/meshoptimizer-1.3.0.tgz).
+
+    node tools/simplify_context.mjs data/west-village.json path/to/meshopt_simplifier.js
+
 The ground and river vertices come from `Terrain_Model.obj`. They use the Maya triangulation verified against the OBJ's faces. Refresh the ground and river in the site snapshot with:
 
     node tools/update_terrain.mjs path/to/Terrain_Model.obj data/west-village.json
