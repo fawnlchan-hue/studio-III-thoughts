@@ -105,13 +105,15 @@ export const landmarks = {
   tower: ['Residential tower', '#645490', 25, 25, 65],
 };
 
-const podiumDefaults = { podiumHeight: 4.5, podiumTiers: 3, podiumSpread: 2.5 };
+const podiumDefaults = { podiumHeight: 4.5, podiumTiers: 3, podiumSpread: 5, podiumLandscape: 'planted',
+  podiumAccess: 'network', podiumClearance: 3.5, openingWidth: 6, openingTurn: 0, openingShift: 0 };
 export const minMassingWidth = 3;
 export const minMassingHeight = 5;
 export const minMassingGap = 1.5;
 export const maxMassingGap = 5;
 export const massingSplits = { balanced: 'Proportional pieces', continuous: 'Single continuous form', paired: 'Paired ribbons', fan: 'Radial fan' };
 export const massingSplitKind = value => ['bands', 'staggered'].includes(value) ? 'paired' : value;
+export const podiumKind = value => ['frontage', 'columns', 'diagrid', 'plinth'].includes(value) ? 'layered' : value;
 
 export const fillDefaults = {
   use: 'residential', split: 'balanced', density: 4,
@@ -119,7 +121,7 @@ export const fillDefaults = {
   courtSize: 100, courtStretch: 100, courtTurn: 0,
   turn: 0, seam: minMassingGap, minModuleWidth: 6, seed: 1,
   height: 12, heightVariation: 16, depthProfile: 'crest', roofStyle: 'flowing', roofFlow: 60, roofTwist: 25,
-  ...podiumDefaults, frontageHeight: minMassingHeight, screen: 'none', openness: 55, podium: 'solid', openingWidth: 6, openingTurn: 0, openingShift: 0,
+  ...podiumDefaults, screen: 'none', openness: 55, podium: 'solid',
 };
 
 export const residentialTypes = {

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-export const podiumKinds = { solid: 'Plain base', frontage: 'Street frontage', layered: 'Layered podium', passage: 'Through passage' };
+export const podiumKinds = { solid: 'Plain base', layered: 'Layered podium', passage: 'Through passage' };
 export const screenKinds = { none: 'No screen', shade: 'Shade fins', perforated: 'Perforated panels', view: 'Viewing gaps' };
 
 const cube = [
