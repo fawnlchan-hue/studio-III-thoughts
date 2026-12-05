@@ -1988,7 +1988,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         line.append(svg('title', {}, link.clearance.toFixed(1) + ' m clear below deck'));
         massing.append(line);
       }
-      function drawPodium(id, { podiums, terraces, groundBeds, ribbons = [], bridges = [] }) {
+      function drawPodium(id, { podiums, terraces, groundBeds, bridges = [] }) {
         for (const bed of groundBeds) massing.append(svg('path', { d: massPath(bed), 'fill-rule': 'evenodd', fill: podiumGarden,
           stroke: '#56804e', 'stroke-width': .32, 'data-cell': id, 'data-podium-ground': id }));
         for (const slab of podiums) if (!slab.band) massing.append(svg('path', { d: massPath([slab.polygon, ...slab.holes]), 'fill-rule': 'evenodd',
@@ -2000,8 +2000,6 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           for (const bed of terrace.beds) massing.append(svg('path', { d: massPath(bed), 'fill-rule': 'evenodd', fill: podiumPlants,
             stroke: 'none', 'data-cell': id, 'data-podium-planting': '' }));
         }
-        for (const ribbon of ribbons) massing.append(svg('path', { d: massPath([ribbon.polygon, ...ribbon.holes]), 'fill-rule': 'evenodd',
-          fill: podiumPaving, stroke: '#b3a38e', 'stroke-width': .3, 'data-cell': id, 'data-podium-ribbon': id }));
         for (const bridge of bridges) massing.append(svg('path', { d: massPath([bridge.polygon, ...bridge.holes]), 'fill-rule': 'evenodd',
           fill: podiumTone(state.appearance.programs[cellUse(id)].color, bridge.tier), stroke: podiumPaving, 'stroke-width': .5,
           'data-cell': id, 'data-podium-bridge': id }));
@@ -2445,7 +2443,6 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     };
     const addPodium = (platform, style) => {
       addPodiumSlabs(platform.podiums, style);
-      if (platform.ribbons?.length) addPodiumSlabs(platform.ribbons, style);
       if (platform.bridges?.length) addPodiumSlabs(platform.bridges, style);
       for (const [color, surface] of podiumSurfaces(platform)) {
         batchPodium(color, surface);
@@ -2835,7 +2832,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       for (const [id, forms] of displayed) {
         const platform = massingCache.get(id);
         for (const slab of platform.podiums) solid(slab, 'study');
-        for (const course of [...platform.ribbons, ...platform.bridges]) solid(course, 'study');
+        for (const bridge of platform.bridges) solid(bridge, 'study');
         for (const [, surface] of podiumSurfaces(platform)) addMesh(surface.positions, surface.indices, 'study');
         for (const item of forms) {
           for (const support of item.groundParts) solid(support, 'study');
