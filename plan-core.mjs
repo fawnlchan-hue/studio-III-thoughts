@@ -108,10 +108,11 @@ export const landmarks = {
 const podiumDefaults = { podiumHeight: 4.5, podiumTiers: 3, podiumSpread: 2.5 };
 export const minMassingWidth = 3;
 export const minMassingHeight = 5;
+export const minMassingGap = 1;
 
 export const fillDefaults = {
-  use: 'residential', envelope: 'contour', split: 'balanced', density: 4, detail: 'faceted',
-  occupancy: 100, roundness: 1.6, pieceRoundness: 1.05, courtyards: 'none', courtDepth: 9, moduleCourtDepth: 4,
+  use: 'residential', split: 'balanced', density: 4,
+  occupancy: 100, pieceRoundness: 1.05, courtyards: 'none', courtDepth: 9,
   turn: 0, bend: 26, seam: 1.5, diversity: 20, minModuleWidth: 6, seed: 1,
   height: 12, heightVariation: 16, depthProfile: 'crest', roofStyle: 'flowing', roofFlow: 60, roofTwist: 25,
   ...podiumDefaults, frontageHeight: minMassingHeight, screen: 'none', openness: 55, podium: 'solid', openingWidth: 6, openingTurn: 0, openingShift: 0,
@@ -122,7 +123,7 @@ export const residentialTypes = {
   apartments: ['High-rise apartments', { height: 46, heightVariation: 15, depthProfile: 'flat', roofFlow: 25,
     split: 'balanced', density: 2, occupancy: 76, seam: 3, bend: 8, diversity: 10, pieceRoundness: 1.25 }],
   row: ['Stacked row housing', { height: 11, heightVariation: 10, depthProfile: 'terrace', roofFlow: 35,
-    split: 'bands', density: 8, occupancy: 94, seam: .5, bend: 15, diversity: 5, pieceRoundness: .5 }],
+    split: 'bands', density: 8, occupancy: 94, seam: minMassingGap, bend: 15, diversity: 5, pieceRoundness: .5 }],
   detached: ['Single-detached homes', { height: 6, heightVariation: 10, depthProfile: 'flat', roofFlow: 35,
     split: 'balanced', density: 6, occupancy: 85, seam: 2.75, bend: 8, diversity: 20, pieceRoundness: .75 }],
 };
