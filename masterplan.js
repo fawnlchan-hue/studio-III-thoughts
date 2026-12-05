@@ -414,7 +414,7 @@ function organicGeometry({ polygon, holes, x, z, roofPatches, wallRings, block }
   }
   if (block && !roofPatches) {
     const faces = blockFaces(count);
-    for (const face of glazed ? faces.slice(0, 2) : faces) {
+    for (const face of faces) {
       for (let i = 1; i < face.length - 1; i++) triangles.push(face[0], face[i], face[i + 1]);
     }
   } else {
@@ -429,7 +429,7 @@ function organicGeometry({ polygon, holes, x, z, roofPatches, wallRings, block }
       }
     } else for (const [a, b, c] of caps) triangles.push(c + count, b + count, a + count);
   }
-  if ((!block || roofPatches) && !glazed) {
+  if (!block || roofPatches) {
     let start = 0;
     for (const ring of loops) {
       for (let index = 0; index < ring.length; index++) {
@@ -441,7 +441,7 @@ function organicGeometry({ polygon, holes, x, z, roofPatches, wallRings, block }
   }
   const uv = [];
   for (let i = 0; i < positions.length; i += 3) uv.push((positions[i] + x + positions[i + 1] * .46) / 6, (positions[i + 2] + z + positions[i + 1] * .31) / 6);
-  const capCount = triangles.length;
+  const bodyCount = triangles.length;
   if (glazed) {
     const { bays, floors, bayWidth, floorHeight } = glazingRepeat;
     for (const ring of loops) {
@@ -462,8 +462,8 @@ function organicGeometry({ polygon, holes, x, z, roofPatches, wallRings, block }
   }
   const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   if (glazed) {
-    geometry.addGroup(0, capCount, 0);
-    geometry.addGroup(capCount, glazing.length, 1);
+    geometry.addGroup(0, bodyCount, 0);
+    geometry.addGroup(bodyCount, glazing.length, 1);
   }
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   geometry.setIndex(triangles);
@@ -2415,7 +2415,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       const massColor = style?.color ?? color;
       const body = new THREE.MeshLambertMaterial({ color: massColor, map: style ? textureFor(style) : null,
         side: THREE.DoubleSide, flatShading: faceted });
-      const mesh = new THREE.Mesh(geometry, glazed ? [body, apartmentGlazing(massColor)] : body);
+      const mesh = new THREE.Mesh(geometry, glazed ? [body, apartmentGlazing()] : body);
       mesh.position.set(x, y, z);
       mesh.userData = { studyGeometry: true, studyMaterial: true };
       parent.add(mesh);

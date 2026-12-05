@@ -59,30 +59,25 @@ const textures3d = new Map();
 export const glazingRepeat = { bays: 8, floors: 8, bayWidth: 2.45, floorHeight: 3.3 };
 let apartmentTextures;
 
-export function apartmentGlazing(color) {
+export function apartmentGlazing() {
   if (!apartmentTextures) {
     const tile = 24;
     const { bays, floors } = glazingRepeat;
     const images = [0, 1].map(() => Object.assign(document.createElement('canvas'), { width: tile * bays, height: tile * floors }));
     const [facade, light] = images.map(image => image.getContext('2d'));
-    facade.fillStyle = '#515762';
-    facade.fillRect(0, 0, images[0].width, images[0].height);
     light.fillStyle = '#000000';
     light.fillRect(0, 0, images[1].width, images[1].height);
+    const margin = 5;
+    const pane = tile - 2 * margin;
     for (let floor = 0; floor < floors; floor++) for (let bay = 0; bay < bays; bay++) {
-      const x = bay * tile, y = floor * tile;
+      const x = bay * tile + margin, y = floor * tile + margin;
       const choice = (bay * 13 + floor * 17 + bay * floor * 7) % 19;
       const lit = [2, 5, 8, 12, 16].includes(choice);
-      const grad = facade.createLinearGradient(x, y, x + tile, y + tile);
-      grad.addColorStop(0, lit ? '#dbb58a' : choice % 3 ? '#788a9b' : '#5c6879');
-      grad.addColorStop(1, lit ? '#ad805e' : '#3e4958');
-      facade.fillStyle = grad;
-      facade.fillRect(x + 2, y + 3, tile - 4, tile - 6);
-      facade.fillStyle = lit ? '#8b695b' : '#555f71';
-      facade.fillRect(x + 12, y + 3, 1, tile - 6);
+      facade.fillStyle = lit ? '#f6ca70' : choice % 3 ? '#7198c5' : '#373353';
+      facade.fillRect(x, y, pane, pane);
       if (lit) {
-        light.fillStyle = choice % 2 ? '#746454' : '#89796a';
-        light.fillRect(x + 3, y + 5, tile - 6, tile - 10);
+        light.fillStyle = '#ffffff';
+        light.fillRect(x, y, pane, pane);
       }
     }
     const [map, emissiveMap] = images.map(image => {
@@ -94,8 +89,10 @@ export function apartmentGlazing(color) {
     });
     apartmentTextures = { map, emissiveMap };
   }
-  const tint = new THREE.Color(color).lerp(new THREE.Color('#dce5ed'), .72);
-  return new THREE.MeshLambertMaterial({ ...apartmentTextures, color: tint, emissive: '#ffd8a4', emissiveIntensity: .46, side: THREE.DoubleSide });
+  return new THREE.MeshLambertMaterial({
+    ...apartmentTextures, emissive: '#ffce77', emissiveIntensity: .24, side: THREE.DoubleSide,
+    alphaTest: .5, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+  });
 }
 
 export function textureFor(item){
