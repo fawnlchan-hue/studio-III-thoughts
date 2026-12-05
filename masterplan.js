@@ -13,7 +13,8 @@ import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
 import { calgaryInstant, calgaryLabel, openSolarWorker, solarPosition, solarSettings } from './solar-study.mjs';
 import {
   tiers, profiles, destinationUses, parcelUses, landmarks, fillDefaults, residentialTypes, residentialRules, landmarkDefaults, meters,
-  minMassingGap, minMassingWidth, minMassingHeight, tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
+  massingSplits, massingSplitKind, minMassingGap, minMassingWidth, minMassingHeight,
+  tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
   trianglesOf, terrainSampler, riverProximity, footprint, fits, groundBase, route,
 } from './plan-core.mjs';
 
@@ -51,7 +52,7 @@ const fillFields = {
   occupancy: ['Upper-floor coverage', 45, 100, 1, '%'],
   courtyards: ['Courtyard', { none: 'None', cell: 'Parcel courtyard with through-walk' }],
   courtDepth: ['Building depth around courtyard', minMassingWidth, 26, .5, ' m'],
-  split: ['Split pattern', { balanced: 'Proportional pieces', continuous: 'Single continuous form', bands: 'Curved bands', paired: 'Paired ribbons', staggered: 'Staggered ribbons', fan: 'Radial fan' }],
+  split: ['Split pattern', massingSplits],
   density: ['Split count', 1, 12, 1, ''],
   minModuleWidth: ['Minimum module width', minMassingWidth, 14, .5, ' m'],
   turn: ['Split rotation', -90, 90, 1, '°'],
@@ -437,7 +438,9 @@ function readStudy(value, cells, legacyCenters, partition) {
           next[name] = bound(name === 'podiumTiers' ? Math.round(input) : input, allowed, max, fillDefaults[name] ?? parkDefaults[name]);
         }
       } else {
-        const input = name === 'podium' ? podiumKind(fill?.[name]) : name === 'courtyards' ? courtyardKind(fill?.[name]) : fill?.[name];
+        const value = fill?.[name];
+        const input = name === 'podium' ? podiumKind(value) : name === 'courtyards' ? courtyardKind(value)
+          : name === 'split' ? massingSplitKind(value) : value;
         if (Object.hasOwn(allowed, input)) next[name] = input;
       }
     }
@@ -3614,6 +3617,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     fillDraft = { ...fillDraft, ...restored.fillDraft };
     for (const obsolete of ['setback', 'envelope', 'detail', 'roundness', 'moduleCourtDepth']) delete fillDraft[obsolete];
     if (fillDraft.courtyards !== undefined) fillDraft.courtyards = courtyardKind(fillDraft.courtyards);
+    if (fillDraft.split !== undefined) fillDraft.split = massingSplitKind(fillDraft.split);
     if (fillDraft.podium !== undefined) fillDraft.podium = podiumKind(fillDraft.podium);
     showFill(effectiveRules(selected, fillDraft));
   }

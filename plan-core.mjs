@@ -109,6 +109,8 @@ const podiumDefaults = { podiumHeight: 4.5, podiumTiers: 3, podiumSpread: 2.5 };
 export const minMassingWidth = 3;
 export const minMassingHeight = 5;
 export const minMassingGap = 1;
+export const massingSplits = { balanced: 'Proportional pieces', continuous: 'Single continuous form', paired: 'Paired ribbons', fan: 'Radial fan' };
+export const massingSplitKind = value => ['bands', 'staggered'].includes(value) ? 'paired' : value;
 
 export const fillDefaults = {
   use: 'residential', split: 'balanced', density: 4,
@@ -123,7 +125,7 @@ export const residentialTypes = {
   apartments: ['High-rise apartments', { height: 46, heightVariation: 15, depthProfile: 'flat', roofFlow: 25,
     split: 'balanced', density: 2, occupancy: 76, seam: 3, bend: 8, diversity: 10, pieceRoundness: 1.25 }],
   row: ['Stacked row housing', { height: 11, heightVariation: 10, depthProfile: 'terrace', roofFlow: 35,
-    split: 'bands', density: 8, occupancy: 94, seam: minMassingGap, bend: 15, diversity: 5, pieceRoundness: .5 }],
+    split: 'paired', density: 8, occupancy: 94, seam: minMassingGap, bend: 15, diversity: 5, pieceRoundness: .5 }],
   detached: ['Single-detached homes', { height: 6, heightVariation: 10, depthProfile: 'flat', roofFlow: 35,
     split: 'balanced', density: 6, occupancy: 85, seam: 2.75, bend: 8, diversity: 20, pieceRoundness: .75 }],
 };

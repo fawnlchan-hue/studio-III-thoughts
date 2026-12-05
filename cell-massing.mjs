@@ -1,5 +1,5 @@
 import Clipper from './vendor/clipper.mjs';
-import { minMassingGap, minMassingHeight, minMassingWidth } from './plan-core.mjs';
+import { massingSplitKind, minMassingGap, minMassingHeight, minMassingWidth } from './plan-core.mjs';
 
 const scale = 1000;
 const path = ring => ring.map(([x, z]) => ({ X: Math.round(x * scale), Y: Math.round(z * scale) }));
@@ -197,7 +197,7 @@ function balancedPieces(parents, basis, config, seam, rand) {
   }
 }
 
-function masks(parents, config, basis, uMin, uMax, vMin, vMax, gap, rand) {
+function masks(parents, config, basis, uMin, uMax, vMin, vMax, gap, rand, hub) {
   if (config.split === 'continuous') return [];
   const span = uMax - uMin, depth = vMax - vMin;
   const area = areaOf(parents);
@@ -205,19 +205,21 @@ function masks(parents, config, basis, uMin, uMax, vMin, vMax, gap, rand) {
   const limit = Math.min(config.density, Math.max(1, Math.floor(area / minimum)));
   const countFor = (available, request = limit) => Math.min(request, Math.max(1, Math.floor(available / minimum)));
   if (limit < 2) return [];
-  const radius = Math.hypot(Math.max(Math.abs(uMin), Math.abs(uMax)), Math.max(Math.abs(vMin), Math.abs(vMax))) * 1.3 + 5;
   const diversity = config.diversity / 100;
   const bend = config.bend / 100;
   const fractions = n => Array.from({ length: n - 1 }, (_, i) => (i + 1 + (rand() - .5) * diversity * .55) / n);
   if (config.split === 'fan') {
+    if (!hub) return [];
+    const { u, v } = hub;
+    const radius = Math.hypot(Math.max(u - uMin, uMax - u), Math.max(v - vMin, vMax - v)) * 1.3 + 5;
     const n = countFor(area);
     if (n === 1) return [];
     const sector = (start, end) => {
-      const ring = [basis.world(0, 0)];
+      const ring = [basis.world(u, v)];
       const steps = Math.max(2, Math.ceil((end - start) * 24));
       for (let step = 0; step <= steps; step++) {
         const angle = (start + (end - start) * step / steps) * Math.PI * 2;
-        ring.push(basis.world(Math.cos(angle) * radius, Math.sin(angle) * radius));
+        ring.push(basis.world(u + Math.cos(angle) * radius, v + Math.sin(angle) * radius));
       }
       return path(ring);
     };
@@ -226,7 +228,7 @@ function masks(parents, config, basis, uMin, uMax, vMin, vMax, gap, rand) {
     return angles.slice(1).map((end, i) => sector(angles[i], end));
   }
   const output = [];
-  const rows = config.split === 'bands' || area < minimum * 3 || depth < (config.minModuleWidth + gap) * 2 ? 1 : 2;
+  const rows = area < minimum * 3 || depth < (config.minModuleWidth + gap) * 2 ? 1 : 2;
   const vPad = depth + 3, uPad = span + 3;
   function cut(u) {
     const steps = 8;
@@ -258,9 +260,8 @@ function masks(parents, config, basis, uMin, uMax, vMin, vMax, gap, rand) {
     const rowArea = areaOf(rowRings);
     if (rowArea < 2) continue;
     const n = countFor(rowArea, rows === 1 ? limit : Math.floor((limit + row) / 2));
-    const stagger = row && config.split === 'staggered' ? .16 / n : 0;
     const curves = [left, ...fractions(n).map(fraction => {
-      const u = locateCut(uMin - drift, uMax + drift, (fraction + stagger) * rowArea, value =>
+      const u = locateCut(uMin - drift, uMax + drift, fraction * rowArea, value =>
         areaOf(intersection(rowRings, [path([...left, ...cut(value).reverse()])]).flatMap(ringsOf)));
       return cut(u);
     }), right];
@@ -370,10 +371,13 @@ function blockFootprints(piece, basis, gap, width = 0, depth = 0) {
       .map(([x, z]) => basis.world(x, z)));
     const halves = [intersection(rings, [cutter]), difference(rings, [cutter])];
     if (halves.some(side => areaOf(side.flatMap(ringsOf)) < Math.max(2, width ** 2))) continue;
-    const blocks = halves.flat().flatMap(part => {
+    const sides = halves.map(side => side.flatMap(part => {
       const separated = openSeam(ringsOf(part), rings, gap);
       return boolean(separated, [], Clipper.ClipType.ctUnion).flatMap(item => blockFootprints(item, basis, gap, width, depth + 1));
-    });
+    }));
+    // A fit cut must leave a usable block on each side of its opening.
+    if (sides.some(side => !side.length)) continue;
+    const blocks = sides.flat();
     if (blocks.length && (!fit || areaOf(blocks.flatMap(ringsOf)) > fittedArea * 1.18)) return blocks;
   }
   return fit ? [fit] : [];
@@ -469,7 +473,7 @@ function roofWallRings(loops, roofPatches) {
   }));
 }
 
-function parcelCourtyard(cell, basis, bounds, depth) {
+function parcelInterior(cell, basis, bounds) {
   const [u0, u1, v0, v1] = bounds;
   const edges = cell.paths.flatMap(ring => ring.map((p, i) => [basis.local(xy(p)), basis.local(xy(ring[(i + 1) % ring.length]))]));
   let best;
@@ -485,8 +489,12 @@ function parcelCourtyard(cell, basis, bounds, depth) {
     const score = radius - .16 * Math.hypot(u, v);
     if (!best || score > best.score) best = { u, v, radius, score };
   }
-  if (!best) return null;
-  const { u, v, radius: clearance } = best;
+  return best && { ...best, edges };
+}
+
+function parcelCourtyard(cell, basis, interior, depth) {
+  if (!interior) return null;
+  const { u, v, radius: clearance, edges } = interior;
   const radius = clearance - Math.max(minMassingWidth, Math.min(depth, clearance * .58));
   if (radius < 2.25) return null;
 
@@ -526,7 +534,7 @@ function parcelCourtyard(cell, basis, bounds, depth) {
 export function generateMassing(cell, config, sample, palette) {
   const result = { masses: [], frontages: [], podiums: [], envelope: [], courtyard: null, availableArea: 0, builtArea: 0 };
   if (!config) return result;
-  config = { ...config, minModuleWidth: Math.max(minMassingWidth, config.minModuleWidth ?? 6) };
+  config = { ...config, split: massingSplitKind(config.split), minModuleWidth: Math.max(minMassingWidth, config.minModuleWidth ?? 6) };
   const rand = randomSequence(config.seed >>> 0);
   result.availableArea = areaOf(cell.paths);
   if (result.availableArea < 3) return result;
@@ -549,12 +557,22 @@ export function generateMassing(cell, config, sample, palette) {
   const nominal = Math.max(minMassingHeight, config.height) * (1 - (config.riverReduction ?? 0));
   const parcelGrade = sample(cell.center.x, cell.center.z, cell.y);
   const roof = parcelRoof(config, basis, bounds, nominal, parcelGrade);
-  const court = config.courtyards === 'cell' ? parcelCourtyard(cell, basis, bounds, config.courtDepth) : null;
-  const buildable = court ? difference(parents, court.paths).flatMap(ringsOf) : parents;
-  result.envelope = buildable.map(ring => ring.map(xy));
+  const interior = config.split === 'fan' || config.courtyards === 'cell' ? parcelInterior(cell, basis, bounds) : null;
+  const court = config.courtyards === 'cell' ? parcelCourtyard(cell, basis, interior, config.courtDepth) : null;
   // Allow for polygon snapping and the chord approximation around offset corners.
   const seam = Math.max(minMassingGap, config.seam ?? minMassingGap) + .012;
-  const splitMasks = config.split === 'balanced' ? [] : masks(parents, config, basis, uMin, uMax, vMin, vMax, seam, rand);
+  const splitMasks = config.split === 'balanced' ? [] : masks(parents, config, basis, uMin, uMax, vMin, vMax, seam, rand, interior);
+  let hub = [];
+  if (config.split === 'fan' && splitMasks.length) {
+    const radius = Math.min(interior.radius * .6, Math.max(1.25, seam * .72));
+    hub = [path(Array.from({ length: 12 }, (_, i) => {
+      const angle = 2 * Math.PI * i / 12;
+      return basis.world(interior.u + radius * Math.cos(angle), interior.v + radius * Math.sin(angle));
+    }))];
+  }
+  const openings = [...hub, ...(court?.paths ?? [])];
+  const buildable = openings.length ? difference(parents, openings).flatMap(ringsOf) : parents;
+  result.envelope = buildable.map(ring => ring.map(xy));
   const clipped = config.split === 'balanced' ? balancedPieces(parents, basis, config, seam, rand)
     : splitMasks.length ? splitMasks.flatMap(mask => intersection(parents, [mask])) : boolean(parents, [], Clipper.ClipType.ctUnion);
   const split = config.split === 'balanced' ? clipped.length > 1 : splitMasks.length > 0;
@@ -588,13 +606,13 @@ export function generateMassing(cell, config, sample, palette) {
       if (width < config.minModuleWidth && !polygon.holes.length && upper.length > 1) {
         upper = [upper.reduce((largest, shape) => areaOf(ringsOf(shape)) > areaOf(ringsOf(largest)) ? shape : largest)];
       }
-      // Cut the opening out of the chosen blocks. Only blocks intersected by it are refitted.
-      if (court) upper = upper.flatMap(piece => {
+      // Keep the fan's access junction and the courtyard open through all building layers.
+      if (openings.length) upper = upper.flatMap(piece => {
         const footprint = ringsOf(piece);
-        return intersection(footprint, court.paths).length ? fit(difference(footprint, court.paths), minMassingWidth) : [piece];
+        return intersection(footprint, openings).length ? fit(difference(footprint, openings), minMassingWidth) : [piece];
       });
       if (!upper.length) continue;
-      if (hasRaisedBase) frontage.push(...(court ? difference(rings, court.paths) : [polygon]));
+      if (hasRaisedBase) frontage.push(...(openings.length ? difference(rings, openings) : [polygon]));
       final.push(...upper);
     }
   }
