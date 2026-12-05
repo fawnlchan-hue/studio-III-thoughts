@@ -13,7 +13,7 @@ import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
 import { calgaryInstant, calgaryLabel, openSolarWorker, solarPosition, solarSettings } from './solar-study.mjs';
 import {
   tiers, profiles, destinationUses, parcelUses, landmarks, fillDefaults, residentialTypes, residentialRules, landmarkDefaults, meters,
-  massingSplits, massingSplitKind, minMassingGap, minMassingWidth, minMassingHeight,
+  massingSplits, massingSplitKind, minMassingGap, maxMassingGap, minMassingWidth, minMassingHeight,
   tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
   trianglesOf, terrainSampler, riverProximity, footprint, fits, groundBase, route,
 } from './plan-core.mjs';
@@ -48,17 +48,21 @@ const podiumFields = {
 const openingFields = ['openingWidth', 'openingTurn', 'openingShift'];
 const podiumKind = value => ['columns', 'diagrid', 'plinth'].includes(value) ? 'layered' : value;
 const courtyardKind = value => ['modules', 'both'].includes(value) ? 'cell' : value;
+const courtyardFields = {
+  courtSize: ['Courtyard size', 50, 175, 5, '%'],
+  courtStretch: ['Courtyard stretch', 100, 300, 5, '%'],
+  courtTurn: ['Courtyard rotation', -90, 90, 1, '°'],
+  courtDepth: ['Base building depth around courtyard', minMassingWidth, 26, .5, ' m'],
+};
 const fillFields = {
   occupancy: ['Upper-floor coverage', 45, 100, 1, '%'],
   courtyards: ['Courtyard', { none: 'None', cell: 'Parcel courtyard with through-walk' }],
-  courtDepth: ['Building depth around courtyard', minMassingWidth, 26, .5, ' m'],
+  ...courtyardFields,
   split: ['Split pattern', massingSplits],
   density: ['Split count', 1, 12, 1, ''],
   minModuleWidth: ['Minimum module width', minMassingWidth, 14, .5, ' m'],
   turn: ['Split rotation', -90, 90, 1, '°'],
-  seam: ['Seam width', minMassingGap, 12, .25, ' m'],
-  pieceRoundness: ['Piece fillet radius', 0, 10, .25, ' m'],
-  diversity: ['Split diversity', 0, 100, 5, '%'],
+  seam: ['Seam width', minMassingGap, maxMassingGap, .25, ' m'],
   height: ['Typical height', minMassingHeight, 70, 1, ' m'],
   depthProfile: ['Cell height profile', { flat: 'Even', crest: 'Raised centre', terrace: 'Rising terrace' }],
   roofStyle: ['Roof shape', { flowing: 'Flowing crest', canopy: 'Raised canopy', saddle: 'Twisted saddle', level: 'Level roof' }],
@@ -74,11 +78,11 @@ const fillFields = {
   openingTurn: ['Passage direction', -90, 90, 1, '°'],
   openingShift: ['Passage offset', -30, 30, .5, ' m'],
 };
-const subdivisionSettings = new Set(['density', 'minModuleWidth', 'turn', 'seam', 'pieceRoundness', 'diversity']);
+const subdivisionSettings = new Set(['density', 'minModuleWidth', 'turn', 'seam']);
 const massingSections = {
-  occupancy: ['Boundary & fill', 'Fit buildings to the parcel edge and carve an optional courtyard with a walk between edges.'],
+  occupancy: ['Boundary & fill', 'Fit buildings to the parcel edge. Stretch the courtyard along its through-walk, or rotate both together. The parcel limits how large the opening can grow.'],
   split: ['Subdivision', 'Set the number, spacing, and angle of the cuts. Each connected piece follows the shared parcel roof.'],
-  height: ['Height', 'Shape one roof across the parcel. Adjust its height, slope, and the amount of rise and fall.'],
+  height: ['Height', 'Shape one roof of connected low-poly planes across the parcel. Use relief to adjust the rise and fall, and twist to roll the roof across its width.'],
   screen: ['Tectonic intent', 'Adjust the screens along building edges to shape shade and views.'],
   podium: ['Ground & openings', 'Choose how the mass meets the ground, from a solid base to terraces or a walk-through passage.'],
 };
@@ -87,6 +91,34 @@ const splitDescriptions = {
   continuous: 'Keep the parcel as one continuous mass around any openings.',
   paired: 'Arrange pieces in two side-by-side rows where the parcel is wide enough.',
   fan: 'Fan the pieces out around an open junction with paths to the parcel edge.',
+};
+const massingFieldHints = {
+  occupancy: 'Set how much of the frontage or podium the upper floors cover.',
+  courtyards: 'Open a shared courtyard with a walk between two parcel edges.',
+  courtSize: 'Scale the central opening in both directions.',
+  courtStretch: 'Lengthen the opening along the walk while keeping its width where space allows.',
+  courtTurn: 'Turn the opening and the walk together around the courtyard centre.',
+  courtDepth: 'Set the starting depth of massing around the opening before resizing it.',
+  density: 'Set the target number of pieces. Tight parcels can fit fewer.',
+  minModuleWidth: 'Keep a usable width in each piece before making more cuts.',
+  turn: 'Turn the subdivision cuts within the parcel and keep the roof aligned.',
+  seam: 'Set the gap between neighboring pieces of massing.',
+  height: 'Set the starting building height before roof shaping and grading.',
+  depthProfile: 'Set the overall height trend along the parcel.',
+  roofStyle: 'Choose the pattern of slopes and folds across the shared roof.',
+  roofFlow: 'Increase the difference between the high and low parts of the roof.',
+  roofTwist: 'Roll the roof side to side along the length of the parcel.',
+  heightVariation: 'Vary roof height gradually along the parcel.',
+  screen: 'Choose how the facade filters light and views.',
+  openness: 'Set the proportion of open space in the screen.',
+  podium: 'Choose how the building meets the ground and where people can pass through.',
+  frontageHeight: 'Set the height of the street-level building edge.',
+  podiumHeight: 'Set the total height of the layered base.',
+  podiumTiers: 'Set how many levels step back across the base.',
+  podiumSpread: 'Set how far the lower levels extend from the upper massing.',
+  openingWidth: 'Set the clear width through the lifted massing.',
+  openingTurn: 'Turn the passage within the parcel.',
+  openingShift: 'Move the passage sideways across the building footprint.',
 };
 const placementFields = {
   rotation: ['Rotation', -180, 180, 1, '°'],
@@ -251,33 +283,37 @@ function bindFields(container, fields, callback, live = true) {
       control.addEventListener('change', () => callback(name, control.value));
     }
     row.append(control);
-    if (fields === fillFields && name === 'split') {
+    if (fields === fillFields && (name === 'split' || massingFieldHints[name])) {
       const hint = document.createElement('p');
       hint.id = control.id + '-description';
-      hint.className = 'hint';
+      hint.className = 'hint field-hint';
       control.setAttribute('aria-describedby', hint.id);
-      const setValue = controls[name];
-      controls[name] = value => {
-        setValue(value);
-        hint.textContent = splitDescriptions[control.value] ?? '';
-      };
+      if (name === 'split') {
+        const setValue = controls[name];
+        controls[name] = value => {
+          setValue(value);
+          hint.textContent = splitDescriptions[control.value] ?? '';
+        };
+      } else hint.textContent = massingFieldHints[name];
       row.append(hint);
     }
     section.append(row);
-    if (['courtDepth', 'roofFlow', 'roofTwist', 'openness', 'occupancy', 'frontageHeight', ...openingFields].includes(name) || Object.hasOwn(podiumFields, name)
-      || subdivisionSettings.has(name)) show[name] = row;
+    if (['roofFlow', 'roofTwist', 'openness', 'occupancy', 'frontageHeight', ...openingFields].includes(name) || Object.hasOwn(podiumFields, name)
+      || Object.hasOwn(courtyardFields, name) || subdivisionSettings.has(name)) show[name] = row;
   }
   return values => {
     const ground = values.podium ?? values.ground;
     if (show.podiumHeight) {
       const passage = ground === 'passage';
       show.podiumHeight.querySelector('label').textContent = passage ? 'Ground clearance' : podiumFields.podiumHeight[0];
+      const hint = show.podiumHeight.querySelector('.field-hint');
+      if (hint) hint.textContent = passage ? 'Set the free height beneath the lifted massing.' : massingFieldHints.podiumHeight;
       const min = fields === fillFields && ground === 'layered' ? minMassingHeight : podiumFields.podiumHeight[1];
       show.podiumHeight.querySelector('input').min = passage ? 2.5 : min;
     }
     for (const [name, update] of Object.entries(controls)) update(values[name]);
     for (const [name, row] of Object.entries(show)) {
-      row.hidden = name === 'courtDepth' ? values.courtyards !== 'cell'
+      row.hidden = Object.hasOwn(courtyardFields, name) ? values.courtyards !== 'cell'
         : name === 'roofFlow' || name === 'roofTwist' ? values.roofStyle === 'level'
             : name === 'frontageHeight' ? ground !== 'frontage'
               : name === 'occupancy' ? ground !== 'frontage' && ground !== 'layered'
@@ -1030,6 +1066,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     showCellPark(draft);
     $('populate-cell-title').textContent = designingPark ? 'Generate park' : 'Populate with massing';
     $('populate').textContent = designingPark ? 'Generate park' : 'Populate cell';
+    $('shuffle').textContent = designingPark ? 'New park variation' : 'New roof variation';
+    $('shuffle').disabled = !designingPark && (draft.roofStyle === 'level' || !draft.roofFlow || !draft.heightVariation);
     $('clear-fill').textContent = designingPark ? 'Clear park' : 'Clear massing';
     const owner = buildingOwner(selected);
     const origin = owner && !state.placed[owner].keepMassing ? 'Building site' : state.excluded[selected] ? 'Kept open'
@@ -1038,6 +1076,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const off = state.site.enabled && !programEnabled(cellUse(selected)) && !state.fills[selected] && !state.excluded[selected]
       ? ' · This program is turned off in Site rules' : '';
     const openingCount = displayed.get(selected)?.filter(form => form.opening.length).length ?? 0;
+    const court = generated?.courtyard;
+    const courtSummary = court ? ' · Courtyard ' + court.roomSize.map(Math.round).join(' × ') + ' m with through-walk'
+      + (court.limited ? ' · Size limited by parcel' : '') : ' · Courtyard needs more room';
     const shaped = parcelGrades.get(selected);
     const namedType = !$('cell-residential').hidden && draft.residentialType !== 'general' ? residentialTypes[draft.residentialType]?.[0] : '';
     $('cell-summary').textContent = cell.label + ' · ' + origin + ' · ' + Math.round(cell.area) + ' m²' + off + gap
@@ -1045,7 +1086,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       + (park ? ' · ' + (park.walks[0]?.entries.length ?? 0) + ' deck connections · ' + parkLinks.filter(link => link.a === selected || link.b === selected).length + ' underpasses'
         + (park.landing ? ' · ' + park.landing.rise.toFixed(1) + ' m rise to walkway' : '')
         : count ? ' · ' + count + ' blocks · ' + coverage + '% ground coverage' : '')
-      + (count && draft.courtyards === 'cell' ? generated.courtyard ? ' · Courtyard and through-walk' : ' · Courtyard needs more room' : '')
+      + (count && draft.courtyards === 'cell' ? courtSummary : '')
       + (shaped ? ' · ' + (shaped.high - shaped.low).toFixed(1) + ' m ground variation · ' + shaped.entries.length + ' walkway landings' : '')
       + (count && draft.podium === 'passage' ? ' · ' + (openingCount ? openingCount + ' lifted openings' : 'Try a narrower passage or a different direction') : '');
     $('edit-building').textContent = owner ? 'Edit building on this cell' : 'Open Building Design';
@@ -3512,13 +3553,16 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     ['note', 'Drawing callout', 'Drawing', 'drawing', 'label annotations'],
     ['export-svg', 'Export SVG', 'Drawing', 'drawing', 'vector plan download'],
   ];
+  const massingSearchWords = {
+    turn: 'rotation orientation', density: 'number count segmentation', seam: 'gap separation spacing',
+    roofStyle: 'flowing form canopy ridge crest saddle organic top', roofFlow: 'roof flow amplitude variation',
+    courtyards: 'whole cell central opening cross parcel walk', courtSize: 'area widen larger smaller scale resize',
+    courtStretch: 'length elongated oval longer', courtTurn: 'angle direction orientation rotate',
+    frontageHeight: 'ground floor human scale street edge pedestrian', minModuleWidth: 'human scale minimum building size small fragments subdivision',
+  };
   for (const [name, [label]] of Object.entries(fillFields)) {
-    const keywords = name === 'turn' ? 'rotation orientation' : name === 'density' ? 'number count segmentation'
-      : name === 'roofStyle' ? 'flowing form canopy ridge crest saddle organic top' : name === 'roofFlow' ? 'roof flow amplitude variation'
-        : name === 'courtyards' ? 'whole cell circular central opening cross parcel walk'
-          : name === 'frontageHeight' ? 'ground floor human scale street edge pedestrian'
-            : name === 'minModuleWidth' ? 'human scale minimum building size small fragments subdivision'
-            : name === 'podium' || Object.hasOwn(podiumFields, name) || openingFields.includes(name) ? 'ground podium slabs stepped layered terrace floors podium height ground clearance opening underpass' : '';
+    const groundField = name === 'podium' || Object.hasOwn(podiumFields, name) || openingFields.includes(name);
+    const keywords = massingSearchWords[name] ?? (groundField ? 'ground podium slabs stepped layered terrace floors podium height ground clearance opening underpass' : '');
     searchItems.push(['rule-fields-' + name, label, 'Site or program', 'rules', keywords]);
     searchItems.push(['fill-fields-' + name, label, 'Selected parcel', 'parcels', keywords]);
   }
@@ -3578,7 +3622,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           }
         }
         results.hidden = true;
-        if (panel === 'rules' && (id.startsWith('grading-') || /^rule-fields-roof/.test(id) && $('rule-fields').hidden)) {
+        const field = id.replace(/^(rule|fill)-fields-/, '');
+        const courtyardSetting = field === 'courtyards' || Object.hasOwn(courtyardFields, field);
+        if (panel === 'rules' && (id.startsWith('grading-') || (field.startsWith('roof') || courtyardSetting) && $('rule-fields').hidden)) {
           $('rule-scope').value = 'site';
           updateRules();
         }
@@ -3586,12 +3632,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         if (panel === 'parcels' && !selected) target = $('cell');
         else if (id === 'cell-grade' && $('cell-grading').hidden) target = $('cell-layout');
         else if (id === 'cell-residential-type' && $('cell-residential').hidden) target = $(cellUse(selected) === 'residential' ? 'cell-layout' : 'cell-use');
-        else if (panel === 'parcels' && /^fill-fields-roof/.test(id) && $('fill-fields').hidden) target = $('cell-layout');
+        else if (panel === 'parcels' && (field.startsWith('roof') || courtyardSetting) && $('fill-fields').hidden) target = $('cell-layout');
         else if (panel === 'building' && target.closest('[hidden]')) target = $('start-building');
         else if (panel === 'parks' && target.closest('[hidden]')) target = $('program-layout');
         else if (target.closest('[hidden]') && /-roof(?:Flow|Twist)$/.test(id)) target = $(id.replace(/roof(?:Flow|Twist)$/, 'roofStyle'));
-        else if (target.closest('[hidden]') && id.startsWith('rule-fields')) target = $(/CourtDepth|courtDepth/.test(id) ? 'rule-fields-courtyards' : 'rule-fields-split');
-        else if (target.closest('[hidden]') && id.startsWith('fill-fields')) target = $(/CourtDepth|courtDepth/.test(id) ? 'fill-fields-courtyards' : 'fill-fields-split');
+        else if (target.closest('[hidden]') && /^(rule|fill)-fields-/.test(id)) target = $(id.replace(/[^-]+$/, courtyardSetting ? 'courtyards' : 'split'));
         for (let parent = target.parentElement; parent; parent = parent.parentElement) if (parent.tagName === 'DETAILS') parent.open = true;
         target.focus();
         target.scrollIntoView({ block: 'nearest' });
@@ -3646,10 +3691,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   updateAppearance();
   if (selected && restored.fillDraft) {
     fillDraft = { ...fillDraft, ...restored.fillDraft };
-    for (const obsolete of ['setback', 'envelope', 'detail', 'roundness', 'moduleCourtDepth', 'bend']) delete fillDraft[obsolete];
+    for (const obsolete of ['setback', 'envelope', 'detail', 'roundness', 'moduleCourtDepth', 'bend', 'pieceRoundness', 'diversity']) delete fillDraft[obsolete];
     if (fillDraft.courtyards !== undefined) fillDraft.courtyards = courtyardKind(fillDraft.courtyards);
     if (fillDraft.split !== undefined) fillDraft.split = massingSplitKind(fillDraft.split);
     if (fillDraft.podium !== undefined) fillDraft.podium = podiumKind(fillDraft.podium);
+    if (fillDraft.seam !== undefined) fillDraft.seam = bound(fillDraft.seam, minMassingGap, maxMassingGap, minMassingGap);
     showFill(effectiveRules(selected, fillDraft));
   }
   const restoredNeighbor = parcelTargets(restored.mergeNeighbor, cells, previousWorkspace)[0]?.[0];

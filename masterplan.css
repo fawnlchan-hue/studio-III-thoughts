@@ -26,6 +26,9 @@
 .plan-tools details { margin-block: 12px; border-top: 1px solid var(--line); padding-top: 9px; }
 .plan-tools .actions { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0; }
 .plan-tools .hint { line-height: 1.45; }
+.plan-tools .field-hint { grid-column: 1 / -1; margin: 0 0 7px; }
+.plan-tools .range-field:has(.field-hint) { row-gap: 3px; }
+.plan-tools .range-field:has(.field-hint) input { margin-bottom: 0; }
 @media (max-width: 740px) { .plan-workspace { grid-template-columns: 1fr; } .map-panel { border-right: 0; border-bottom: 1px solid var(--line); } #map,#plan-stage { min-height: 340px; height: 55vh; } }
 @media (max-width: 420px) { .masthead nav { gap: 7px; } .masthead a { font-size: .75rem; } }
 
