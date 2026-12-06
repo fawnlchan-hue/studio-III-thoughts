@@ -56,45 +56,6 @@ export function mobilityHue(color) {
 
 const textures3d = new Map();
 
-export const glazingRepeat = { bays: 8, floors: 8, bayWidth: 2.45, floorHeight: 3.3 };
-let apartmentTextures;
-
-export function apartmentGlazing() {
-  if (!apartmentTextures) {
-    const tile = 24;
-    const { bays, floors } = glazingRepeat;
-    const images = [0, 1].map(() => Object.assign(document.createElement('canvas'), { width: tile * bays, height: tile * floors }));
-    const [facade, light] = images.map(image => image.getContext('2d'));
-    light.fillStyle = '#000000';
-    light.fillRect(0, 0, images[1].width, images[1].height);
-    const margin = 5;
-    const pane = tile - 2 * margin;
-    for (let floor = 0; floor < floors; floor++) for (let bay = 0; bay < bays; bay++) {
-      const x = bay * tile + margin, y = floor * tile + margin;
-      const choice = (bay * 13 + floor * 17 + bay * floor * 7) % 19;
-      const lit = [2, 5, 8, 12, 16].includes(choice);
-      facade.fillStyle = lit ? '#f6ca70' : choice % 3 ? '#7198c5' : '#373353';
-      facade.fillRect(x, y, pane, pane);
-      if (lit) {
-        light.fillStyle = '#ffffff';
-        light.fillRect(x, y, pane, pane);
-      }
-    }
-    const [map, emissiveMap] = images.map(image => {
-      const texture = new THREE.CanvasTexture(image);
-      texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-      texture.colorSpace = THREE.SRGBColorSpace;
-      texture.anisotropy = 4;
-      return texture;
-    });
-    apartmentTextures = { map, emissiveMap };
-  }
-  return new THREE.MeshLambertMaterial({
-    ...apartmentTextures, emissive: '#ffce77', emissiveIntensity: .24, side: THREE.DoubleSide,
-    alphaTest: .5, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
-  });
-}
-
 export function textureFor(item){
   if(item.texture==='solid')return null;
   const key=item.texture+':'+item.scale;
