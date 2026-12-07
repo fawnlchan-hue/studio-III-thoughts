@@ -65,7 +65,20 @@
       </div>
     </section>
     <aside id="dev-tools" class="plan-tools" aria-label="Development tools">
-      <div id="design-tools" class="views tool-switch" aria-label="Design panels"><button data-tool="parcels" aria-pressed="true">Parcels</button><button data-tool="rules" aria-pressed="false">Site rules</button><button data-tool="network" aria-pressed="false">Network</button><button data-tool="appearance" aria-pressed="false">Appearance</button><button data-tool="sun" aria-pressed="false">Sun study</button></div>
+      <div id="design-tools" class="views tool-switch" aria-label="Design panels"><button data-tool="parcels" aria-pressed="true">Parcels</button><button data-tool="rules" aria-pressed="false">Site rules</button><button data-tool="network" aria-pressed="false">Network</button><button data-tool="journeys" aria-pressed="false">Journeys</button><button data-tool="appearance" aria-pressed="false">Appearance</button><button data-tool="sun" aria-pressed="false">Sun study</button></div>
+      <section id="journeys-panel" hidden aria-labelledby="journeys-heading">
+        <h2 id="journeys-heading">Journey studies</h2>
+        <div id="journey-people" class="views" role="group" aria-label="Person to follow"></div>
+        <p id="journey-description" class="hint"></p>
+        <label for="journey-start">Start</label><select id="journey-start"></select>
+        <label for="journey-stop">Stop along the way</label><select id="journey-stop"></select>
+        <label for="journey-end">Destination</label><select id="journey-end"></select>
+        <label class="check"><input type="checkbox" id="journey-compare" checked> Show all three routes</label>
+        <p class="hint" id="journey-summary" role="status"></p>
+        <ol id="journey-legs"></ol>
+        <label for="journey-progress">Journey progress</label><input id="journey-progress" type="range" min="0" max="100" step="1" value="0">
+        <div class="actions"><button id="journey-play" class="primary">Play journey</button><button id="journey-frame">Frame journey</button></div>
+      </section>
       <div id="sun-panel" hidden>
         <h2>Sun study</h2>
         <p class="hint">West Village, Calgary · 51.046° N, 114.100° W</p>
@@ -132,6 +145,12 @@
           <div class="actions"><button id="start-building" class="primary">Place major building</button><button id="use-arena">Use supplied Arena</button></div>
           <p class="hint">Upload one OBJ for the whole building, then choose its cells on the plan.</p>
         </div>
+        <section id="casino-study" aria-labelledby="casino-heading" hidden>
+          <h3 id="casino-heading">Casino and cultural centre</h3>
+          <label class="check"><input type="checkbox" id="show-casino-study" checked> Show temporary massing</label>
+          <p id="casino-status" class="hint" role="status"></p>
+          <div class="actions"><button id="frame-casino">Frame casino study</button></div>
+        </section>
         <input id="obj-file" type="file" accept=".obj" hidden>
         <p id="building-import-message" class="hint" role="status" hidden></p>
         <section id="building-picker" class="building-picker" aria-label="Choose building site" hidden>

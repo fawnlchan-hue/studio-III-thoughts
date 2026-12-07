@@ -53,10 +53,25 @@ function golfCart(index) {
 
 function sculpt(kind,index){
   if (kind === 'cart') return golfCart(index);
+  if (kind === 'family') {
+    const group = new THREE.Group();
+    const adult = sculpt(index % 2 ? 'stroller' : 'walk', index);
+    const child = sculpt('walk', index + 3);
+    child.group.scale.setScalar(.59);
+    child.group.position.set(-.22, 0, .67);
+    group.add(adult.group, child.group);
+    if (index % 3 === 0) {
+      const elder = sculpt('older', index + 7);
+      elder.group.position.set(-.8, 0, -.43);
+      group.add(elder.group);
+      return { group, legs: [...adult.legs, ...child.legs, ...elder.legs], kind };
+    }
+    return { group, legs: [...adult.legs, ...child.legs], kind };
+  }
   const group=new THREE.Group(), legs=[];
   const rider = new THREE.Group();
   group.add(rider);
-  const skin=skins[index%skins.length], shirt=shirts[index%shirts.length], pants=index%3===0?'#343246':'#334040';
+  const skin=skins[index%skins.length], shirt=kind === 'worker' ? '#4c5368' : shirts[index%shirts.length], pants=index%3===0?'#343246':'#334040';
   const seated=kind==='chair', cycling=kind==='bike'||kind==='ebike', hip=seated?.61:cycling?.86:.92;
   const scooter = kind === 'scooter', board = kind === 'board';
   if (scooter || board) rider.position.y = .15;
@@ -64,7 +79,7 @@ function sculpt(kind,index){
   const bodyY=seated?.89:cycling?1.13:1.18;
   part(rider,sphere,[cycling?.15:0,bodyY,0],[.14,.235,.19],shirt).rotation.z=cycling?-.38:0;
   part(rider,sphere,[cycling?.28:.04,bodyY+.31,0],[.115,.125,.11],skin);
-  part(rider,sphere,[cycling?.26:.025,bodyY+.36,0],[.12,.078,.113],cycling?'#e8c454':'#4d3741');
+  part(rider,sphere,[cycling?.26:.025,bodyY+.36,0],[.12,.078,.113],cycling?'#e8c454':kind === 'older' ? '#c7bdb0' : '#4d3741');
   for(const side of [-1,1]){
     const z=side*.1;
     if(seated||cycling){
@@ -78,7 +93,7 @@ function sculpt(kind,index){
       stick(leg,[.015,-.43,0],[-.014,-.87,0],.043,pants);
       part(leg,box,[.043,-.88,0],[.14,.075,.095],'#302635');legs.push(leg);
       const elbow = [.02,bodyY-.15,side*.24];
-      const hand = scooter ? [.44,.88,side*.20] : board ? [side*.20,1.12,side*.52] : [kind==='crutches'?.15:0,bodyY-.34,side*.26];
+      const hand = kind === 'stroller' ? [.44,.93,side*.19] : scooter ? [.44,.88,side*.20] : board ? [side*.20,1.12,side*.52] : [kind==='crutches'?.15:0,bodyY-.34,side*.26];
       stick(rider,[0,bodyY+.1,side*.18],elbow,.043,shirt);
       stick(rider,elbow,hand,.033,skin);
       if(kind==='crutches'){
@@ -112,11 +127,42 @@ function sculpt(kind,index){
   } else if (board) {
     part(group, box, [0,.135,0], [.79,.045,.26], '#d1794d');
     for (const x of [-.25,.25]) for (const z of [-.12,.12]) wheel(group,x,.053,z,.053,'#5c4058');
+  } else if (kind === 'stroller') {
+    part(group, box, [.78,.47,0], [.64,.24,.42], '#455766');
+    part(group, sphere, [.70,.66,0], [.24,.17,.23], '#7189a1');
+    for (const side of [-1,1]) {
+      for (const x of [.54,1.03]) wheel(group,x,.12,side*.20,.12,'#383640');
+      stick(group,[.43,.91,side*.19],[.91,.28,side*.20],.019,'#667878');
+      stick(group,[.56,.13,side*.2],[.98,.46,side*.2],.023,'#667878');
+    }
+  } else if (kind === 'older') {
+    stick(group,[.09,.86,.26],[.26,.02,.31],.019,'#846c57');
+  } else if (kind === 'dog') {
+    const coat = ['#9e6d40','#8f7965','#5e4953'][index % 3];
+    part(group,sphere,[.62,.32,.60],[.32,.17,.14],coat);
+    part(group,sphere,[.89,.44,.60],[.15,.14,.13],coat);
+    for (const x of [.44,.77]) for (const z of [.51,.69]) stick(group,[x,.27,z],[x+.03,.025,z],.035,coat);
+    stick(group,[.37,.35,.6],[.17,.49,.62],.026,coat);
+    stick(group,[.76,.37,.6],[.02,.85,.29],.012,'#514651');
+  } else if (kind === 'student') {
+    part(group, box, [-.15,1.19,0], [.16,.37,.25], '#b48a54');
+  } else if (kind === 'worker') {
+    part(group, box, [.02,.70,.25], [.19,.23,.12], '#675145');
+  } else if (kind === 'fan' || kind === 'visitor') {
+    part(group, box, [.01,1.35,0], [.22,.09,.24], kind === 'fan' ? '#d66f52' : '#e5b383');
+    if (kind === 'visitor') part(group, box, [-.03,1.61,0], [.22,.06,.22], '#594467');
   }
   return { group, legs, kind };
 }
 
-const speed={bike:3.8,ebike:5,scooter:3.5,board:2.65,cart:4.2,chair:1.18,crutches:.86,walk:1.36};
+export function journeyFigure(person) {
+  const group = sculpt(person === 'family' ? 'family' : person === 'elder' ? 'older' : 'visitor', 5).group;
+  group.traverse(node => { if (node.isMesh) node.userData.retainGeometry = true; });
+  return group;
+}
+
+const speed={bike:3.8,ebike:5,scooter:3.5,board:2.65,cart:4.2,chair:1.18,crutches:.86,walk:1.36,
+  family:1.04,stroller:1.07,older:.79,dog:1.17,student:1.33,worker:1.45,fan:1.38,visitor:1.17};
 function route(points,closed=false){
   if(points.length<2)return null;
   const cumulative=[0];
@@ -133,7 +179,8 @@ export function createPeople(data, tracks){
   const land=terrainSampler(data);
   const base=tracks.map(points=>route(points)).filter(Boolean);
   const models=[],batches=new Map();
-  const roles={bike:48,walk:52,chair:12,crutches:12,ebike:10,scooter:8,board:8,cart:5};
+  const roles={bike:48,walk:28,chair:12,crutches:12,ebike:10,scooter:8,board:8,cart:5,
+    family:8,stroller:6,older:9,dog:8,student:9,worker:10,fan:9,visitor:8};
   for(const [kind,count] of Object.entries(roles))for(let i=0;i<count;i++){
     const index=models.length;
     const model=sculpt(kind,index);
@@ -156,10 +203,10 @@ export function createPeople(data, tracks){
     batch.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(batch.mesh);
   }
-  const courtyardPeople = [...models.filter(model => model.kind === 'walk').slice(0,38),
+  const courtyardPeople = [...models.filter(model => ['family','stroller','older','dog','student','walk'].includes(model.kind)),
     ...models.filter(model => model.kind === 'chair').slice(0,7), ...models.filter(model => model.kind === 'crutches').slice(0,7)];
   const laneTraffic = models.filter(model => model.kind === 'bike' || model.laneOnly);
-  function setStudyPaths(paths, lanes){
+  function setStudyPaths(paths, lanes, destinations = {}){
     const court=paths.map(item=>route(item.points,item.closed)).filter(Boolean);
     const rides=lanes.map(item=>route(item.points,item.closed)).filter(Boolean);
     for(const [index,body] of courtyardPeople.entries()){
@@ -169,6 +216,10 @@ export function createPeople(data, tracks){
     for (const [index, model] of laneTraffic.entries()) {
       model.onLane = rides.length > 0;
       model.route = rides[index % rides.length] ?? (model.laneOnly ? null : model.baseRoute);
+    }
+    for (const kind of ['worker', 'fan', 'visitor']) {
+      const routes = (destinations[kind] ?? []).map(points => route(points)).filter(Boolean);
+      models.filter(model => model.kind === kind).forEach((model, i) => { model.route = routes[i % routes.length] ?? model.baseRoute; });
     }
     scene.userData.mobility = [...new Set(laneTraffic.filter(model => model.onLane).map(model => model.kind))];
   }

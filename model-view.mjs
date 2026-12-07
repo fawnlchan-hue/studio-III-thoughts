@@ -129,7 +129,7 @@ export function createViewport(stage, data, onSelect, {
   sun.shadow.bias = -shadowTexel * .8 / frustum.far;
   sun.shadow.radius = .7;
 
-  let studyObjects, studyOutline;
+  let studyObjects, studyOutline, journeyObjects;
   let view = 'axo';
   let frame = 'project';
   let size = 100;
@@ -214,9 +214,9 @@ export function createViewport(stage, data, onSelect, {
     repaint();
     wakeFauna();
   }
-  function setStudyPaths(paths, lanes) {
+  function setStudyPaths(paths, lanes, destinations) {
     if (!people) return;
-    people.setStudyPaths(paths, lanes);
+    people.setStudyPaths(paths, lanes, destinations);
     renderer.domElement.dataset.mobility = people.group.userData.mobility.join(', ');
     people.step(wildlifeTime, false);
     repaint();
@@ -276,12 +276,12 @@ export function createViewport(stage, data, onSelect, {
   });
   renderer.domElement.addEventListener('webglcontextlost', () => onContextLost?.());
 
-  function setView(nextView, nextFrame = frame, focusBox) {
+  function setView(nextView, nextFrame = frame, focusBox, focusDirection) {
     view = nextView;
     frame = nextFrame;
     const box = focusBox ?? (frame === 'site' ? bounds : projectBounds ?? bounds);
     const center = box.getCenter(new THREE.Vector3());
-    const direction = {
+    const direction = focusDirection ?? {
       axo: new THREE.Vector3(-0.42, 0.72, 1),
       plan: new THREE.Vector3(0, 1, 0.00001),
       elevation: new THREE.Vector3(0, 0, 1),
@@ -440,6 +440,20 @@ export function createViewport(stage, data, onSelect, {
       if (studyOutline) scene.add(studyOutline);
       repaint();
     },
+    setJourneyObjects(objects) {
+      if (journeyObjects) {
+        journeyObjects.removeFromParent();
+        journeyObjects.traverse(node => {
+          if (node.userData.retainGeometry) return;
+          node.geometry?.dispose();
+          node.material?.dispose();
+        });
+      }
+      journeyObjects = objects;
+      if (objects) scene.add(objects);
+      repaint();
+    },
+    requestRender: repaint,
     png(callback) {
       render();
       renderer.domElement.toBlob(callback);

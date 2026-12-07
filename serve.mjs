@@ -23,6 +23,8 @@ const files = {
   '/mobility-lanes.mjs': 'mobility-lanes.mjs',
   '/tectonics.mjs': 'tectonics.mjs',
   '/network-decks.mjs': 'network-decks.mjs',
+  '/journeys.mjs': 'journeys.mjs',
+  '/casino-study.mjs': 'casino-study.mjs',
   '/parcel-migration.mjs': 'parcel-migration.mjs',
   '/vendor/clipper.mjs': 'vendor/clipper.mjs',
   '/data/path-cells.json': 'data/path-cells.json',
