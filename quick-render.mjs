@@ -6,7 +6,7 @@ const palette = {
   detail: '#e4f6ef', planting: '#478760', glazing: '#91d9f5',
 };
 
-export function illustrateView({ renderer, scene, camera, sun, ambient, outline }) {
+export function illustrateView({ renderer, scene, camera, sun, ambient, outline, useSolarLighting }) {
   const size = renderer.getSize(new THREE.Vector2());
   const ratio = renderer.getPixelRatio();
   const scale = 1950 / Math.max(size.x, size.y);
@@ -32,14 +32,16 @@ export function illustrateView({ renderer, scene, camera, sun, ambient, outline 
       });
     });
     renderer.setClearColor('#aee6f2', 1);
-    ambient.color.set('#cfebff');
-    ambient.groundColor.set('#799ac9');
-    ambient.intensity = 1.12;
-    if (sun.position.y <= sun.target.position.y + 1) sun.position.copy(sun.target.position).add(new THREE.Vector3(-420, 700, 450));
-    sun.color.set('#fff3d1');
-    sun.intensity = 2.35;
-    sun.castShadow = renderer.shadowMap.enabled = true;
-    renderer.shadowMap.needsUpdate = true;
+    if (!useSolarLighting) {
+      ambient.color.set('#cfebff');
+      ambient.groundColor.set('#799ac9');
+      ambient.intensity = 1.12;
+      if (sun.position.y <= sun.target.position.y + 1) sun.position.copy(sun.target.position).add(new THREE.Vector3(-420, 700, 450));
+      sun.color.set('#fff3d1');
+      sun.intensity = 2.35;
+      sun.castShadow = renderer.shadowMap.enabled = true;
+    }
+    renderer.shadowMap.needsUpdate = renderer.shadowMap.enabled;
     renderer.setPixelRatio(1);
     renderer.setSize(canvas.width, canvas.height, false);
     renderer.render(scene, camera);

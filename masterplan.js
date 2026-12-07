@@ -3013,7 +3013,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     preview.showModal();
     try {
       await yieldToBrowser();
-      const canvas = await view3D.illustration();
+      const canvas = await view3D.illustration({ useSolarLighting: solarActive() });
       const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
       if (!preview.open || request !== renderRequest) return;
       if (!png) throw new Error('Image unavailable');

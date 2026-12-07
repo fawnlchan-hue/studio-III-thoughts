@@ -121,11 +121,12 @@
           <div id="cell-grading"><label for="cell-grade">Parcel ground</label><select id="cell-grade"></select></div>
           <label for="cell-layout">Development type</label><select id="cell-layout"><option value="">Use site / program rules</option><option value="massing">Building massing</option><option value="park">Landscaping</option></select>
           <details open><summary id="populate-cell-title">Populate with massing</summary>
+            <div class="actions"><button id="generate-massing">Generate massing</button></div>
             <div id="fill-fields"></div>
             <div id="cell-park-fields" hidden>
               <label for="cell-park-density">Planting density</label><input type="range" id="cell-park-density" min="20" max="100" step="5">
             </div>
-            <div class="actions"><button id="populate" class="primary">Populate cell</button><button id="generate-massing">Generate massing</button><button id="shuffle">New variation</button><button id="clear-fill">Clear massing</button></div>
+            <div class="actions"><button id="populate" class="primary">Populate cell</button><button id="shuffle">New variation</button><button id="clear-fill">Clear massing</button></div>
             <button id="inherit-fill" class="text-button">Use site / program rules</button>
           </details>
           <details id="merge-panel" open>

@@ -458,11 +458,11 @@ export function createViewport(stage, data, onSelect, {
       render();
       renderer.domElement.toBlob(callback);
     },
-    async illustration() {
+    async illustration({ useSolarLighting = false } = {}) {
       const { illustrateView } = await import('./quick-render.mjs');
       if (!available()) throw new Error('The 3D viewport is unavailable.');
       try {
-        return illustrateView({ renderer, scene, camera, sun, ambient, outline: studyOutline });
+        return illustrateView({ renderer, scene, camera, sun, ambient, outline: studyOutline, useSolarLighting });
       } finally {
         repaint();
       }
