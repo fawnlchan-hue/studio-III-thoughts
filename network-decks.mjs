@@ -2,6 +2,7 @@ import { trianglesOf } from './plan-core.mjs';
 
 const groundTile = 16;
 const contactTolerance = .04;
+const minimumPavingArea = .00001;
 
 function projectedFacet([ax, ay, az, bx, by, bz, cx, cy, cz]) {
   const dx = bx - ax, dz = bz - az, ex = cx - ax, ez = cz - az;
@@ -34,35 +35,53 @@ function clipFacet(ring, distance) {
   return clipped;
 }
 
+function indexFacet(buckets, facet) {
+  for (const key of groundTiles(facet.box)) {
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(facet);
+  }
+}
+
+function* overlappingFacets(buckets, box) {
+  const nearby = new Set();
+  for (const key of groundTiles(box)) for (const facet of buckets.get(key) ?? []) nearby.add(facet);
+  const [west, north, east, south] = box;
+  for (const facet of nearby) {
+    const [a, b, c, d] = facet.box;
+    if (east > a && south > b && west < c && north < d) yield facet;
+  }
+}
+
+const edgeDistance = ([x, z], [endX, endZ]) => ([u, v]) => (endX - x) * (v - z) - (endZ - z) * (u - x);
+
+function clipToFootprint(ring, vertices) {
+  for (let edge = 0; edge < vertices.length && ring.length >= 3; edge++) {
+    ring = clipFacet(ring, edgeDistance(vertices[edge], vertices[(edge + 1) % vertices.length]));
+  }
+  return ring;
+}
+
+function facetAt(positions, indices, start) {
+  const a = indices[start] * 3, b = indices[start + 1] * 3, c = indices[start + 2] * 3;
+  return projectedFacet([positions[a], positions[a + 1], positions[a + 2],
+    positions[b], positions[b + 1], positions[b + 2], positions[c], positions[c + 1], positions[c + 2]]);
+}
+
 export function deckGroundMask(terrainObjects) {
   const buckets = new Map();
   for (const object of terrainObjects) for (const { p } of trianglesOf(object)) {
     const facet = projectedFacet(p);
-    if (!facet) continue;
-    for (const key of groundTiles(facet.box)) {
-      if (!buckets.has(key)) buckets.set(key, []);
-      buckets.get(key).push(facet);
-    }
+    if (facet) indexFacet(buckets, facet);
   }
 
   return layer => {
     const positions = [], indices = [];
     for (let i = 0; i < layer.triangles.length; i += 3) {
-      const deck = projectedFacet(layer.triangles.slice(i, i + 3).flatMap(index => layer.positions.slice(index * 3, index * 3 + 3)));
+      const deck = facetAt(layer.positions, layer.triangles, i);
       if (!deck) continue;
-      const ground = new Set();
-      for (const key of groundTiles(deck.box)) for (const facet of buckets.get(key) ?? []) ground.add(facet);
-      const [west, north, east, south] = deck.box;
-      for (const facet of ground) {
-        const [a, b, c, d] = facet.box;
-        if (east <= a || south <= b || west >= c || north >= d) continue;
+      for (const facet of overlappingFacets(buckets, deck.box)) {
         // Remove ground only where its surface reaches the top of the deck. Leave the ground under spans intact.
-        let cut = clipFacet(deck.vertices, point => facet.height(point) - deck.height(point) + contactTolerance);
-        for (let edge = 0; edge < 3 && cut.length >= 3; edge++) {
-          const [x, z] = facet.vertices[edge];
-          const [endX, endZ] = facet.vertices[(edge + 1) % 3];
-          cut = clipFacet(cut, ([u, v]) => (endX - x) * (v - z) - (endZ - z) * (u - x));
-        }
+        const cut = clipToFootprint(clipFacet(deck.vertices, point => facet.height(point) - deck.height(point) + contactTolerance), facet.vertices);
         if (cut.length < 3) continue;
         const offset = positions.length / 3;
         for (const [x, z] of cut) positions.push(x, deck.height([x, z]), z);
@@ -71,6 +90,86 @@ export function deckGroundMask(terrainObjects) {
     }
     return { positions, indices };
   };
+}
+
+function footprintArea(ring) {
+  if (ring.length < 3) return 0;
+  const [x, z] = ring[0];
+  let twiceArea = 0;
+  for (let i = 1; i < ring.length - 1; i++) {
+    const [ax, az] = ring[i], [bx, bz] = ring[i + 1];
+    twiceArea += (ax - x) * (bz - z) - (az - z) * (bx - x);
+  }
+  return twiceArea / 2;
+}
+
+function subtractFootprint(ring, mask) {
+  let inside = ring;
+  const outside = [];
+  for (let i = 0; i < mask.length; i++) {
+    const a = mask[i], b = mask[(i + 1) % mask.length];
+    if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-8) continue;
+    const distance = edgeDistance(a, b);
+    const beyond = clipFacet(inside, point => -distance(point));
+    if (footprintArea(beyond) > minimumPavingArea) outside.push(beyond);
+    inside = clipFacet(inside, distance);
+    if (footprintArea(inside) <= 1e-8) return [ring];
+  }
+  return outside;
+}
+
+export function podiumWalkClipper(decks) {
+  const mapped = new Map();
+  function indexMesh(buckets, mesh) {
+    for (let i = 0; i < mesh.indices.length; i += 3) {
+      const facet = facetAt(mesh.positions, mesh.indices, i);
+      if (facet) indexFacet(buckets, facet);
+    }
+  }
+  for (const deck of decks) indexMesh(mapped, deck);
+
+  return (traced = []) => {
+    const custom = new Map(), passages = new Map();
+    for (const strip of traced) indexMesh(custom, strip);
+    return mesh => {
+      const positions = Array.from(mesh.positions), indices = [];
+      for (let i = 0; i < mesh.indices.length; i += 3) {
+        const walk = facetAt(mesh.positions, mesh.indices, i);
+        if (!walk) continue;
+        const masks = [...contacts(walk, mapped, .35, 1.15), ...contacts(walk, custom, .35, 1.15), ...contacts(walk, passages, .3, .3)];
+        if (!masks.length) {
+          indices.push(...mesh.indices.slice(i, i + 3));
+          continue;
+        }
+        let rings = [walk.vertices];
+        for (const mask of masks) {
+          rings = rings.flatMap(ring => subtractFootprint(ring, mask));
+          if (!rings.length) break;
+        }
+        for (const ring of rings) {
+          const start = positions.length / 3;
+          for (const [x, z] of ring) positions.push(x, walk.height([x, z]), z);
+          for (let j = 1; j < ring.length - 1; j++) {
+            if (edgeDistance(ring[0], ring[j])(ring[j + 1]) > 2 * minimumPavingArea) indices.push(start, start + j + 1, start + j);
+          }
+        }
+      }
+      const trimmed = { ...mesh, positions, indices };
+      indexMesh(passages, trimmed);
+      return trimmed;
+    };
+  };
+}
+
+function* contacts(walk, network, below, above) {
+  for (const deck of overlappingFacets(network, walk.box)) {
+    const rise = point => walk.height(point) - deck.height(point);
+    // The deck owns the paving at a junction. Vertically separated paths can still cross.
+    let ring = clipFacet(walk.vertices, point => rise(point) + below);
+    ring = clipFacet(ring, point => above - rise(point));
+    ring = clipToFootprint(ring, deck.vertices);
+    if (footprintArea(ring) > minimumPavingArea) yield ring;
+  }
 }
 
 export function thickenDeck(layer, thickness) {

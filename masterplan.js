@@ -7,7 +7,7 @@ import { addParkObjects, generatePark, parkDefaults, parkFeatureRing, parkLabels
 import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
 import { podiumKinds, screenKinds, storeySlabMesh, tectonicMesh } from './tectonics.mjs';
-import { deckGroundMask, thickenDeck } from './network-decks.mjs';
+import { deckGroundMask, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
 import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
 import { calgaryInstant, calgaryLabel, openSolarWorker, solarPosition, solarSettings } from './solar-study.mjs';
 import {
@@ -747,7 +747,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   const retiredGeometry = new Set();
   const deckGeometry = new Map();
   const deckContacts = new Map();
-  let measureDeckContact;
+  let podiumJunctions, measureDeckContact;
   let mergeDraft = { ...mergeDefaults };
   let activeMerge = null;
   let mergeRun = 0;
@@ -1900,6 +1900,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     const massing = svgGroup('massing', { stroke: '#483847', 'stroke-width': '.55' });
     if (massing) {
+      const passageDrawings = svg('g', { 'pointer-events': 'none' });
       for (const [id, park] of displayedParks) {
         massing.append(svg('path', { d: cellGraphics.get(id), fill: parkPalette.grass, 'fill-rule': 'evenodd',
           stroke: selected === id && mode !== 'drawing' ? '#37264e' : '#789360', 'stroke-width': selected === id && mode !== 'drawing' ? 1.5 : .55,
@@ -1941,11 +1942,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
             'stroke-dasharray': '2.5 1.4', 'stroke-linecap': 'round', 'pointer-events': 'none',
             [walk === passage ? 'data-podium-passage' : 'data-podium-branch']: id });
           line.append(svg('title', {}, passage.headroom.toFixed(1) + ' m clear beneath the podium'));
-          massing.append(line);
+          passageDrawings.append(line);
         }
         for (const point of [passage.points[0], passage.points.at(-1), passage.branch?.points.at(-1)].filter(Boolean)) {
           if (!point.tier && !point.underpass && !point.connected) continue;
-          massing.append(svg('circle', { cx: point.x, cy: point.z, r: 1.25, fill: '#ffe8b9', stroke: '#76583d',
+          passageDrawings.append(svg('circle', { cx: point.x, cy: point.z, r: 1.25, fill: '#ffe8b9', stroke: '#76583d',
             'stroke-width': .55, 'pointer-events': 'none', 'data-podium-landing': id }));
         }
       }
@@ -1971,6 +1972,17 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         drawPodiumPassage(id, item.passage);
         massing.append(svg('circle', { cx: item.entrance.x, cy: item.entrance.z, r: 2.5, fill: '#fff9e8', stroke: '#6d3b4b' }));
         massing.append(svg('text', { x: item.x, y: item.z, 'text-anchor': 'middle', 'font-family': 'sans-serif', 'font-size': 5.5, fill: 'white', stroke: 'none', 'pointer-events': 'none' }, item.label));
+      }
+      if (passageDrawings.childElementCount) {
+        if (guide) {
+          const [x, y, width, height] = frames.site;
+          const mask = svg('mask', { id: 'podium-network-junctions', maskUnits: 'userSpaceOnUse', x, y, width, height });
+          mask.append(svg('rect', { x, y, width, height, fill: '#fff', stroke: 'none' }));
+          for (const [d] of networkBase) mask.append(svg('path', { d, fill: '#000', stroke: 'none', 'fill-rule': 'evenodd' }));
+          map.querySelector('defs').append(mask);
+          passageDrawings.setAttribute('mask', 'url(#podium-network-junctions)');
+        }
+        massing.append(passageDrawings);
       }
     }
     const overhead = svgGroup('merges', { 'stroke-linejoin': 'round' });
@@ -2156,7 +2168,37 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     return paths.slice(0, limit);
   }
 
-  function* podiumSurfaces({ terraces, groundBeds, passage, grade }) {
+  function trimPodiumWalks(mapped, useLegacy = false, traced = []) {
+    const key = useLegacy ? 'mapped' : mapped.map(deck => deck.tier).join('/');
+    if (podiumJunctions?.key !== key) {
+      const geometry = useLegacy ? corridorObjects.map(({ positions, parts }) => ({ positions, indices: parts.flatMap(part => part.triangles) }))
+        : mapped.map(({ positions, triangles }) => ({ positions, indices: triangles }));
+      podiumJunctions = { key, clip: podiumWalkClipper(geometry) };
+    }
+    return podiumJunctions.clip(traced);
+  }
+
+  function studyPathStrip({ a, b }, ground) {
+    const run = meters(a, b);
+    if (run < .1) return null;
+    const xShift = (b.z - a.z) / run * ground.width / 2;
+    const zShift = -(b.x - a.x) / run * ground.width / 2;
+    const positions = [], indices = [];
+    const count = Math.max(1, Math.ceil(run / 6));
+    for (let i = 0; i <= count; i++) {
+      const fraction = i / count;
+      for (const side of [-1, 1]) {
+        const x = THREE.MathUtils.lerp(a.x, b.x, fraction) + xShift * side;
+        const z = THREE.MathUtils.lerp(a.z, b.z, fraction) + zShift * side;
+        positions.push(x, groundLevel(ground, x, z, sample) + .35, z);
+      }
+      const left = i * 2;
+      if (i < count) indices.push(left, left + 1, left + 2, left + 1, left + 3, left + 2);
+    }
+    return { positions, indices };
+  }
+
+  function* podiumSurfaces({ terraces, groundBeds, passage, grade }, trimWalk) {
     const surfaceAt = (rings, height, kind, spacing) => landscapeSurface(rings.map(ring => ring.map(({ x, z }) => [x, z])), height, kind, spacing);
     for (const bed of groundBeds) {
       yield [podiumGarden, surfaceAt(bed, (x, z) => designGround(x, z, grade ?? 0) + .22, 'podium ground planting', 5)];
@@ -2167,7 +2209,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     for (const walk of [passage, passage?.branch].filter(Boolean)) {
       const drape = (x, z) => designGround(x, z, walk.points[0].y) + podiumWalkLift - .075;
-      yield [podiumWalk, walkwayMesh({ ...walk, drape, flare: 0 }, 'podium passage')];
+      yield [podiumWalk, trimWalk(walkwayMesh({ ...walk, drape, flare: 0 }, 'podium passage'))];
     }
   }
 
@@ -2251,6 +2293,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const showTerrain = visible('terrain'), showCells = visible('parcels');
     const parks = visible('generated') ? [...displayedParks.values()] : [];
     const shownDecks = visible('network') ? decks.filter(layer => state.appearance.paths[layer.tier].deckVisible) : [];
+    const studyPaths = visible('routes') ? graph.guides.filter(guide => graph.grounds[guide.tier].visible).map(guide => ({
+      ...guide, strip: studyPathStrip(guide, graph.grounds[guide.tier]),
+    })) : [];
     if (showCells || parks.length || showTerrain && (parcelGrades.size || shownDecks.length)) {
       const parcels = showCells ? [...cells.values()].map(cell => ({
         rings: cell.rings, color: state.appearance.programs[cellUse(cell.id)].color,
@@ -2373,10 +2418,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         geometry.dispose();
       }
     };
+    let trimWalk;
     const addPodium = (platform, style) => {
       addPodiumSlabs(platform.podiums, style);
       if (platform.bridges?.length) addPodiumSlabs(platform.bridges, style, true);
-      for (const [color, surface] of podiumSurfaces(platform)) {
+      if (platform.passage) trimWalk ??= trimPodiumWalks(shownDecks, visible('network') && !decks.length,
+        studyPaths.map(({ strip }) => strip).filter(Boolean));
+      for (const [color, surface] of podiumSurfaces(platform, trimWalk)) {
         batchSurface(color, surface);
         if (color === podiumPlants || color === podiumGarden) plants.push(...plantingPoints(surface, color === podiumGarden));
       }
@@ -2472,11 +2520,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       mesh.userData = { studyGeometry: true, studyMaterial: true };
       scene.add(mesh);
     }
-    for (const { a, b, tier } of state.context3D.routes ? graph.guides : []) {
-      if (!graph.grounds[tier].visible) continue;
+    for (const { a, b, tier, strip } of studyPaths) {
       const ground = graph.grounds[tier];
       const style = state.appearance.paths[tier];
-      addGroundStrip(a, b, style, ground);
+      if (strip) addGroundStrip(strip, style);
       addPath(a, b, style.color, ground);
     }
     for (const connection of state.context3D.routes ? graph.connections.filter(item => !item.automatic && item.valid) : []) {
@@ -2499,28 +2546,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       line.renderOrder = 5;
       scene.add(line);
     }
-    function addGroundStrip(a, b, style, ground) {
-      const run = meters(a, b);
-      if (run < .1) return;
-      const xShift = (b.z - a.z) / run * ground.width / 2;
-      const zShift = -(b.x - a.x) / run * ground.width / 2;
-      const vertices = [], triangles = [];
-      const count = Math.max(1, Math.ceil(run / 6));
-      for (let i = 0; i <= count; i++) {
-        const fraction = i / count;
-        for (const side of [-1, 1]) {
-          const x = THREE.MathUtils.lerp(a.x, b.x, fraction) + xShift * side;
-          const z = THREE.MathUtils.lerp(a.z, b.z, fraction) + zShift * side;
-          vertices.push(x, groundLevel(ground, x, z, sample) + .35, z);
-        }
-        const left = i * 2;
-        if (i < count) triangles.push(left, left + 1, left + 2, left + 1, left + 3, left + 2);
-      }
-      const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+    function addGroundStrip({ positions, indices }, style) {
+      const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
       const uv = [];
-      for (let i = 0; i < vertices.length; i += 3) uv.push(vertices[i] / 6, vertices[i + 2] / 6);
+      for (let i = 0; i < positions.length; i += 3) uv.push(positions[i] / 6, positions[i + 2] / 6);
       geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-      geometry.setIndex(triangles);
+      geometry.setIndex(indices);
       geometry.computeVertexNormals();
       const strip = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color: style.color, map: textureFor(style), side: THREE.DoubleSide, transparent: true, opacity: .66 }));
       strip.userData = { studyGeometry: true, studyMaterial: true };
@@ -2679,6 +2710,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   function drawingSnapshot(spec) {
     const result = [];
+    let trimWalk;
+    function drawPodiumSurfaces(platform, group) {
+      if (platform.passage) trimWalk ??= trimPodiumWalks(spec.layers.network ? decks : [], spec.layers.network && !decks.length);
+      for (const [, surface] of podiumSurfaces(platform, trimWalk)) addMesh(surface.positions, surface.indices, group);
+    }
     const [x0, z0, width, depth] = frames.project;
     const inProject = points => spec.scope === 'site'
       || (Math.min(...points.map(p => p[0])) <= x0 + width && Math.max(...points.map(p => p[0])) >= x0
@@ -2748,7 +2784,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         const platform = massingCache.get(id);
         for (const slab of platform.podiums) solid(slab, 'study');
         for (const bridge of platform.bridges) solid(bridge, 'study');
-        for (const [, surface] of podiumSurfaces(platform)) addMesh(surface.positions, surface.indices, 'study');
+        drawPodiumSurfaces(platform, 'study');
         for (const item of forms) {
           solid(item, 'study');
           structure(item, 'study');
@@ -2763,7 +2799,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       const item = placementFor(id, config);
       structure(item, 'landmarks');
       for (const slab of item.podiums) solid(slab, 'landmarks');
-      for (const [, surface] of podiumSurfaces(item)) addMesh(surface.positions, surface.indices, 'landmarks');
+      drawPodiumSurfaces(item, 'landmarks');
       for (const slab of item.footings) solid(slab, 'landmarks');
       if (!item.asset) {
         const polygon = item.polygon.map(point => ({...point,roof:item.height}));
