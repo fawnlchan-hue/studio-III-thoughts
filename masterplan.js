@@ -95,7 +95,7 @@ const subdivisionSettings = new Set(['density', 'minModuleWidth', 'turn', 'seam'
 const massingSections = {
   occupancy: ['Boundary & fill', 'Fit buildings to the parcel edge. Resize, stretch, or turn the courtyard opening within the parcel.'],
   split: ['Subdivision', 'Set the number, spacing, and angle of the cuts. Each connected piece follows the shared parcel roof.'],
-  height: ['Height', 'Shape one roof of connected low-poly planes across the parcel. Move the high point with Peak position, adjust the rise and fall with relief, or roll the roof with twist.'],
+  height: ['Height', 'Shape one roof of connected low-poly planes across the parcel. Move the peak and lower the opposite end, adjust the rise and fall with relief, or roll the roof with twist.'],
   residentialType: ['Residential storeys', 'Add repeated floor slabs to residential massing.'],
   screen: ['Tectonic intent', 'Adjust the screens along building edges to shape shade and views.'],
   podium: ['Ground & openings', 'Choose a plain base or a layered podium with terraces and ground passages.'],
@@ -120,7 +120,7 @@ const massingFieldHints = {
   height: 'Set the starting building height before roof shaping and grading.',
   depthProfile: 'Set the overall height trend along the parcel.',
   roofStyle: 'Choose the pattern of slopes and folds across the shared roof.',
-  roofPeak: 'Move the peak toward the south at −100% or the river side at +100%. At 0%, the roof follows its original profile. Roof relief must be above zero.',
+  roofPeak: 'Move the peak south (−) or toward the river (+). The opposite end lowers as the peak moves, up to the 5 m minimum building height. At 0% the roof keeps its original profile.',
   roofFlow: 'Increase the difference between the high and low parts of the roof.',
   roofTwist: 'Roll the roof side to side along the length of the parcel.',
   heightVariation: 'Vary roof height gradually along the parcel.',
@@ -3572,7 +3572,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   const massingSearchWords = {
     turn: 'rotation orientation', density: 'number count segmentation', seam: 'gap separation spacing',
     roofStyle: 'flowing form canopy ridge crest saddle organic top', roofFlow: 'roof flow amplitude variation',
-    roofPeak: 'height highest point max ridge crest front back south north river peak location',
+    roofPeak: 'height highest point max ridge crest front back south north river peak location lower opposite end slope',
     courtyards: 'whole cell central opening courtyard void', courtSize: 'area widen larger smaller scale resize',
     courtStretch: 'length elongated oval longer', courtTurn: 'angle direction orientation rotate',
     podiumLandscape: 'landscape gardens planted paving terraces', podiumGround: 'planting grade approaches trees',

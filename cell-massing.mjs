@@ -369,9 +369,16 @@ function parcelRoof(config, basis, bounds, nominal, datum) {
     }
     const source = peak.index / divisions;
     const target = source + Math.abs(shift) * (end - source);
+    peak = { ...peak, target, direction };
     const stops = roofStations(divisions, peak.index, target);
     if (alongLength) horizontal = stops;
     else vertical = stops;
+  }
+  function oppositeFall(u, v) {
+    if (!peak) return 0;
+    const station = peak.alongLength ? u : v;
+    const distance = Math.max(0, (peak.target - station) * peak.direction);
+    return nominal * Math.abs(shift) * flow * .45 * distance / (peak.direction > 0 ? peak.target : 1 - peak.target);
   }
   const grid = vertical.map(({ index: row, position: v }) => horizontal.map(({ index: column, position: u }) => {
     const height = heights[row][column];
@@ -379,30 +386,54 @@ function parcelRoof(config, basis, bounds, nominal, datum) {
     return {
       point: path([basis.world(u0 + (u1 - u0) * u, v0 + (v1 - v0) * v)])[0],
       height: otherPeak ? height - nominal * .025 * Math.abs(shift) : height,
+      fall: oppositeFall(u, v),
     };
   }));
   const rowCount = vertical.length - 1, columnCount = horizontal.length - 1;
-  const facets = [];
+  const roofFaces = [];
   for (let j = 0; j < rowCount; j++) for (let i = 0; i < columnCount; i++) {
     const a = grid[j][i], b = grid[j][i + 1];
     const c = grid[j + 1][i + 1], d = grid[j + 1][i];
     // Keep broad planar faces and mirror the folds on the two sides of the crest.
     const planar = Math.abs(a.height + c.height - b.height - d.height) < .000001;
-    const faces = planar ? [[a, b, c, d]] : j < rowCount / 2 ? [[a, b, c], [a, c, d]] : [[a, b, d], [b, c, d]];
-    for (const face of faces) {
-      const ring = face.map(vertex => vertex.point);
-      facets.push({ ring, box: pathBounds(ring) });
-    }
+    if (planar) roofFaces.push([a, b, c, d]);
+    else if (j < rowCount / 2) roofFaces.push([a, b, c], [a, c, d]);
+    else roofFaces.push([a, b, d], [b, c, d]);
   }
+  const facet = face => {
+    const ring = face.map(({ point }) => ({ X: Math.round(point.X), Y: Math.round(point.Y) }));
+    return { ring, box: pathBounds(ring) };
+  };
+  let facets = roofFaces.map(facet);
+  let fallFloor = Infinity;
 
   function at(point) {
     const [u, v] = basis.local(point);
-    const [i, x] = roofInterval(horizontal, (u - u0) / (u1 - u0));
-    const [j, z] = roofInterval(vertical, (v - v0) / (v1 - v0));
+    const along = (u - u0) / (u1 - u0), across = (v - v0) / (v1 - v0);
+    const [i, x] = roofInterval(horizontal, along);
+    const [j, z] = roofInterval(vertical, across);
     const a = grid[j][i].height, b = grid[j][i + 1].height;
     const c = grid[j + 1][i + 1].height, d = grid[j + 1][i].height;
-    if (j < rowCount / 2) return z <= x ? a * (1 - x) + b * (x - z) + c * z : a * (1 - z) + d * (z - x) + c * x;
-    return x + z <= 1 ? a * (1 - x - z) + b * x + d * z : b * (1 - z) + d * (1 - x) + c * (x + z - 1);
+    const height = j < rowCount / 2
+      ? z <= x ? a * (1 - x) + b * (x - z) + c * z : a * (1 - z) + d * (z - x) + c * x
+      : x + z <= 1 ? a * (1 - x - z) + b * x + d * z : b * (1 - z) + d * (1 - x) + c * (x + z - 1);
+    return fallFloor === Infinity ? height : height - Math.min(oppositeFall(along, across), Math.max(0, height - fallFloor));
+  }
+
+  function limitFall(floor) {
+    if (!peak) return false;
+    fallFloor = floor;
+    // Keep the roof shared across massing divisions, including where the fall meets the minimum height.
+    const originalHeight = vertex => vertex.height - floor;
+    const loweredHeight = vertex => vertex.height - vertex.fall - floor;
+    const limited = roofFaces.flatMap(face => {
+      if (face.every(vertex => !vertex.fall) || face.every(vertex => originalHeight(vertex) <= 0)
+        || face.every(vertex => loweredHeight(vertex) >= 0)) return [face];
+      return splitRoofFace(face, originalHeight).flatMap(part => splitRoofFace(part, loweredHeight));
+    });
+    if (limited.length === roofFaces.length) return false;
+    facets = limited.map(facet);
+    return true;
   }
 
   function clip(polygon) {
@@ -411,7 +442,26 @@ function parcelRoof(config, basis, bounds, nominal, datum) {
     return facets.flatMap(({ ring, box: [a, b, c, d] }) =>
       x0 < c && z0 < d && a < x1 && b < z1 ? intersection(rings, [ring]) : []);
   }
-  return { at, clip };
+  return { at, clip, limitFall };
+}
+
+function splitRoofFace(face, distance) {
+  const values = face.map(distance);
+  if (values.every(value => value <= 1e-8) || values.every(value => value >= -1e-8)) return [face];
+  const below = [], above = [];
+  for (let i = 0; i < face.length; i++) {
+    const j = (i + 1) % face.length;
+    const a = face[i], b = face[j], start = values[i], end = values[j];
+    if (start <= 0) below.push(a);
+    if (start >= 0) above.push(a);
+    if (start * end >= 0) continue;
+    const t = start / (start - end);
+    const point = { X: a.point.X + (b.point.X - a.point.X) * t, Y: a.point.Y + (b.point.Y - a.point.Y) * t };
+    const crossing = { point, height: a.height + (b.height - a.height) * t, fall: a.fall + (b.fall - a.fall) * t };
+    below.push(crossing);
+    above.push(crossing);
+  }
+  return [below, above];
 }
 
 function pathBounds(ring) {
@@ -433,7 +483,8 @@ function roofWallRings(loops, roofPatches, followsGround) {
       breaks.push({ point, along });
     }
     breaks.sort((left, right) => left.along - right.along);
-    const stations = [a, ...breaks.map(({ point }) => ({ x: point.x, z: point.z }))];
+    const stations = [a, ...breaks.map(({ point, along }) => ({ x: point.x, z: point.z,
+      ...(a.base === undefined ? {} : { base: a.base + (b.base - a.base) * along / length }) }))];
     if (!followsGround) return stations;
     return stations.flatMap((start, j) => {
       const end = stations[j + 1] ?? b;
@@ -811,7 +862,13 @@ export function generateMassing(cell, config, sample, palette, connect) {
       ...(config.use === 'residential' ? { residentialType: config.residentialType, residentialStorey: config.residentialStorey } : {}),
       podium, screen: config.screen, openness: config.openness });
   }
-  // Fit the single roof above every base and passage without changing the height at the seams.
+  // Apply the fall after fitting the original roof so lowering one end cannot lift the entire parcel.
+  const floor = Math.max(...result.masses.map(form => form.y)) + minMassingHeight + .000001 - lift;
+  if (result.masses.length && roof.limitFall?.(floor)) for (const form of result.masses) {
+    const footprint = { outer: toPath(form.polygon), holes: form.holes.map(toPath) };
+    form.roofPatches = roof.clip(footprint).map(part => ringsOf(part).map(ring => ring.map(xy)));
+    form.wallRings = roofWallRings(form.wallRings, form.roofPatches, false);
+  }
   for (const form of result.masses) {
     form.roofAt = point => roof.at(point) + lift - form.y;
     const roofVertices = form.roofPatches.flat(2);
