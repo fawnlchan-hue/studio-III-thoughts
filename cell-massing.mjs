@@ -71,6 +71,7 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
   const terraces = [];
   const glazing = [];
   const supports = Array.from({ length: podiumTiers }, () => []);
+  const enclosures = Array.from({ length: podiumTiers }, () => []);
   const residential = config.use === 'residential';
   const opening = passage ? [passage.cut, ...(passage.branch ? [passage.branch.cut] : [])] : [];
   const contours = Array.from({ length: podiumTiers }, (_, tier) => {
@@ -106,7 +107,7 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
         .map(bed => ringsOf(bed).map(ring => ring.map(xy))) });
     }
   }
-  const posts = residential ? podiumPosts(supports, slabs, sample, grade) : [];
+  const posts = residential ? podiumPosts(supports, slabs, enclosures, sample, grade, outline) : [];
   return { slabs, terraces, posts, glazing };
 
   function addSlab(part, floor, ceiling, tier, followsGround, spansPassage = false) {
@@ -127,7 +128,12 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
     const overhang = Math.min(.63 + 1.52 * tier / Math.max(1, podiumTiers - 1),
       residential ? Math.max(.93, podiumSpread * .37) : podiumSpread * .37);
     const waist = thickness && !spansPassage ? offset(rims, -overhang, .09) : rims;
-    const body = areaOf(waist) > area * .56 ? boolean(waist, [], Clipper.ClipType.ctUnion) : [part];
+    let body = areaOf(waist) > area * .56 ? boolean(waist, [], Clipper.ClipType.ctUnion) : [part];
+    if (residential && tier > 0 && !spansPassage && body[0] === part) {
+      const rooms = boolean(offset(rims, -.79, .06), [], Clipper.ClipType.ctUnion)
+        .filter(room => usableFootprint(room, minMassingWidth));
+      if (rooms.length) body = rooms;
+    }
     for (const shape of body) {
       addBody(shape, ceiling - thickness);
     }
@@ -135,6 +141,7 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
     if (thickness) push(part, ceiling - thickness, ceiling, true, false);
 
     function addBody(shape, top) {
+      if (residential) enclosures[tier].push(...ringsOf(shape));
       const { solids, panes } = glazed && top - floor >= 1
         ? podiumWindowBays(shape) : { solids: [shape], panes: [] };
       for (const solid of solids) push(solid, floor, top, false, followsGround);
@@ -190,58 +197,73 @@ function podiumWindowBays(shape) {
   return { solids, panes };
 }
 
-function podiumPosts(levels, slabs, sample, grade) {
-  const outlines = levels.map(parts => parts.flatMap(part => part.rims));
-  const cap = offset(outlines[0], -1.02, .08).length ? .92 : .46;
-  const zones = [];
-  let common = offset(outlines[0], -cap - .10, .08);
-  for (const [tier, rims] of outlines.entries()) {
-    if (tier) common = intersection(common, offset(rims, -cap - .10, .08)).flatMap(ringsOf);
-    zones.push(boolean(common, [], Clipper.ClipType.ctUnion));
-  }
+function podiumPosts(levels, slabs, enclosures, sample, grade, massing) {
+  const decks = levels.map((_, tier) => union(slabs.filter(slab => slab.tier === tier && slab.band)
+    .flatMap(slab => [slab.polygon, ...slab.holes].map(toPath))));
+  const bays = levels.map((parts, tier) => {
+    const rims = union(parts.flatMap(part => part.rims));
+    const bearing = tier > 0 ? intersection(rims, decks[tier - 1]).flatMap(ringsOf) : rims;
+    const enclosed = tier === levels.length - 1 && tier > 0 ? union([...enclosures[tier], ...massing]) : union(enclosures[tier]);
+    const clear = difference(bearing, offset(enclosed, .08, .03)).flatMap(ringsOf);
+    const interior = tier > 0 ? boolean(offset(rims, -.13, .018), [], Clipper.ClipType.ctUnion).map(ringsOf) : [];
+    return { clear, interior, rims };
+  });
   const hasPoint = (rings, point) => Clipper.Clipper.PointInPolygon(point, rings[0]) !== 0
     && rings.slice(1).every(ring => Clipper.Clipper.PointInPolygon(point, ring) === 0);
-  const walls = levels.map((_, tier) => slabs.filter(slab => slab.tier === tier && !slab.band)
-    .map(slab => [slab.polygon, ...slab.holes].map(toPath)));
-  const stations = [];
+  const stations = levels.map(() => []);
   const posts = [];
-  for (let tier = zones.length - 1; tier >= 0; tier--) for (const zone of zones[tier]) {
-    const rim = zone.outer.map(xy);
+  for (let tier = bays.length - 1; tier >= 0; tier--) for (const outer of bays[tier].rims.filter(ring => Clipper.Clipper.Orientation(ring))) {
+    const rim = outer.map(xy);
     const edges = rim.map((point, i) => Math.hypot(point.x - rim[(i + 1) % rim.length].x, point.z - rim[(i + 1) % rim.length].z));
     const perimeter = edges.reduce((sum, length) => sum + length, 0);
-    const count = Math.max(1, Math.min(10, Math.round(perimeter / 7.2)));
-    const atStation = distance => {
+    const count = Math.max(1, Math.min(12, Math.round(perimeter / 7.2)));
+    const profiles = tier > 0 ? [[1.08, .30], [.95, .205], [.76, .15]] : [[.92, .92], [.52, .52]];
+    const atStation = (distance, [cap, depth]) => {
       let edge = 0;
       while (distance > edges[edge] && edge + 1 < edges.length) distance -= edges[edge++];
       const a = rim[edge], b = rim[(edge + 1) % rim.length];
-      const fraction = distance / (edges[edge] || 1);
-      return { x: a.x + (b.x - a.x) * fraction, z: a.z + (b.z - a.z) * fraction, angle: Math.atan2(b.z - a.z, b.x - a.x) };
+      const length = edges[edge];
+      if (!length) return null;
+      const dx = (b.x - a.x) / length, dz = (b.z - a.z) / length;
+      const setback = depth + (tier > 0 ? .05 : .11);
+      const x = a.x + dx * distance - dz * setback, z = a.z + dz * distance + dx * setback;
+      const section = (u, v) => ({ x: x + u * dx - v * dz, z: z + u * dz + v * dx });
+      const clearance = toPath([section(-cap, -depth), section(cap, -depth), section(cap, depth), section(-cap, depth)]);
+      const tips = toPath([section(-cap, 0), section(cap, 0), section(0, -depth), section(0, depth)]);
+      const point = toPath([{ x, z }])[0];
+      const polygon = Array.from({ length: 8 }, (_, corner) => {
+        const theta = Math.PI * corner / 4;
+        return section(Math.cos(theta) * cap * .31, Math.sin(theta) * depth * .31);
+      });
+      return { x, z, point, cap, depth, angle: Math.atan2(dz, dx), clearance, tips, polygon };
     };
     for (let i = 0; i < count; i++) {
-      const choices = [.45, .23, .67].map(offset => atStation(perimeter * (i + offset) / count))
-        .filter(({ x, z }) => stations.every(post => Math.hypot(x - post.x, z - post.z) >= 4.6))
-        .map(station => {
-          const point = toPath([station])[0];
-          const visible = walls.slice(0, tier + 1).filter(parts => parts.every(part => !hasPoint(part, point))).length;
-          return { ...station, point, visible };
-        }).sort((a, b) => b.visible - a.visible);
-      const station = choices[0];
-      if (!station?.visible) continue;
-      const { x, z, angle, point } = station;
-      const bases = levels.slice(0, tier + 1).map(parts => parts.find(part => hasPoint(part.rims, point)));
-      if (bases.some(base => !base)) continue;
-      const y = sample(x, z, grade) - .08;
-      if (bases[0].top - y < .65) continue;
-      stations.push(station);
-      const polygon = Array.from({ length: 8 }, (_, corner) => {
-        const theta = angle + Math.PI * corner / 4;
-        return { x: x + Math.cos(theta) * cap * .31, z: z + Math.sin(theta) * cap * .31 };
-      });
-      bases.forEach(({ floor, top }, level) => posts.push({ x, y: level ? floor : y, z, top, cap, angle,
-        polygon, holes: [], tier: level, levels: bases.length }));
+      const station = profiles.flatMap(profile => [.5, .32, .68, .17, .83]
+        .map(offset => atStation(perimeter * (i + offset) / count, profile)))
+        .find(candidate => candidate && supported(tier, candidate));
+      if (!station) continue;
+      const { x, z, point, cap, depth, angle, polygon } = station;
+      const segments = [];
+      for (let level = tier; level >= 0 && supported(level, station); level--) {
+        const bearing = levels[level].find(part => hasPoint(part.rims, point));
+        if (!bearing) break;
+        const { floor, top } = bearing;
+        const y = level ? floor : sample(x, z, grade) - .08;
+        if (top - y < .65) break;
+        stations[level].push(station);
+        segments.push({ x, y, z, top, cap, depth, angle, polygon, holes: [], tier: level });
+      }
+      for (const segment of segments) posts.push({ ...segment, levels: segments.length });
     }
   }
   return posts;
+
+  function supported(tier, station) {
+    const { x, z, clearance, tips } = station;
+    const { clear, interior } = bays[tier];
+    return clear.length && stations[tier].every(post => Math.hypot(x - post.x, z - post.z) >= 4.6)
+      && tips.some(point => interior.every(rings => !hasPoint(rings, point))) && !difference([clearance], clear).length;
+  }
 }
 
 export function layeredPodium(rings, top, config, sample) {
@@ -964,6 +986,9 @@ export function generateMassing(cell, config, sample, palette, connect) {
   }
   let lift = 0;
   const storeySlabs = programSlabs(config);
+  const slabBase = hasPodium && storeySlabs && union(result.podiums
+    .filter(slab => slab.band && Math.abs(slab.y + slab.height - podiumTop) < .001)
+    .flatMap(slab => [slab.polygon, ...slab.holes].map(toPath)));
   const balconies = ['midrise', 'apartments'].includes(storeySlabs?.profile);
   const slabBoundary = storeySlabs && difference(offset(parents, .4), openings).flatMap(ringsOf);
   for (const piece of pieces) {
@@ -990,7 +1015,7 @@ export function generateMassing(cell, config, sample, palette, connect) {
     if (!hasPodium) result.builtArea += area;
     if (followsGround) basePoints.forEach((point, i) => { point.base = elevations[i] - grade - .08; });
     result.masses.push({ x, z, y, polygon: outline, holes: loops.slice(1), roofPatches, wallRings, color, faceted: true, block: true,
-      storeySlabs: building.storeySlabs, balconyBounds: building.bounds, slabBounds, podium });
+      storeySlabs: building.storeySlabs, balconyBounds: building.bounds, slabBounds, slabBase, podium });
   }
   // Apply the fall after fitting the original roof so lowering one end cannot lift the entire parcel.
   const floor = Math.max(...result.masses.map(form => form.y)) + minMassingHeight + .000001 - lift;
