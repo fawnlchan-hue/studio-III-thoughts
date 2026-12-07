@@ -6,7 +6,7 @@ import { makeAppearance, pathRoles, terrainPaint, textures, patternDefinitions, 
 import { addParkObjects, generatePark, landscapeGroups, parkDefaults, parkFeatureRing, parkLabels, parkPalette } from './parks.mjs';
 import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
-import { podiumGlazingSurface, podiumKinds, podiumPostSurface, screenKinds, slabJoinMesh, storeySlabMesh, tectonicMesh } from './tectonics.mjs';
+import { podiumGlazingSurface, podiumKinds, podiumPostSurface, slabJoinMesh, storeySlabMesh } from './tectonics.mjs';
 import { deckGroundMask, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
 import { journeyPeople, journeyPosition, journeySettings, mapJourneys, studyJourney } from './journeys.mjs';
 import { journeyFigure } from './people.mjs';
@@ -55,7 +55,7 @@ const podiumFields = {
 const podiumLandscapeFields = {
   podiumLandscape: ['Terrace surface', { planted: 'Planting and walks', paved: 'Paved terraces' }],
   podiumGround: ['Ground landscape', { planted: 'Planted approaches', off: 'Existing ground' }],
-  podiumGlazing: ['Base glazing', { none: 'No glazing', blue: 'Soft-blue glazing' }],
+  podiumGlazing: ['Podium glazing', { none: 'No glazing', blue: 'Soft-blue glazing' }],
   podiumAccess: ['Passage alignment', { network: 'Connect nearby paths', manual: 'Manual bearing' }],
   podiumClearance: ['Passage headroom', minPodiumHeadroom, 8, .25, ' m'],
 };
@@ -91,8 +91,6 @@ const fillFields = {
   residentialStorey: ['Residential floor-to-floor height', minSlabStorey, maxSlabStorey, .1, ' m'],
   commercialSlabs: ['Commercial slab edges', commercialSlabStyles],
   commercialStorey: ['Commercial floor-to-floor height', minSlabStorey, maxSlabStorey, .1, ' m'],
-  screen: ['Edge screen', screenKinds],
-  openness: ['Screen openness', 15, 85, 5, '%'],
   podium: ['Ground condition', podiumKinds],
   ...podiumFields,
   ...podiumLandscapeFields,
@@ -106,7 +104,6 @@ const massingSections = {
   height: ['Height', 'Shape one roof of connected low-poly planes across the parcel. Move the peak and lower the opposite end, adjust the rise and fall with relief, or roll the roof with twist.'],
   residentialType: ['Residential storeys', 'Add repeated floor slabs to residential massing.'],
   commercialSlabs: ['Commercial storeys', 'Add repeated floor slabs to commercial massing.'],
-  screen: ['Tectonic intent', 'Adjust the screens along building edges to shape shade and views.'],
   podium: ['Ground & openings', 'Choose a plain base or a layered podium with terraces and ground passages.'],
 };
 const splitDescriptions = {
@@ -133,12 +130,10 @@ const massingFieldHints = {
   roofFlow: 'Increase the difference between the high and low parts of the roof.',
   roofTwist: 'Roll the roof side to side along the length of the parcel.',
   heightVariation: 'Vary roof height gradually along the parcel.',
-  residentialType: 'Choose a starting height and slab edge profile. Three flat faces taper between successive slabs. Typical height can override the starting height.',
+  residentialType: 'Choose a starting height and slab edge profile. Curved façade connections taper between successive slabs. Typical height can override the starting height.',
   residentialStorey: 'Set the vertical distance between successive slabs above the base or podium.',
   commercialSlabs: 'Choose the projection of the slab edges along the façade.',
   commercialStorey: 'Set the vertical distance between successive slabs above the base or podium.',
-  screen: 'Choose how the facade filters light and views.',
-  openness: 'Set the proportion of open space in the screen.',
   podium: 'Choose how the building meets the ground and where people can pass through.',
   podiumGroundHeight: 'Set the height from the base datum to the first residential slab. Ground-level pillars and recessed rooms extend up to it.',
   podiumStorey: 'Set the floor-to-floor height of the podium. Residential ground-level height can be adjusted independently.',
@@ -147,7 +142,7 @@ const massingFieldHints = {
   podiumTerraceSide: 'Choose which side gets the deeper terraces.',
   podiumLandscape: 'Choose planted ledges with paved walks or fully paved terraces.',
   podiumGround: 'Reserve planted space at grade along the podium and passage entrances.',
-  podiumGlazing: 'Recess soft-blue glass behind the podium edge and leave the through passages open.',
+  podiumGlazing: 'Recess soft-blue window bays between solid walls on each podium level.',
   podiumBridges: 'Join pieces where both ends fit into the buildings, with space for a 4 m wide, 3 m high connection.',
   podiumAccess: 'Find nearby paths and underpasses automatically or set the passage bearing yourself.',
   podiumClearance: 'Set the free height under a tier that bridges the passage.',
@@ -168,8 +163,6 @@ const placementFields = {
   ...podiumFields,
   ...podiumLandscapeFields,
   ...openingControls,
-  screen: ['Edge screen', screenKinds],
-  openness: ['Screen openness', 15, 85, 5, '%'],
   entrance: ['Entrance bearing', -180, 180, 1, '°'],
   forecourt: ['Forecourt depth', 0, 45, 1, ' m'],
   frontage: ['Forecourt width', 2, 60, 1, ' m'],
@@ -331,7 +324,7 @@ function bindFields(container, fields, callback, live = true) {
       row.append(hint);
     }
     section.append(row);
-    if (['roofFlow', 'roofTwist', 'roofPeak', 'openness', 'occupancy', 'podiumBridges', 'residentialStorey', 'commercialStorey'].includes(name) || Object.hasOwn(podiumFields, name)
+    if (['roofFlow', 'roofTwist', 'roofPeak', 'occupancy', 'podiumBridges', 'residentialStorey', 'commercialStorey'].includes(name) || Object.hasOwn(podiumFields, name)
       || Object.hasOwn(podiumLandscapeFields, name) || Object.hasOwn(openingControls, name)
       || Object.hasOwn(courtyardFields, name) || subdivisionSettings.has(name)) show[name] = row;
   }
@@ -354,7 +347,7 @@ function bindFields(container, fields, callback, live = true) {
           : name === 'podiumBridges' ? !layered || values.podiumTiers === 1
           : name === 'occupancy' || Object.hasOwn(podiumLandscapeFields, name) || Object.hasOwn(podiumFields, name) ? !layered
           : Object.hasOwn(openingControls, name) ? !layered || name !== 'openingWidth' && values.podiumAccess !== 'manual'
-          : name === 'openness' ? values.screen === 'none' : values.split === 'continuous';
+          : values.split === 'continuous';
     }
   };
 }
@@ -941,7 +934,6 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const site = buildingSite(id, config.siteCells);
     return { id, x, z, y, grade, podiums, footings, podiumOutline, terraces: platform?.terraces ?? [], groundBeds: platform?.groundBeds ?? [], passage: platform?.passage,
       posts: platform?.posts ?? [], glazing: platform?.glazing ?? [], slabJoins: platform?.slabJoins ?? [],
-      screen:config.screen, openness:config.openness,
       entranceGrade, w, d, height, polygon, rotation, scaleVector, asset, entrance, node, plaza, pathEntry,
       fit: fits(site, polygon), podiumFits: podiums.every(tier => tier.tier !== 0 || fits(site, tier.polygon)),
       plazaFits: !plaza.length || fits(site, plaza), label: buildingName(config), color: info[1] };
@@ -1209,7 +1201,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (!selected) return;
     fillDraft[name] = value;
     saveWorkspace();
-    if (['split', 'courtyards', 'roofStyle', 'roofFlow', 'podium', 'podiumTiers', 'podiumAccess', 'screen', 'residentialType', 'commercialSlabs'].includes(name)) showFill(effectiveRules(selected, fillDraft));
+    if (['split', 'courtyards', 'roofStyle', 'roofFlow', 'podium', 'podiumTiers', 'podiumAccess', 'residentialType', 'commercialSlabs'].includes(name)) showFill(effectiveRules(selected, fillDraft));
     if (hasMassing(selected)) {
       state.fills[selected] = { ...fillDraft };
       refresh(true);
@@ -1276,7 +1268,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const scope = $('rule-scope').value;
     const rules = scope === 'site' ? state.site.rules : (state.programRules[scope] ??= {});
     rules[name] = value;
-    if (['split', 'courtyards', 'roofStyle', 'roofFlow', 'podium', 'podiumTiers', 'podiumAccess', 'screen', 'residentialType', 'commercialSlabs'].includes(name)) updateRules();
+    if (['split', 'courtyards', 'roofStyle', 'roofFlow', 'podium', 'podiumTiers', 'podiumAccess', 'residentialType', 'commercialSlabs'].includes(name)) updateRules();
     refresh(true);
   }, false);
   const riverField = document.createElement('div');
@@ -1551,10 +1543,6 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     const landings = [...parcelGrades.values()].reduce((count, grade) => count + grade.entries.length, 0);
     $('grading-info').textContent = enabled ? parcelGrades.size + ' graded parcels · ' + landings + ' walkway landings' : 'Showing the imported terrain.';
-  }
-
-  function studyStructure(form) {
-    return tectonicMesh(form, (x, z) => !onPath(x, z) && !onStudyPath(x, z, null, .35));
   }
 
   function updateRules() {
@@ -1959,8 +1947,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           for (const bed of terrace.beds) massing.append(svg('path', { d: massPath(bed), 'fill-rule': 'evenodd', fill: podiumPlants,
             stroke: 'none', 'data-cell': id, 'data-podium-planting': '' }));
         }
-        for (const base of glazing) massing.append(svg('path', { d: massPath([base.polygon, ...base.holes]), 'fill-rule': 'evenodd',
-          fill: podiumGlass, 'fill-opacity': .26, stroke: '#64879e', 'stroke-width': .42, 'stroke-dasharray': '1.2 .7', 'data-podium-glazing': id }));
+        for (const { a, b, tier } of glazing) massing.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z,
+          stroke: '#64879e', 'stroke-width': .55, 'data-podium-glazing': id, 'data-podium-glazing-tier': tier }));
         for (const post of posts) if (post.tier === 0) massing.append(svg('polygon', { points: outline(post.polygon),
           fill: podiumPaving, stroke: '#78614d', 'stroke-width': .25, 'data-podium-post': id }));
         for (const bridge of bridges) {
@@ -2654,16 +2642,6 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         if (surface && part.top) surface.userData.studyGround = true;
       }
     }
-    const structure = new Map();
-    function addStructure(form, color) {
-      const part = studyStructure(form);
-      if (!part.indices.length) return;
-      if (!structure.has(color)) structure.set(color, { positions: [], indices: [] });
-      const mesh = structure.get(color);
-      const offset = mesh.positions.length / 3;
-      for (const position of part.positions) mesh.positions.push(position);
-      for (const index of part.indices) mesh.indices.push(index + offset);
-    }
     const addSoftMass = (form, parent = scene, style, renderRole = 'unassigned') => {
       const { x, y, z, color, faceted = false } = form;
       const geometry = organicGeometry(form);
@@ -2677,10 +2655,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     };
     const plants = [];
     const surfaceMeshes = new Map();
-    function batchSurface(color, { positions, indices, uv, glazing = false, renderRole = 'detail' }, map = null, x = 0, y = 0, z = 0) {
+    function batchSurface(color, { positions, indices, uv, glazing = false, renderRole = 'detail', flatShading = true }, map = null, x = 0, y = 0, z = 0) {
       if (!indices.length) return;
-      const key = color + (map?.uuid ?? '') + '/' + renderRole;
-      if (!surfaceMeshes.has(key)) surfaceMeshes.set(key, { color, map, glazing, renderRole, positions: [], indices: [], uv: map ? [] : undefined });
+      const key = color + (map?.uuid ?? '') + '/' + renderRole + '/' + flatShading;
+      if (!surfaceMeshes.has(key)) surfaceMeshes.set(key, { color, map, glazing, renderRole, flatShading, positions: [], indices: [], uv: map ? [] : undefined });
       const buffer = surfaceMeshes.get(key);
       const offset = buffer.positions.length / 3;
       for (let i = 0; i < positions.length; i += 3) buffer.positions.push(positions[i] + x, positions[i + 1] + y, positions[i + 2] + z);
@@ -2721,10 +2699,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         addPodium(massingCache.get(id), style, program);
         for (const form of forms) {
           addSoftMass(form, scene, style, program);
-          addStructure(form, style.color);
           if (form.storeySlabs) {
             const color = '#' + new THREE.Color(style.color).lerp(new THREE.Color('#eee0ce'), .55).getHexString();
-            batchSurface(color, storeySlabMesh(form));
+            const slabs = storeySlabMesh(form);
+            batchSurface(color, slabs);
+            if (slabs.joins) batchSurface(color, slabs.joins);
           }
         }
         yield;
@@ -2760,7 +2739,6 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         addSoftMass({ x: 0, y: 0, z: 0, color: item.color, polygon, holes: [] }, pivot, style, program);
       }
       scene.add(pivot);
-      addStructure(item, style.color);
       addPodium(item, style, program);
       addPodiumSlabs(item.footings, style);
       if (item.plaza.length) {
@@ -2804,16 +2782,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         scene.add(trunks);
       }
     }
-    for (const buffer of surfaceMeshes.values()) addSurface(buffer, buffer.color, true, buffer.map);
-    for (const [color, { positions, indices }] of structure) {
-      const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-      geometry.setIndex(indices);
-      geometry.computeVertexNormals();
-      const tone = new THREE.Color(color).lerp(new THREE.Color('#eadccb'), .25);
-      const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color: tone, side: THREE.DoubleSide, flatShading: true }));
-      mesh.userData = { studyGeometry: true, studyMaterial: true };
-      scene.add(mesh);
-    }
+    for (const buffer of surfaceMeshes.values()) addSurface(buffer, buffer.color, buffer.flatShading, buffer.map);
     for (const { a, b, tier, strip } of studyPaths) {
       const ground = graph.grounds[tier];
       const style = state.appearance.paths[tier];
@@ -3092,10 +3061,6 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       addMesh(positions, geometry.index.array, group);
       geometry.dispose();
     }
-    function structure(item, group) {
-      const { positions, indices } = studyStructure(item);
-      if (indices.length) addMesh(positions, indices, group);
-    }
     for (const object of model.objects) {
       const group = ({river:'terrain',terrain:'terrain',context:'context'})[object.group];
       if (group && spec.layers[group]) addMesh(object.positions, object.parts.flatMap(part => part.triangles), group);
@@ -3131,9 +3096,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         drawPodiumSurfaces(platform, 'study');
         for (const item of forms) {
           solid(item, 'study');
-          structure(item, 'study');
           const slabs = storeySlabMesh(item);
-          if (slabs.indices.length) addMesh(slabs.positions, slabs.indices, 'study');
+          for (const surface of [slabs, slabs.joins]) if (surface?.indices.length) addMesh(surface.positions, surface.indices, 'study');
         }
       }
       for (const item of spans) if (!item.error) solid(item, 'study');
@@ -3147,7 +3111,6 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     if (spec.layers.landmarks) for (const [id, config] of Object.entries(state.placed)) {
       const item = placementFor(id, config);
-      structure(item, 'landmarks');
       for (const slab of item.podiums) solid(slab, 'landmarks');
       drawPodiumSurfaces(item, 'landmarks');
       for (const slab of item.footings) solid(slab, 'landmarks');

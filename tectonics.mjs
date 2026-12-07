@@ -2,12 +2,7 @@ import * as THREE from 'three';
 import { defaultSlabStorey, maxSlabStorey, minSlabStorey } from './plan-core.mjs';
 
 export const podiumKinds = { solid: 'Plain base', layered: 'Layered podium' };
-export const screenKinds = { none: 'No screen', shade: 'Shade fins', perforated: 'Perforated panels', view: 'Viewing gaps' };
 
-const cube = [
-  [-.5,-.5,-.5], [.5,-.5,-.5], [.5,-.5,.5], [-.5,-.5,.5],
-  [-.5,.5,-.5], [.5,.5,-.5], [.5,.5,.5], [-.5,.5,.5],
-];
 const faces = [0,1,2,0,2,3,4,6,5,4,7,6,0,4,5,0,5,1,1,5,6,1,6,2,2,6,7,2,7,3,3,7,4,3,4,0];
 
 export function podiumPostSurface(posts) {
@@ -26,20 +21,18 @@ export function podiumPostSurface(posts) {
   return { positions, indices };
 }
 
-export function podiumGlazingSurface(bases, ground) {
+export function podiumGlazingSurface(panes, ground) {
   const positions = [], indices = [];
-  for (const { polygon, holes, top, grade } of bases) for (const ring of [polygon, ...holes]) {
-    for (const [i, a] of ring.entries()) {
-      const b = ring[(i + 1) % ring.length];
-      const segments = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 3.3));
-      for (let j = 0; j < segments; j++) {
-        const ends = [j / segments, (j + 1) / segments].map(at => ({ x: a.x + at * (b.x - a.x), z: a.z + at * (b.z - a.z) }));
-        const floors = ends.map(({ x, z }) => ground(x, z, grade) + .06);
-        if (top - Math.min(...floors) < .65) continue;
-        const start = positions.length / 3;
-        for (const [end, { x, z }] of ends.entries()) positions.push(x, Math.min(floors[end], top), z, x, top, z);
-        indices.push(start, start + 2, start + 1, start + 1, start + 2, start + 3);
-      }
+  for (const { a, b, floor, top, followsGround, grade } of panes) {
+    const segments = followsGround ? Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 1.4) : 1;
+    const cap = top - .045;
+    for (let j = 0; j < segments; j++) {
+      const ends = [j / segments, (j + 1) / segments].map(at => ({ x: a.x + at * (b.x - a.x), z: a.z + at * (b.z - a.z) }));
+      const floors = ends.map(({ x, z }) => followsGround ? ground(x, z, grade) + .06 : floor + .045);
+      if (cap - Math.min(...floors) < .65) continue;
+      const start = positions.length / 3;
+      for (const [end, { x, z }] of ends.entries()) positions.push(x, Math.min(floors[end], cap), z, x, cap, z);
+      indices.push(start, start + 2, start + 1, start + 1, start + 2, start + 3);
     }
   }
   return { positions, indices, glazing: true };
@@ -85,7 +78,7 @@ export function storeySlabMesh(form) {
       }
     }
   }
-  if (shell) connectSlabEdges(mesh, form, storey, projection, depth, orientation);
+  if (shell) mesh.joins = storeySlabJoins(form, storey, projection, depth, orientation);
   return mesh;
 
   function facingInterval(a, b) {
@@ -99,8 +92,7 @@ export function storeySlabMesh(form) {
     return { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t };
   }
 }
-
-function connectSlabEdges(mesh, form, storey, projection, depth, orientation) {
+function storeySlabJoins(form, storey, projection, depth, orientation) {
   let facade;
   const startsAtPodium = form.podium === 'layered';
   const firstFloor = startsAtPodium ? 1 : 2;
@@ -118,86 +110,49 @@ function connectSlabEdges(mesh, form, storey, projection, depth, orientation) {
     const limit = Math.min(...roof.map(form.roofAt)) - .14;
     if (limit >= firstFloor * storey) facade = { x, z, dx, dz, orientation, length, half, limit };
   }
-  if (!facade) return;
+  const joins = [];
+  if (!facade) return slabJoinMesh(joins);
   for (let floor = firstFloor; floor * storey <= facade.limit; floor++) {
-    appendSlabJoin(mesh, { ...facade, projection: projection - .015,
+    joins.push({ ...facade, projection: projection - .015,
       bottom: form.y + (floor - 1) * storey, top: form.y + floor * storey - depth,
       lowerProjection: floor === 1 ? 0 : projection - .015 });
   }
+  return slabJoinMesh(joins);
 }
 
 export function slabJoinMesh(joins) {
-  const mesh = { positions: [], indices: [] };
+  const mesh = { positions: [], indices: [], flatShading: false };
   for (const join of joins) appendSlabJoin(mesh, join);
   return mesh;
 }
 
+const joinStations = [0, .04, .09, .15, .23, .33, .5, .67, .77, .85, .91, .96, 1];
+const shoulder = Array.from({ length: 4 }, (_, i) => [Math.cos(i * Math.PI / 6), Math.sin(i * Math.PI / 6)]);
+const oppositeShoulder = shoulder.slice().reverse();
+const flare = distance => Math.max(0, 1 - 2 * distance) ** 3;
+
 function appendSlabJoin(mesh, { x, z, dx, dz, orientation, half, bottom, top, projection, lowerProjection = projection }) {
-  // Two slab edges bound three straight faces: the lower flare, the narrow web and the upper flare.
-  const profile = [[0, 1, lowerProjection], [.23, .31, projection * .46],
-    [.72, .36, projection * .5], [1, 1, projection]];
+  const back = -.025, waist = projection * .48;
+  const columns = 2 * shoulder.length + 2;
   const start = mesh.positions.length / 3;
-  for (const [i, [t, width, front]] of profile.entries()) {
+  for (const [i, t] of joinStations.entries()) {
+    const fromBottom = flare(t), fromTop = flare(1 - t);
     const y = bottom + (top - bottom) * t;
-    const edge = half * width;
-    for (const [s, out] of [[-edge, -.025], [-edge, front], [edge, front], [edge, -.025]]) {
+    const edge = half * (.32 + .68 * (fromBottom + fromTop));
+    const front = waist + (lowerProjection - waist) * fromBottom + (projection - waist) * fromTop;
+    const radius = Math.min(edge * .5, (front - back) * .78);
+    const profile = [[-edge, back],
+      ...shoulder.map(([across, forward]) => [-edge + radius * (1 - across), front - radius * (1 - forward)]),
+      ...oppositeShoulder.map(([across, forward]) => [edge - radius * (1 - across), front - radius * (1 - forward)]),
+      [edge, back]];
+    for (const [s, out] of profile) {
       mesh.positions.push(x + s * dx + orientation * dz * out, y, z + s * dz - orientation * dx * out);
     }
     if (i === 0) continue;
-    for (let face = 0; face < 3; face++) {
-      const a = start + (i - 1) * 4 + face, b = a + 4;
-      mesh.indices.push(a, b, a + 1, a + 1, b, b + 1);
+    for (let column = 0; column < columns - 1; column++) {
+      const a = start + (i - 1) * columns + column, b = a + columns;
+      if (orientation > 0) mesh.indices.push(a, b, a + 1, a + 1, b, b + 1);
+      else mesh.indices.push(a, a + 1, b, a + 1, b + 1, b);
     }
   }
-}
-
-export function tectonicMesh(form, pathIsClear) {
-  const { polygon, y, screen = 'none', openness = 55 } = form;
-  const mesh = { positions: [], indices: [] };
-  if (screen === 'none') return mesh;
-  const orientation = Math.sign(polygon.reduce((area, point, index) => {
-    const next = polygon[(index + 1) % polygon.length];
-    return area + point.x * next.z - next.x * point.z;
-  }, 0));
-  const edges = polygon.map((a, index) => {
-    const b = polygon[(index + 1) % polygon.length];
-    const length = Math.hypot(b.x - a.x, b.z - a.z);
-    const nx = orientation * (b.z - a.z) / length, nz = -orientation * (b.x - a.x) / length;
-    return { length, turn: -Math.atan2(b.z - a.z, b.x - a.x), point: (t, offset = 0) =>
-      ({ x: a.x + (b.x - a.x) * t + nx * offset, z: a.z + (b.z - a.z) * t + nz * offset }) };
-  }).filter(edge => edge.length >= 2.5);
-
-  function box(x, y, z, width, height, depth, rotation) {
-    if (height <= .1) return;
-    const offset = mesh.positions.length / 3;
-    for (const [a, b, c] of cube) {
-      const vertex = new THREE.Vector3(a * width, b * height, c * depth).applyQuaternion(rotation);
-      mesh.positions.push(x + vertex.x, y + vertex.y, z + vertex.z);
-    }
-    mesh.indices.push(...faces.map(index => index + offset));
-  }
-
-  const score = edge => edge.length + ([2, 5, 9].some(offset => {
-    const p = edge.point(.5, offset);
-    return !pathIsClear(p.x, p.z);
-  }) ? 25 : 0);
-  const edge = edges.slice().sort((a, b) => score(b) - score(a))[0];
-  if (!edge) return mesh;
-  const bays = Math.max(3, Math.min(12, Math.round(edge.length / 1.65)));
-  const rotation = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), edge.turn);
-  const base = y + .2;
-  const height = Math.min(4.8, form.height * .65);
-  const width = edge.length / bays * (1 - openness / 100);
-  for (let i = 0; i < bays; i++) {
-    const at = (i + .5) / bays;
-    if (screen === 'view' && Math.abs(at - .5) <= openness / 250) continue;
-    const p = edge.point(at, .05);
-    const half = (1 - openness / 100) / (2 * bays);
-    if ([edge.point(at - half, .05), p, edge.point(at + half, .05)].some(point => !pathIsClear(point.x, point.z))) continue;
-    if (screen === 'perforated') {
-      box(p.x, base + height * .16, p.z, width, height * .32, .16, rotation);
-      box(p.x, base + height * .83, p.z, width, height * .34, .16, rotation);
-    } else box(p.x, base + height * .5, p.z, width, height, screen === 'shade' ? .48 : .20, rotation);
-  }
-  return mesh;
 }

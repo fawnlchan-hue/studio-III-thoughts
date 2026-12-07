@@ -111,34 +111,36 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
     const area = areaOf(ringsOf(part));
     if (area < .06) return;
     const rims = ringsOf(part);
-    const glazedBase = config.podiumGlazing === 'blue' && followsGround;
-    const glazedInsets = glazedBase ? glazingFootprints(rims, residential) : [];
-    if (residential && tier === 0 || glazedInsets.length) {
+    const glazed = config.podiumGlazing === 'blue' && !spansPassage;
+    if (residential && tier === 0) {
       const underside = Math.max(floor, ceiling - .36);
-      if (residential && followsGround) {
+      if (followsGround) {
         posts.push(...podiumPosts(rims, underside, sample, grade));
-        for (const room of residentialInfill(rims, glazedInsets)) push(room, floor, underside, false, true);
-      }
-      for (const inset of glazedInsets) {
-        const [polygon, ...holes] = ringsOf(inset).map(ring => ring.map(xy));
-        glazing.push({ polygon, holes, top: underside, grade });
+        for (const room of residentialInfill(rims)) addBody(room, underside);
       }
       push(part, underside, ceiling, true, false, true);
       return;
     }
-    const thickness = podiumTiers > 1 ? Math.min(.38, (ceiling - floor) * .28) : 0;
+    const thickness = podiumTiers > 1 || glazed ? Math.min(.38, (ceiling - floor) * .28) : 0;
     const overhang = Math.min(.63 + 1.52 * tier / Math.max(1, podiumTiers - 1),
       residential ? Math.max(.56, podiumSpread * .37) : podiumSpread * .37);
     const waist = thickness && !spansPassage ? offset(rims, -overhang, .09) : rims;
     const body = areaOf(waist) > area * .56 ? boolean(waist, [], Clipper.ClipType.ctUnion) : [part];
     for (const shape of body) {
-      push(shape, floor, ceiling - thickness, false, followsGround);
+      addBody(shape, ceiling - thickness);
       if (residential && tier > 0 && !spansPassage) {
         const join = podiumSlabJoin(shape.outer, rims, seats, floor, ceiling - thickness, Math.min(.85, overhang * .75));
         if (join) slabJoins.push(join);
       }
     }
     if (thickness) push(part, ceiling - thickness, ceiling, true, false);
+
+    function addBody(shape, top) {
+      const { solids, panes } = glazed && top - floor >= 1
+        ? podiumWindowBays(shape) : { solids: [shape], panes: [] };
+      for (const solid of solids) push(solid, floor, top, false, followsGround);
+      for (const [a, b] of panes) glazing.push({ a, b, floor, top, tier, followsGround, grade });
+    }
 
     function push(shape, bottom, top, band, grounded, openDeck = false) {
       const height = top - bottom;
@@ -151,11 +153,10 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
   }
 }
 
-function residentialInfill(rims, glazedInsets) {
-  const envelope = glazedInsets.length ? glazedInsets.flatMap(ringsOf) : rims;
-  const firstInset = glazedInsets.length ? .45 : Math.min(2.7, Math.max(1.65, Math.sqrt(areaOf(rims)) * .095));
-  for (const inset of glazedInsets.length ? [firstInset] : [firstInset, 1.2]) {
-    const rooms = boolean(offset(envelope, -inset, .1), [], Clipper.ClipType.ctUnion)
+function residentialInfill(rims) {
+  const firstInset = Math.min(2.7, Math.max(1.65, Math.sqrt(areaOf(rims)) * .095));
+  for (const inset of [firstInset, 1.2]) {
+    const rooms = boolean(offset(rims, -inset, .1), [], Clipper.ClipType.ctUnion)
       .filter(room => usableFootprint(room, minMassingWidth));
     if (rooms.length) return rooms;
   }
@@ -184,11 +185,32 @@ function podiumSlabJoin(outline, above, below, bottom, top, projection) {
   return null;
 }
 
-function glazingFootprints(rims, residential) {
-  const insetAt = distance => boolean(offset(rims, -distance, .12), [], Clipper.ClipType.ctUnion)
-    .filter(inset => areaOf(ringsOf(inset)) >= 2);
-  const recessed = insetAt(residential ? 1.7 : .55);
-  return recessed.length ? recessed : insetAt(residential ? .65 : .28);
+function podiumWindowBays(shape) {
+  const rims = ringsOf(shape);
+  const cuts = [], panes = [];
+  const ring = shape.outer.map(xy);
+  const orientation = Math.sign(Clipper.Clipper.Area(shape.outer));
+  for (const [i, a] of ring.entries()) {
+    const b = ring[(i + 1) % ring.length];
+    const run = Math.hypot(b.x - a.x, b.z - a.z);
+    if (run < 1.85) continue;
+    const dx = (b.x - a.x) / run, dz = (b.z - a.z) / run;
+    const point = (along, inset) => ({ x: a.x + dx * along - orientation * dz * inset, z: a.z + dz * along + orientation * dx * inset });
+    const count = Math.max(1, Math.round(run / 5.2)), bay = run / count;
+    const pier = Math.min(.72, bay * .25);
+    const depth = .48;
+    for (let j = 0; j < count; j++) {
+      if (j % 4 === 3) continue;
+      const left = j * bay + pier, right = (j + 1) * bay - pier;
+      const strip = start => toPath([point(left, start), point(right, start), point(right, depth), point(left, depth)]);
+      // At a narrow return or a courtyard wall, leave solid enough for the entire recess.
+      if (difference([strip(.018)], rims).length) continue;
+      cuts.push(strip(-.02));
+      panes.push([point(left, .08), point(right, .08)]);
+    }
+  }
+  const solids = cuts.length ? difference(rims, cuts) : [shape];
+  return { solids, panes };
 }
 
 function podiumPosts(rims, top, sample, grade) {
@@ -790,8 +812,8 @@ function landscapedPodium(cell, outline, limits, exclusions, top, config, sample
   const { slabs, terraces, posts, glazing, slabJoins } = podiumSlabs(outline, terraceLimits, exclusions, top + rise,
     { ...config, terraceDirection: direction, podiumHeight: podiumTotalHeight(config) }, sample, passage);
   const forecourt = config.forecourtOutline?.length ? [toPath(config.forecourtOutline)] : [];
-  const groundOccupied = [...slabs.filter(slab => slab.grounded), ...posts, ...glazing];
-  const groundBeds = planted ? plantingAtGrade(groundBoundary, outline, [...slabs, ...glazing], [...exclusions, ...forecourt], passage, config.podiumSpread) : [];
+  const groundOccupied = [...slabs.filter(slab => slab.grounded), ...posts];
+  const groundBeds = planted ? plantingAtGrade(groundBoundary, outline, slabs, [...exclusions, ...forecourt], passage, config.podiumSpread) : [];
   return { slabs, terraces, posts, glazing, slabJoins, groundBeds, groundOccupied, passage, top: top + rise };
 }
 
@@ -971,7 +993,7 @@ export function generateMassing(cell, config, sample, palette, connect) {
     if (!hasPodium) result.builtArea += area;
     if (followsGround) basePoints.forEach((point, i) => { point.base = elevations[i] - grade - .08; });
     result.masses.push({ x, z, y, polygon: outline, holes: loops.slice(1), roofPatches, wallRings, color, faceted: true, block: true,
-      storeySlabs, podium, screen: config.screen, openness: config.openness });
+      storeySlabs, podium });
   }
   // Apply the fall after fitting the original roof so lowering one end cannot lift the entire parcel.
   const floor = Math.max(...result.masses.map(form => form.y)) + minMassingHeight + .000001 - lift;

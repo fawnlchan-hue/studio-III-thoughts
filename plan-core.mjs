@@ -150,13 +150,13 @@ export const fillDefaults = {
   height: 12, heightVariation: 16, depthProfile: 'crest', roofStyle: 'flowing', roofFlow: 60, roofTwist: 25, roofPeak: 0,
   residentialType: 'general', residentialStorey: defaultSlabStorey,
   commercialSlabs: 'none', commercialStorey: defaultSlabStorey,
-  ...podiumDefaults, screen: 'none', openness: 55, podium: 'solid',
+  ...podiumDefaults, podium: 'solid',
 };
 
 export const landmarkDefaults = {
   kind:'arena', rotation:0, scale:100, widthScale:100, depthScale:100, heightScale:100,
   x:0, z:0, ground:'terrain', baseShift:0, access:'auto', entrance:0, forecourt:7, frontage:14, connection:'',
-  ...podiumDefaults, screen:'none', openness:55,
+  ...podiumDefaults,
 };
 
 export function generateParcelRules(cell, current, random = Math.random) {
@@ -185,7 +185,7 @@ export function generateParcelRules(cell, current, random = Math.random) {
     podiumLandscape: pick(['planted', 'planted', 'paved']), podiumGround: pick(['planted', 'planted', 'off']),
     podiumGlazing: pick(['none', 'blue']), podiumAccess: pick(['network', 'network', 'manual']),
     openingWidth: number(8, 16) / 2, openingTurn: number(-45, 45), openingShift: number(-4, 4) / 2,
-    podiumClearance: number(12, 20) / 4, screen: pick(['none', 'none', 'shade', 'perforated', 'view']), openness: number(4, 15) * 5,
+    podiumClearance: number(12, 20) / 4,
   };
 }
 
