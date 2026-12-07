@@ -423,7 +423,7 @@ export function createViewport(stage, data, onSelect, {
       objects.traverse(node => {
         if (!node.isMesh) return;
         node.receiveShadow = true;
-        node.castShadow = true;
+        node.castShadow = !node.userData.glazing;
       });
       scene.add(objects);
       if (sun.castShadow) renderer.shadowMap.needsUpdate = true;

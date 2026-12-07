@@ -106,7 +106,8 @@ export const landmarks = {
 };
 
 const podiumDefaults = { podiumTiers: 3, podiumSpread: 5, podiumLandscape: 'planted',
-  podiumStorey: 3.25, podiumTerraceSide: 'approach', podiumGround: 'planted', podiumBridges: 'selected', podiumAccess: 'network', podiumClearance: 3.5,
+  podiumStorey: 3.25, podiumTerraceSide: 'approach', podiumGround: 'planted', podiumGlazing: 'none',
+  podiumBridges: 'selected', podiumAccess: 'network', podiumClearance: 3.5,
   openingWidth: 6, openingTurn: 0, openingShift: 0 };
 export const minMassingWidth = 3;
 export const minMassingHeight = 5;

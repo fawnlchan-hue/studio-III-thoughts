@@ -10,6 +10,41 @@ const cube = [
 ];
 const faces = [0,1,2,0,2,3,4,6,5,4,7,6,0,4,5,0,5,1,1,5,6,1,6,2,2,6,7,2,7,3,3,7,4,3,4,0];
 
+export function podiumPostSurface(posts) {
+  const positions = [], indices = [];
+  const profile = [[0, 1], [.53, .95], [.76, 1.25], [.91, 1.97], [1, 1 / .32]];
+  for (const { x, y, z, top, polygon } of posts) {
+    const first = positions.length / 3, sides = polygon.length;
+    for (const [t, spread] of profile) {
+      for (const point of polygon) positions.push(x + (point.x - x) * spread, y + (top - y) * t, z + (point.z - z) * spread);
+    }
+    for (let ring = 0; ring < profile.length - 1; ring++) for (let side = 0; side < sides; side++) {
+      const a = first + ring * sides + side, b = first + ring * sides + (side + 1) % sides;
+      indices.push(a, a + sides, b, b, a + sides, b + sides);
+    }
+  }
+  return { positions, indices };
+}
+
+export function podiumGlazingSurface(bases, ground) {
+  const positions = [], indices = [];
+  for (const { polygon, holes, top, grade } of bases) for (const ring of [polygon, ...holes]) {
+    for (const [i, a] of ring.entries()) {
+      const b = ring[(i + 1) % ring.length];
+      const segments = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 3.3));
+      for (let j = 0; j < segments; j++) {
+        const ends = [j / segments, (j + 1) / segments].map(at => ({ x: a.x + at * (b.x - a.x), z: a.z + at * (b.z - a.z) }));
+        const floors = ends.map(({ x, z }) => ground(x, z, grade) + .06);
+        if (top - Math.min(...floors) < .65) continue;
+        const start = positions.length / 3;
+        for (const [end, { x, z }] of ends.entries()) positions.push(x, Math.min(floors[end], top), z, x, top, z);
+        indices.push(start, start + 2, start + 1, start + 1, start + 2, start + 3);
+      }
+    }
+  }
+  return { positions, indices, glazing: true };
+}
+
 const slabProfiles = { apartments: [.24, .26], row: [.19, .23], detached: [.12, .19], shallow: [.10, .22], projecting: [.30, .3] };
 const exposedSlabFaces = faces.slice(0, -6); // The massing wall closes the inner side of the slab edge.
 

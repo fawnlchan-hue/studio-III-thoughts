@@ -6,7 +6,7 @@ import { makeAppearance, pathRoles, terrainPaint, textures, patternDefinitions, 
 import { addParkObjects, generatePark, parkDefaults, parkFeatureRing, parkLabels, parkPalette } from './parks.mjs';
 import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
-import { podiumKinds, screenKinds, storeySlabMesh, tectonicMesh } from './tectonics.mjs';
+import { podiumGlazingSurface, podiumKinds, podiumPostSurface, screenKinds, storeySlabMesh, tectonicMesh } from './tectonics.mjs';
 import { deckGroundMask, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
 import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
 import { calgaryInstant, calgaryLabel, openSolarWorker, solarPosition, solarSettings } from './solar-study.mjs';
@@ -50,6 +50,7 @@ const podiumFields = {
 const podiumLandscapeFields = {
   podiumLandscape: ['Terrace surface', { planted: 'Planting and walks', paved: 'Paved terraces' }],
   podiumGround: ['Ground landscape', { planted: 'Planted approaches', off: 'Existing ground' }],
+  podiumGlazing: ['Base glazing', { none: 'No glazing', blue: 'Soft-blue glazing' }],
   podiumAccess: ['Passage alignment', { network: 'Connect nearby paths', manual: 'Manual bearing' }],
   podiumClearance: ['Passage headroom', minPodiumHeadroom, 8, .25, ' m'],
 };
@@ -140,6 +141,7 @@ const massingFieldHints = {
   podiumTerraceSide: 'Choose which side gets the deeper terraces.',
   podiumLandscape: 'Choose planted ledges with paved walks or fully paved terraces.',
   podiumGround: 'Reserve planted space at grade along the podium and passage entrances.',
+  podiumGlazing: 'Recess soft-blue glass behind the podium edge and leave the through passages open.',
   podiumBridges: 'Join pieces where both ends fit into the buildings, with space for a 4 m wide, 3 m high connection.',
   podiumAccess: 'Find nearby paths and underpasses automatically or set the passage bearing yourself.',
   podiumClearance: 'Set the free height under a tier that bridges the passage.',
@@ -365,7 +367,7 @@ function meshDrawing(meshes) {
 const ringPath = rings => rings.map(ring => 'M' + ring.map(point => point.join(',')).join('L') + 'Z').join('');
 const massPath = rings => ringPath(rings.map(ring => ring.map(point => [point.x.toFixed(3), point.z.toFixed(3)])));
 const podiumTone = (color, tier) => '#' + new THREE.Color(color).lerp(new THREE.Color('#eee0ce'), .16 + .065 * tier).getHexString();
-const podiumPaving = '#e8dac2', podiumPlants = '#718b55', podiumGarden = '#6f905a', podiumWalk = '#d9c3a3';
+const podiumPaving = '#e8dac2', podiumPlants = '#718b55', podiumGarden = '#6f905a', podiumWalk = '#d9c3a3', podiumGlass = '#a9cce3';
 
 const validBuildingAsset = id => Object.hasOwn(landmarks, id) || /^obj-[a-f0-9-]{36}$/.test(id);
 const buildingFileName = name => name.replace(/\.obj$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 70) || 'Building';
@@ -892,7 +894,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const datum = (config.ground === 'center' || config.ground === 'recessed' ? grade : foundation)
       + config.baseShift + (config.ground === 'layered' ? config.podiumTiers * podiumStoreyHeight(config) : config.ground === 'recessed' ? -1.2 : 0);
     const placementCells = new Set([id, ...(config.siteCells ?? [])]);
-    const platform = podiumOutline.length ? buildingPodium(cell, podiumOutline, datum, { ...config, x, z, grade, color: info[1],
+    const use = config.kind === 'tower' ? 'residential' : cellUse(id);
+    const platform = podiumOutline.length ? buildingPodium(cell, podiumOutline, datum, { ...config, use, x, z, grade, color: info[1],
       highestTerrain: parcelGrades.size ? undefined : measureParcelTerrain.highest,
       groundBoundary: [...placementCells].flatMap(site => cells.get(site)?.paths ?? []), forecourtOutline: plaza }, designGround,
       (edge, direction, site) => podiumConnection(edge, direction, site, placementCells)) : null;
@@ -921,6 +924,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const entranceGrade = designGround(entrance.x, entrance.z, cell.y);
     const site = buildingSite(id, config.siteCells);
     return { id, x, z, y, grade, podiums, footings, podiumOutline, terraces: platform?.terraces ?? [], groundBeds: platform?.groundBeds ?? [], passage: platform?.passage,
+      posts: platform?.posts ?? [], glazing: platform?.glazing ?? [],
       screen:config.screen, openness:config.openness,
       entranceGrade, w, d, height, polygon, rotation, scaleVector, asset, entrance, node, plaza, pathEntry,
       fit: fits(site, polygon), podiumFits: podiums.every(tier => tier.tier !== 0 || fits(site, tier.polygon)),
@@ -1915,11 +1919,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           massing.append(feature);
         }
       }
-      function drawPodium(id, { podiums, terraces, groundBeds, bridges = [] }) {
+      function drawPodium(id, { podiums, terraces, groundBeds, posts, glazing, bridges = [] }) {
         for (const bed of groundBeds) massing.append(svg('path', { d: massPath(bed), 'fill-rule': 'evenodd', fill: podiumGarden,
           stroke: '#56804e', 'stroke-width': .32, 'data-cell': id, 'data-podium-ground': id }));
-        for (const slab of podiums) if (!slab.band) massing.append(svg('path', { d: massPath([slab.polygon, ...slab.holes]), 'fill-rule': 'evenodd',
-          fill: podiumTone(state.appearance.programs[cellUse(id)].color, slab.tier), 'stroke-linejoin': 'round', 'stroke-width': '.45',
+        for (const slab of podiums) if (!slab.band || slab.openDeck) massing.append(svg('path', { d: massPath([slab.polygon, ...slab.holes]), 'fill-rule': 'evenodd',
+          fill: slab.openDeck ? podiumPaving : podiumTone(state.appearance.programs[cellUse(id)].color, slab.tier), 'stroke-linejoin': 'round', 'stroke-width': '.45',
           'data-cell': id, 'data-podium-tier': slab.tier }));
         for (const terrace of terraces) {
           massing.append(svg('path', { d: massPath(terrace.rings), 'fill-rule': 'evenodd', fill: podiumPaving,
@@ -1927,6 +1931,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           for (const bed of terrace.beds) massing.append(svg('path', { d: massPath(bed), 'fill-rule': 'evenodd', fill: podiumPlants,
             stroke: 'none', 'data-cell': id, 'data-podium-planting': '' }));
         }
+        for (const base of glazing) massing.append(svg('path', { d: massPath([base.polygon, ...base.holes]), 'fill-rule': 'evenodd',
+          fill: podiumGlass, 'fill-opacity': .26, stroke: '#64879e', 'stroke-width': .42, 'stroke-dasharray': '1.2 .7', 'data-podium-glazing': id }));
+        for (const post of posts) if (post.tier === 0) massing.append(svg('polygon', { points: outline(post.polygon),
+          fill: podiumPaving, stroke: '#78614d', 'stroke-width': .25, 'data-podium-post': id }));
         for (const bridge of bridges) {
           const span = svg('path', { d: massPath([bridge.polygon, ...bridge.holes]), 'fill-rule': 'evenodd',
             fill: planPaint(state.appearance, 'programs', cellUse(id)), 'stroke-linejoin': 'round',
@@ -2135,8 +2143,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     for (const [id, forms] of displayed) {
       if (paths.length >= limit) break;
       const cell = cells.get(id);
-      const { podiums } = massingCache.get(id);
-      const occupied = podiums.length ? podiums.filter(slab => slab.grounded) : forms;
+      const { podiums, groundOccupied } = massingCache.get(id);
+      const occupied = podiums.length ? groundOccupied : forms;
       const passable = point => cell.inCell(point.x, point.z) && occupied.every(form => !inside(point,form.polygon) || form.holes.some(hole=>inside(point,hole)));
       for (const form of occupied) for (const loop of form.holes) {
         const center=loop.reduce((p,v)=>({x:p.x+v.x/loop.length,z:p.z+v.z/loop.length}),{x:0,z:0});
@@ -2198,7 +2206,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     return { positions, indices };
   }
 
-  function* podiumSurfaces({ terraces, groundBeds, passage, grade }, trimWalk) {
+  function* podiumSurfaces({ terraces, groundBeds, posts, glazing, passage, grade }, trimWalk) {
     const surfaceAt = (rings, height, kind, spacing) => landscapeSurface(rings.map(ring => ring.map(({ x, z }) => [x, z])), height, kind, spacing);
     for (const bed of groundBeds) {
       yield [podiumGarden, surfaceAt(bed, (x, z) => designGround(x, z, grade ?? 0) + .22, 'podium ground planting', 5)];
@@ -2207,6 +2215,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       yield [podiumPaving, surfaceAt(terrace.rings, () => terrace.y + .025, 'podium terrace')];
       for (const bed of terrace.beds) yield [podiumPlants, surfaceAt(bed, () => terrace.y + .085, 'podium planting')];
     }
+    if (posts.length) yield [podiumPaving, podiumPostSurface(posts)];
+    if (glazing.length) yield [podiumGlass, podiumGlazingSurface(glazing, designGround)];
     for (const walk of [passage, passage?.branch].filter(Boolean)) {
       const drape = (x, z) => designGround(x, z, walk.points[0].y) + podiumWalkLift - .075;
       yield [podiumWalk, trimWalk(walkwayMesh({ ...walk, drape, flare: 0 }, 'podium passage'))];
@@ -2331,14 +2341,16 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       cut: { axis: 'off', level: 0 }, edits: {}, materials,
     });
     yield;
-    function addSurface({ positions, indices, uv }, color, flatShading = false, map = null) {
+    function addSurface({ positions, indices, uv, glazing }, color, flatShading = false, map = null) {
       if (!indices.length) return;
       const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
       if (uv) geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
       geometry.setIndex(indices);
       geometry.computeVertexNormals();
-      const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color, map, side: THREE.DoubleSide, flatShading }));
-      mesh.userData = { studyGeometry: true, studyMaterial: true };
+      const material = new THREE.MeshLambertMaterial({ color, map, side: THREE.DoubleSide, flatShading,
+        ...(glazing ? { transparent: true, opacity: .62, depthWrite: false } : {}) });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.userData = { studyGeometry: true, studyMaterial: true, glazing };
       scene.add(mesh);
       return mesh;
     }
@@ -2397,10 +2409,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     };
     const plants = [];
     const surfaceMeshes = new Map();
-    function batchSurface(color, { positions, indices, uv }, map = null, x = 0, y = 0, z = 0) {
+    function batchSurface(color, { positions, indices, uv, glazing = false }, map = null, x = 0, y = 0, z = 0) {
       if (!indices.length) return;
-      const key = color + (map?.uuid ?? '');
-      if (!surfaceMeshes.has(key)) surfaceMeshes.set(key, { color, map, positions: [], indices: [], uv: map ? [] : undefined });
+      const key = color + (map?.uuid ?? '') + (glazing ? '/glass' : '');
+      if (!surfaceMeshes.has(key)) surfaceMeshes.set(key, { color, map, glazing, positions: [], indices: [], uv: map ? [] : undefined });
       const buffer = surfaceMeshes.get(key);
       const offset = buffer.positions.length / 3;
       for (let i = 0; i < positions.length; i += 3) buffer.positions.push(positions[i] + x, positions[i + 1] + y, positions[i + 2] + z);
@@ -3627,6 +3639,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     courtyards: 'whole cell central opening courtyard void', courtSize: 'area widen larger smaller scale resize',
     courtStretch: 'length elongated oval longer', courtTurn: 'angle direction orientation rotate',
     podiumLandscape: 'landscape gardens planted paving terraces', podiumGround: 'planting grade approaches trees',
+    podiumGlazing: 'blue glass transparent glazing podium facade enclosure',
     podiumBridges: 'bridge building pieces gaps link connector', podiumAccess: 'connect paths underpass network',
     podiumTiers: 'levels floor layer single storey one story low rise podium',
     podiumStorey: 'storey story slab levels floor height elevation', podiumTerraceSide: 'wider deeper direction offset asymmetric terrace',

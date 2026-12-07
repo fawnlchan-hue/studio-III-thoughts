@@ -67,6 +67,8 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
   const { x, z, grade, color, podiumHeight, podiumTiers, podiumSpread, terraceDirection } = config;
   const slabs = [];
   const terraces = [];
+  const posts = [], glazing = [];
+  const residential = config.use === 'residential';
   const opening = passage ? [passage.cut, ...(passage.branch ? [passage.branch.cut] : [])] : [];
   const contours = Array.from({ length: podiumTiers }, (_, tier) => {
     const step = podiumTiers === 1 ? 0 : tier / (podiumTiers - 1);
@@ -80,15 +82,17 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
   });
   const rise = podiumHeight / podiumTiers;
   const level = step => top - (podiumTiers - step) * rise;
+  let seats = [];
   for (let tier = 0; tier < podiumTiers; tier++) {
     const floor = level(tier);
     const ceiling = level(tier + 1);
     const belowPassage = passage && floor < passage.ceiling;
     const parts = belowPassage ? difference(contours[tier], opening) : boolean(contours[tier], [], Clipper.ClipType.ctUnion);
-    for (const part of parts) addSlab(part, floor, ceiling, tier, tier === 0);
-    if (belowPassage && ceiling > passage.ceiling + .015) {
-      for (const bridge of intersection(contours[tier], opening)) addSlab(bridge, passage.ceiling, ceiling, tier, false, true);
-    }
+    const landing = residential && tier > 0 ? offset(seats, -.29, .05) : null;
+    for (const part of parts) addSlab(part, floor, ceiling, tier, tier === 0, false, landing);
+    const spans = belowPassage && ceiling > passage.ceiling + .015 ? intersection(contours[tier], opening) : [];
+    for (const bridge of spans) addSlab(bridge, passage.ceiling, ceiling, tier, false, true);
+    seats = [...parts, ...spans].flatMap(ringsOf);
     const upper = podiumTiers === 1 ? outline : contours[tier + 1];
     if (!upper) continue;
     const ledge = difference(contours[tier], [...upper, ...(belowPassage && ceiling <= passage.ceiling ? opening : [])]);
@@ -100,28 +104,84 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
         .map(bed => ringsOf(bed).map(ring => ring.map(xy))) });
     }
   }
-  return { slabs, terraces };
+  return { slabs, terraces, posts, glazing };
 
-  function addSlab(part, floor, ceiling, tier, followsGround, spansPassage = false) {
+  function addSlab(part, floor, ceiling, tier, followsGround, spansPassage = false, landing = null) {
     const area = areaOf(ringsOf(part));
     if (area < .06) return;
-    const thickness = podiumTiers > 1 ? Math.min(.38, (ceiling - floor) * .28) : 0;
     const rims = ringsOf(part);
+    const glazedBase = config.podiumGlazing === 'blue' && followsGround;
+    const glazedInsets = glazedBase ? glazingFootprints(rims, residential) : [];
+    if (residential || glazedInsets.length) {
+      const underside = Math.max(floor, ceiling - .36);
+      if (residential && !spansPassage) posts.push(...podiumPosts(rims, landing, floor, underside, tier, sample, grade));
+      for (const inset of glazedInsets) {
+        const [polygon, ...holes] = ringsOf(inset).map(ring => ring.map(xy));
+        glazing.push({ polygon, holes, top: underside, grade });
+      }
+      push(part, underside, ceiling, true, false, true);
+      return;
+    }
+    const thickness = podiumTiers > 1 ? Math.min(.38, (ceiling - floor) * .28) : 0;
     const overhang = Math.min(.63 + 1.52 * tier / Math.max(1, podiumTiers - 1), podiumSpread * .37);
     const waist = thickness && !spansPassage ? offset(rims, -overhang, .09) : rims;
     const body = areaOf(waist) > area * .56 ? boolean(waist, [], Clipper.ClipType.ctUnion) : [part];
     for (const shape of body) push(shape, floor, ceiling - thickness, false, followsGround);
     if (thickness) push(part, ceiling - thickness, ceiling, true, false);
 
-    function push(shape, bottom, top, band, grounded) {
+    function push(shape, bottom, top, band, grounded, openDeck = false) {
       const height = top - bottom;
       const [polygon, ...holes] = ringsOf(shape).map(ring => ring.map(point => {
         const { x, z } = xy(point);
         return { x, z, base: grounded ? Math.min(0, sample(x, z, grade) - bottom - .08) : 0, roof: height };
       }));
-      slabs.push({ x, y: bottom, z, polygon, holes, height, color, faceted: true, tier, band, grounded });
+      slabs.push({ x, y: bottom, z, polygon, holes, height, color, faceted: true, tier, band, grounded, openDeck });
     }
   }
+}
+
+function glazingFootprints(rims, residential) {
+  const insetAt = distance => boolean(offset(rims, -distance, .12), [], Clipper.ClipType.ctUnion)
+    .filter(inset => areaOf(ringsOf(inset)) >= 2);
+  const recessed = insetAt(residential ? 1.7 : .55);
+  return recessed.length ? recessed : insetAt(residential ? .65 : .28);
+}
+
+function podiumPosts(rims, landing, floor, top, tier, sample, grade) {
+  let cap = Math.min(1.15, Math.max(.58, Math.sqrt(areaOf(rims)) * .075));
+  const inside = radius => {
+    const inboard = offset(rims, -radius - .12, .08);
+    return landing ? intersection(inboard, landing) : boolean(inboard, [], Clipper.ClipType.ctUnion);
+  };
+  let zones = inside(cap);
+  if (!zones.length) {
+    cap = .42;
+    zones = inside(cap);
+  }
+  const supports = [];
+  const radius = cap * .32;
+  for (const zone of zones) {
+    const rim = zone.outer.map(xy);
+    const edges = rim.map((point, i) => Math.hypot(point.x - rim[(i + 1) % rim.length].x, point.z - rim[(i + 1) % rim.length].z));
+    const perimeter = edges.reduce((sum, length) => sum + length, 0);
+    const count = Math.max(1, Math.min(10, Math.round(perimeter / 6.4)));
+    let edge = 0, start = 0;
+    for (let i = 0; i < count; i++) {
+      const station = perimeter * (i + .45) / count;
+      while (station > start + edges[edge] && edge + 1 < edges.length) start += edges[edge++];
+      const a = rim[edge], b = rim[(edge + 1) % rim.length];
+      const at = (station - start) / (edges[edge] || 1);
+      const x = a.x + at * (b.x - a.x), z = a.z + at * (b.z - a.z);
+      const y = tier ? floor : sample(x, z, grade) - .08;
+      if (top - y < .65 || supports.some(post => Math.hypot(x - post.x, z - post.z) < 2.25 * cap)) continue;
+      const polygon = Array.from({ length: 8 }, (_, corner) => {
+        const angle = Math.PI * (corner + .5) / 4;
+        return { x: x + Math.cos(angle) * radius, z: z + Math.sin(angle) * radius };
+      });
+      supports.push({ x, y, z, top, cap, polygon, holes: [], tier });
+    }
+  }
+  return supports;
 }
 
 export function layeredPodium(rings, top, config, sample) {
@@ -683,11 +743,12 @@ function landscapedPodium(cell, outline, limits, exclusions, top, config, sample
   const inner = planted && limits ? union([...offset(groundBoundary, -gardenWidth, .14), ...outline]) : [];
   const terraceLimits = inner.length ? intersection(limits, inner).flatMap(ringsOf) : limits;
   const direction = config.terraceDirection ?? terraceBearing(cell, config.podiumTerraceSide, passage);
-  const { slabs, terraces } = podiumSlabs(outline, terraceLimits, exclusions, top + rise,
+  const { slabs, terraces, posts, glazing } = podiumSlabs(outline, terraceLimits, exclusions, top + rise,
     { ...config, terraceDirection: direction, podiumHeight: config.podiumTiers * podiumStoreyHeight(config) }, sample, passage);
   const forecourt = config.forecourtOutline?.length ? [toPath(config.forecourtOutline)] : [];
-  const groundBeds = planted ? plantingAtGrade(groundBoundary, outline, slabs, [...exclusions, ...forecourt], passage, config.podiumSpread) : [];
-  return { slabs, terraces, groundBeds, passage, top: top + rise };
+  const groundOccupied = [...slabs.filter(slab => slab.grounded), ...posts.filter(post => post.tier === 0), ...glazing];
+  const groundBeds = planted ? plantingAtGrade(groundBoundary, outline, [...slabs, ...glazing], [...exclusions, ...forecourt], passage, config.podiumSpread) : [];
+  return { slabs, terraces, posts, glazing, groundBeds, groundOccupied, passage, top: top + rise };
 }
 
 function terraceBearing(cell, side, passage) {
@@ -715,7 +776,7 @@ function plantingAtGrade(boundary, outline, slabs, exclusions, passage, spread) 
 export function buildingPodium(cell, rings, top, config, sample, connect) {
   const outline = rings.map(toPath);
   const parts = boolean(outline, [], Clipper.ClipType.ctUnion);
-  if (!parts.length) return { slabs: [], terraces: [], groundBeds: [], passage: null, top };
+  if (!parts.length) return { slabs: [], terraces: [], posts: [], glazing: [], groundBeds: [], groundOccupied: [], passage: null, top };
   const footprint = boolean(offset(parts.flatMap(ringsOf), config.podiumSpread, .11), [], Clipper.ClipType.ctUnion);
   const main = footprint.reduce((largest, part) => areaOf(ringsOf(part)) > areaOf(ringsOf(largest)) ? part : largest);
   const site = buildCells({ cells: [{ id: cell.id, y: cell.y, center: [config.x, config.z],
@@ -725,7 +786,7 @@ export function buildingPodium(cell, rings, top, config, sample, connect) {
 }
 
 export function generateMassing(cell, config, sample, palette, connect) {
-  const result = { masses: [], podiums: [], terraces: [], groundBeds: [], bridges: [], passage: null, envelope: [], courtyard: null,
+  const result = { masses: [], podiums: [], terraces: [], posts: [], glazing: [], groundBeds: [], groundOccupied: [], bridges: [], passage: null, envelope: [], courtyard: null,
     availableArea: 0, builtArea: 0 };
   if (!config) return result;
   config = { ...config, split: massingSplitKind(config.split), minModuleWidth: Math.max(minMassingWidth, config.minModuleWidth ?? 6) };
@@ -834,10 +895,12 @@ export function generateMassing(cell, config, sample, palette, connect) {
     podiumTop = platform.top;
     result.podiums = platform.slabs;
     result.terraces = platform.terraces;
+    result.posts = platform.posts;
+    result.glazing = platform.glazing;
     result.groundBeds = platform.groundBeds;
+    result.groundOccupied = platform.groundOccupied;
     result.passage = platform.passage;
-    result.builtArea = result.podiums.filter(slab => slab.grounded).reduce((area, slab) =>
-      area + areaOf([slab.polygon, ...slab.holes].map(toPath)), 0);
+    result.builtArea = areaOf(union(platform.groundOccupied.flatMap(form => [form.polygon, ...form.holes].map(toPath))));
   }
   let lift = 0;
   const storeySlabs = config.use === 'residential' && config.residentialType !== 'general'
