@@ -121,6 +121,7 @@ export const maxPodiumGroundHeight = 8;
 export const massingSplits = { balanced: 'Proportional pieces', continuous: 'Single continuous form', paired: 'Paired ribbons', fan: 'Radial fan' };
 export const residentialTypes = {
   general: ['Plain residential', {}],
+  midrise: ['Mid-rise apartments', { height: 24 }],
   apartments: ['High-rise apartments', { height: 46 }],
   row: ['Stacked row housing', { height: 11 }],
   detached: ['Single-detached homes', { height: 6 }],
@@ -130,6 +131,62 @@ export const commercialSlabStyles = { none: 'Plain commercial', shallow: 'Shallo
 export const minSlabStorey = 3;
 export const maxSlabStorey = 4;
 export const defaultSlabStorey = 3.5;
+const slabProfiles = { midrise: [1.65, .24, true], apartments: [2, .26, true], row: [.19, .23, true],
+  detached: [.12, .19, true], shallow: [.10, .22], projecting: [.30, .3] };
+export function storeySlabSpec(slabs) {
+  if (!Object.hasOwn(slabProfiles, slabs?.profile)) return null;
+  const [projection, depth, shell] = slabProfiles[slabs.profile];
+  const storey = Math.min(maxSlabStorey, Math.max(minSlabStorey, slabs.height ?? defaultSlabStorey));
+  return { projection: slabs.projection ?? projection, depth, shell, storey };
+}
+
+export function facadeOrientation(polygon) {
+  return Math.sign(polygon.reduce((area, point, index) => {
+    const next = polygon[(index + 1) % polygon.length];
+    return area + point.x * next.z - next.x * point.z;
+  }, 0));
+}
+
+export function* storeySlabStrips(form, { storey, projection, depth }, singleLevel) {
+  const orientation = facadeOrientation(form.polygon);
+  const interpolate = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t });
+  function facingInterval(a, b) {
+    if (a >= 0 && b >= 0) return [0, 1];
+    if (a < 0 && b < 0) return null;
+    const crossing = a / (a - b);
+    return a < 0 ? [crossing, 1] : [0, crossing];
+  }
+  for (const ring of form.wallRings) {
+    const normals = ring.map((a, i) => {
+      const b = ring[(i + 1) % ring.length];
+      const length = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      return { x: orientation * (b.z - a.z) / length, z: orientation * (a.x - b.x) / length };
+    });
+    const corners = normals.map((next, i) => {
+      const prev = normals[(i + ring.length - 1) % ring.length];
+      const miter = projection / Math.max(.65, 1 + prev.x * next.x + prev.z * next.z);
+      return { x: ring[i].x + (prev.x + next.x) * miter, z: ring[i].z + (prev.z + next.z) * miter };
+    });
+    for (let i = 0; i < ring.length; i++) {
+      const j = (i + 1) % ring.length;
+      const a = ring[i], b = ring[j];
+      const edgeTop = Math.min(singleLevel ?? Infinity, Math.max(a.roof, b.roof) - .12);
+      for (let level = singleLevel ?? storey; level <= edgeTop; level += storey) {
+        const bottom = level - depth;
+        const belowRoof = facingInterval(a.roof - level - .12, b.roof - level - .12);
+        const aboveGround = facingInterval(bottom - (a.base ?? 0) - .10, bottom - (b.base ?? 0) - .10);
+        if (!belowRoof || !aboveGround) continue;
+        const start = Math.max(belowRoof[0], aboveGround[0]);
+        const end = Math.min(belowRoof[1], aboveGround[1]);
+        if ((end - start) * Math.hypot(b.x - a.x, b.z - a.z) < .01) continue;
+        const polygon = [interpolate(a, b, start), interpolate(corners[i], corners[j], start),
+          interpolate(corners[i], corners[j], end), interpolate(a, b, end)];
+        yield { polygon, top: form.y + level, bottom: form.y + bottom };
+      }
+    }
+  }
+}
+
 export const massingSplitKind = value => ['bands', 'staggered'].includes(value) ? 'paired' : value;
 export const podiumKind = value => ['frontage', 'columns', 'diagrid', 'plinth', 'passage'].includes(value) ? 'layered' : value;
 export const podiumStoreyHeight = values => Math.min(3.5, Math.max(3, values.podiumStorey ?? podiumDefaults.podiumStorey));

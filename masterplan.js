@@ -6,12 +6,13 @@ import { makeAppearance, pathRoles, terrainPaint, textures, patternDefinitions, 
 import { addParkObjects, generatePark, landscapeGroups, parkDefaults, parkFeatureRing, parkLabels, parkPalette } from './parks.mjs';
 import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
-import { podiumGlazingSurface, podiumKinds, podiumPostSurface, slabJoinMesh, storeySlabMesh } from './tectonics.mjs';
+import { podiumGlazingSurface, podiumKinds, podiumPostSurface, storeySlabMesh } from './tectonics.mjs';
 import { deckGroundMask, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
 import { journeyPeople, journeyPosition, journeySettings, mapJourneys, studyJourney } from './journeys.mjs';
 import { journeyFigure } from './people.mjs';
 import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
 import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
+import { physicalDimensions, physicalSettings, physicalStl, preparePhysicalModel } from './physical-model.mjs';
 import { calgaryInstant, calgaryLabel, openSolarWorker, solarPosition, solarSettings } from './solar-study.mjs';
 import {
   tiers, profiles, destinationUses, parcelUses, landmarks, fillDefaults, landmarkDefaults, generateParcelRules, meters,
@@ -94,7 +95,7 @@ const fillFields = {
   podium: ['Ground condition', podiumKinds],
   ...podiumFields,
   ...podiumLandscapeFields,
-  podiumBridges: ['Massing bridges', { selected: 'Bridge selected gaps', open: 'Keep gaps open' }],
+  podiumBridges: ['Massing extensions', { selected: 'Bridge selected gaps', open: 'Keep gaps open' }],
   ...openingControls,
 };
 const subdivisionSettings = new Set(['density', 'minModuleWidth', 'turn', 'seam']);
@@ -130,7 +131,7 @@ const massingFieldHints = {
   roofFlow: 'Increase the difference between the high and low parts of the roof.',
   roofTwist: 'Roll the roof side to side along the length of the parcel.',
   heightVariation: 'Vary roof height gradually along the parcel.',
-  residentialType: 'Choose a starting height and slab edge profile. Curved façade connections taper between successive slabs. Typical height can override the starting height.',
+  residentialType: 'Choose a starting height and slab edge profile. Mid- and high-rise apartments make room for balconies within the parcel.',
   residentialStorey: 'Set the vertical distance between successive slabs above the base or podium.',
   commercialSlabs: 'Choose the projection of the slab edges along the façade.',
   commercialStorey: 'Set the vertical distance between successive slabs above the base or podium.',
@@ -143,7 +144,7 @@ const massingFieldHints = {
   podiumLandscape: 'Choose planted ledges with paved walks or fully paved terraces.',
   podiumGround: 'Reserve planted space at grade along the podium and passage entrances.',
   podiumGlazing: 'Recess soft-blue window bays between solid walls on each podium level.',
-  podiumBridges: 'Join pieces where both ends fit into the buildings, with space for a 4 m wide, 3 m high connection.',
+  podiumBridges: 'Bridge selected gaps at shared floor levels, with aligned top and bottom slabs and an opening at least 4 m wide and 3 m high.',
   podiumAccess: 'Find nearby paths and underpasses automatically or set the passage bearing yourself.',
   podiumClearance: 'Set the free height under a tier that bridges the passage.',
   openingWidth: 'Set the clear width between the sides of the passage.',
@@ -203,6 +204,7 @@ function blankStudy(parcelRevision) {
     casinoConcept: true,
     site: { enabled: false, rules: {}, riverGradient: 0 }, programRules: {}, classifications: {}, excluded: {}, drawing: {
     title: 'West Village · Ground connections',
+    physical: physicalSettings(),
     layers: Object.fromEntries(Object.keys(drawingLayers).map(name => [name, name !== 'envelopes'])),
   } };
 }
@@ -344,7 +346,7 @@ function bindFields(container, fields, callback, live = true) {
           : name === 'residentialStorey' ? values.residentialType === 'general'
           : name === 'commercialStorey' ? values.commercialSlabs === 'none'
           : name === 'podiumGroundHeight' ? !layered || values.use !== 'residential'
-          : name === 'podiumBridges' ? !layered || values.podiumTiers === 1
+          : name === 'podiumBridges' ? !layered
           : name === 'occupancy' || Object.hasOwn(podiumLandscapeFields, name) || Object.hasOwn(podiumFields, name) ? !layered
           : Object.hasOwn(openingControls, name) ? !layered || name !== 'openingWidth' && values.podiumAccess !== 'manual'
           : values.split === 'continuous';
@@ -370,6 +372,7 @@ function meshDrawing(meshes) {
 const ringPath = rings => rings.map(ring => 'M' + ring.map(point => point.join(',')).join('L') + 'Z').join('');
 const massPath = rings => ringPath(rings.map(ring => ring.map(point => [point.x.toFixed(3), point.z.toFixed(3)])));
 const podiumTone = (color, tier) => '#' + new THREE.Color(color).lerp(new THREE.Color('#eee0ce'), .16 + .065 * tier).getHexString();
+const storeySlabTone = color => '#' + new THREE.Color(color).lerp(new THREE.Color('#eee0ce'), .55).getHexString();
 const podiumPaving = '#e8dac2', podiumPlants = '#718b55', podiumGarden = '#6f905a', podiumWalk = '#d9c3a3', podiumGlass = '#a9cce3';
 
 const validBuildingAsset = id => Object.hasOwn(landmarks, id) || /^obj-[a-f0-9-]{36}$/.test(id);
@@ -622,6 +625,7 @@ function readStudy(value, cells, legacyCenters, partition) {
     }
   }
   if (typeof value.drawing?.title === 'string') result.drawing.title = value.drawing.title.slice(0, 90);
+  result.drawing.physical = physicalSettings(value.drawing?.physical);
   for (const name of Object.keys(drawingLayers)) {
     if (typeof value.drawing?.layers?.[name] === 'boolean') result.drawing.layers[name] = value.drawing.layers[name];
   }
@@ -743,6 +747,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   let sheets;
   let sheetsLoading;
   let drawingTab = 'studio';
+  let physicalCache, physicalMeasureTimer, physicalDraft;
+  let sketchingCrop = false;
   let studioFrame, studioReady = false, designRevision = 0, lastStudioSync = '';
   let restoring = true;
   let restored = {};
@@ -933,7 +939,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const entranceGrade = designGround(entrance.x, entrance.z, cell.y);
     const site = buildingSite(id, config.siteCells);
     return { id, x, z, y, grade, podiums, footings, podiumOutline, terraces: platform?.terraces ?? [], groundBeds: platform?.groundBeds ?? [], passage: platform?.passage,
-      posts: platform?.posts ?? [], glazing: platform?.glazing ?? [], slabJoins: platform?.slabJoins ?? [],
+      posts: platform?.posts ?? [], glazing: platform?.glazing ?? [],
       entranceGrade, w, d, height, polygon, rotation, scaleVector, asset, entrance, node, plaza, pathEntry,
       fit: fits(site, polygon), podiumFits: podiums.every(tier => tier.tier !== 0 || fits(site, tier.polygon)),
       plazaFits: !plaza.length || fits(site, plaza), label: buildingName(config), color: info[1] };
@@ -1950,12 +1956,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         for (const { a, b, tier } of glazing) massing.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z,
           stroke: '#64879e', 'stroke-width': .55, 'data-podium-glazing': id, 'data-podium-glazing-tier': tier }));
         for (const post of posts) if (post.tier === 0) massing.append(svg('polygon', { points: outline(post.polygon),
-          fill: podiumPaving, stroke: '#78614d', 'stroke-width': .25, 'data-podium-post': id }));
+          fill: podiumPaving, stroke: '#78614d', 'stroke-width': .25, 'data-podium-post': id, 'data-column-storeys': post.levels }));
         for (const bridge of bridges) {
           const span = svg('path', { d: massPath([bridge.polygon, ...bridge.holes]), 'fill-rule': 'evenodd',
             fill: planPaint(state.appearance, 'programs', cellUse(id)), 'stroke-linejoin': 'round',
-            'data-cell': id, 'data-podium-bridge': id });
-          span.append(svg('title', {}, `${bridge.width.toFixed(1)} m wide × ${bridge.height.toFixed(2)} m high`));
+            'data-cell': id, 'data-podium-bridge': id, 'data-bridge-floor': bridge.floor, 'data-bridge-top-floor': bridge.topFloor });
+          span.append(svg('title', {}, `${bridge.width.toFixed(1)} m wide × ${bridge.height.toFixed(2)} m high · Floors ${bridge.floor}–${bridge.topFloor} above podium`));
           massing.append(span);
         }
       }
@@ -2106,6 +2112,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       notes.append(svg('text', { x: item.x + 13, y: item.z - 7, fill: '#49243c', 'font-size': 6, 'stroke-width': 1.6 }, item.text));
     }
     if (mode === 'building') drawBuildingSite();
+    if (physicalActive()) drawPhysicalCrop();
     if (journeysActive()) drawJourneys();
   }
 
@@ -2455,7 +2462,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     return { positions, indices };
   }
 
-  function* podiumSurfaces({ terraces, groundBeds, posts, glazing, slabJoins = [], passage, grade }, trimWalk) {
+  function* podiumSurfaces({ terraces, groundBeds, posts, glazing, passage, grade }, trimWalk) {
     const surfaceAt = (rings, height, kind, spacing) => landscapeSurface(rings.map(ring => ring.map(({ x, z }) => [x, z])), height, kind, spacing);
     for (const bed of groundBeds) {
       yield [podiumGarden, surfaceAt(bed, (x, z) => designGround(x, z, grade ?? 0) + .22, 'podium ground planting', 5)];
@@ -2465,7 +2472,6 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       for (const bed of terrace.beds) yield [podiumPlants, surfaceAt(bed, () => terrace.y + .085, 'podium planting')];
     }
     if (posts.length) yield [podiumPaving, podiumPostSurface(posts)];
-    if (slabJoins.length) yield [podiumPaving, slabJoinMesh(slabJoins)];
     if (glazing.length) yield [podiumGlass, podiumGlazingSurface(glazing, designGround)];
     for (const walk of [passage, passage?.branch].filter(Boolean)) {
       const drape = (x, z) => designGround(x, z, walk.points[0].y) + podiumWalkLift - .075;
@@ -2671,7 +2677,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         if (!geometry) continue;
         const mesh = { positions: geometry.getAttribute('position').array, indices: geometry.index.array,
           uv: geometry.getAttribute('uv').array, renderRole: program ?? 'detail' };
-        const color = program ? style.color : slab.band ? podiumPaving : podiumTone(style.color, slab.tier);
+        const color = program ? slab.band ? storeySlabTone(style.color) : style.color
+          : slab.band ? podiumPaving : podiumTone(style.color, slab.tier);
         batchSurface(color, mesh,
           slab.band ? null : textureFor(style), slab.x, slab.y, slab.z);
         geometry.dispose();
@@ -2680,7 +2687,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     let trimWalk;
     const addPodium = (platform, style, program) => {
       addPodiumSlabs(platform.podiums, style);
-      if (platform.bridges?.length) addPodiumSlabs(platform.bridges, style, program);
+      if (platform.bridges?.length) addPodiumSlabs(platform.bridges.flatMap(bridge => [bridge, ...bridge.caps]), style, program);
       if (platform.passage) trimWalk ??= trimPodiumWalks(shownDecks, visible('network') && !decks.length,
         studyPaths.map(({ strip }) => strip).filter(Boolean));
       for (const [color, surface] of podiumSurfaces(platform, trimWalk)) {
@@ -2700,7 +2707,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         for (const form of forms) {
           addSoftMass(form, scene, style, program);
           if (form.storeySlabs) {
-            const color = '#' + new THREE.Color(style.color).lerp(new THREE.Color('#eee0ce'), .55).getHexString();
+            const color = storeySlabTone(style.color);
             const slabs = storeySlabMesh(form);
             batchSurface(color, slabs);
             if (slabs.joins) batchSurface(color, slabs.joins);
@@ -2899,6 +2906,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   }
 
   function renderDesign() {
+    physicalCache = null;
     solarModelSent = false;
     solarKey = '';
     solarResults = null;
@@ -2914,6 +2922,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     rebuild3D();
     if (solarActive()) updateSolar();
     if (mode === 'drawing' && drawingTab === 'sheets') sheets?.project();
+    if (physicalActive()) updatePhysicalControls();
     $('apply-tier').disabled = $('delete-edge').disabled = edgeSelection === null || !state.edges[edgeSelection];
     const tight = [...cells.keys()].filter(id => hasMassing(id) && !displayed.has(id) && !displayedParks.has(id)).length;
     $('park-legend').hidden = !displayedParks.size;
@@ -2935,7 +2944,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (next === '3d') cancelMergePick();
     $('view-notice').hidden = true;
     view = next;
-    $('plan-stage').hidden = view === '3d' ? Boolean(currentGroup) : mode === 'drawing' && drawingTab !== 'diagram';
+    $('plan-stage').hidden = view === '3d' ? Boolean(currentGroup) : mode === 'drawing' && !['diagram', 'physical'].includes(drawingTab);
     $('stage').hidden = view !== '3d' || !currentGroup;
     $('model-layers').hidden = view !== '3d';
     $('quick-render').hidden = view !== '3d';
@@ -3022,6 +3031,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const result = [];
     let trimWalk;
     function drawPodiumSurfaces(platform, group) {
+      if (spec.physical) {
+        if (platform.posts.length) {
+          const { positions, indices } = podiumPostSurface(platform.posts, true);
+          addMesh(positions, indices, group);
+        }
+        return;
+      }
       if (platform.passage) trimWalk ??= trimPodiumWalks(spec.layers.network ? decks : [], spec.layers.network && !decks.length);
       for (const [, surface] of podiumSurfaces(platform, trimWalk)) addMesh(surface.positions, surface.indices, group);
     }
@@ -3092,16 +3108,21 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       for (const [id, forms] of displayed) {
         const platform = massingCache.get(id);
         for (const slab of platform.podiums) solid(slab, 'study');
-        for (const bridge of platform.bridges) solid(bridge, 'study');
+        for (const bridge of platform.bridges) {
+          solid(bridge, 'study');
+          for (const slab of bridge.caps) solid(slab, 'study');
+        }
         drawPodiumSurfaces(platform, 'study');
         for (const item of forms) {
           solid(item, 'study');
           const slabs = storeySlabMesh(item);
-          for (const surface of [slabs, slabs.joins]) if (surface?.indices.length) addMesh(surface.positions, surface.indices, 'study');
+          for (const surface of [slabs, spec.physical ? null : slabs.joins]) {
+            if (surface?.indices.length) addMesh(surface.positions, surface.indices, 'study');
+          }
         }
       }
       for (const item of spans) if (!item.error) solid(item, 'study');
-      for (const park of displayedParks.values()) {
+      for (const park of spec.physical ? [] : displayedParks.values()) {
         if (!spec.layers.terrain) addMesh(park.surface.positions, park.surface.indices, 'study');
         for (const part of [...park.structures, ...park.steps]) addMesh(part.positions, part.indices, 'study');
         for (const finish of park.finishes) if (finish.kind === 'paving' || finish.kind === 'court' || finish.kind === 'planting') {
@@ -3178,18 +3199,23 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     drawingTab = tab;
     const sheet = mode === 'drawing' && tab === 'sheets';
     const studio = mode === 'drawing' && tab === 'studio';
+    const physical = physicalActive();
+    if (!physical) setPhysicalSketch(false);
     $('sheet-stage').hidden = $('sheet-controls').hidden = !sheet;
+    $('physical-tools').hidden = !physical;
     $('studio-stage').hidden = !studio;
     $('draw-tools').hidden = mode !== 'drawing' || studio;
-    $('diagram-controls').hidden = sheet || studio;
+    $('diagram-controls').hidden = sheet || studio || physical;
     $('map-framing').hidden = sheet || studio;
     $('sync-studio').hidden = !studio;
     $('map-footer').hidden = studio;
     document.querySelector('.plan-workspace').classList.toggle('studio-open', studio);
     $('plan-stage').hidden = sheet || studio || (view === '3d' && Boolean(currentGroup));
-    $('plan-view').setAttribute('aria-pressed', !sheet && !studio && view === 'plan');
+    $('plan-view').setAttribute('aria-pressed', !sheet && !studio && !physical && view === 'plan');
     $('open-sheets').setAttribute('aria-pressed', sheet);
     $('open-studio').setAttribute('aria-pressed', studio);
+    $('open-physical').setAttribute('aria-pressed', physical);
+    if (physical) updatePhysicalControls();
     if (studio) {
       if (!studioFrame) {
         studioFrame = document.createElement('iframe');
@@ -3207,8 +3233,117 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         .catch(error => { $('sheet-controls').textContent = error.message; sheetsLoading = null; });
     }
     instruction();
+    draw();
     saveWorkspace();
   }
+
+  function physicalActive() {
+    return mode === 'drawing' && drawingTab === 'physical';
+  }
+
+  function physicalCrop() {
+    return state.drawing.physical.crop ?? frames.project;
+  }
+
+  function drawPhysicalCrop() {
+    map.querySelector('[data-physical-overlay]')?.remove();
+    const crop = physicalDraft ?? physicalCrop();
+    const [x, z, width, depth] = crop;
+    const layer = svg('g', { 'data-physical-overlay': '', 'pointer-events': 'none' });
+    layer.append(svg('path', { d: `M-30000,-30000H30000V30000H-30000ZM${x},${z}h${width}v${depth}h${-width}Z`,
+      'fill-rule': 'evenodd', fill: '#292138', 'fill-opacity': .35 }));
+    layer.append(svg('rect', { x, y: z, width, height: depth, fill: 'none', stroke: '#ffce74',
+      'stroke-width': 2.5, 'vector-effect': 'non-scaling-stroke', 'data-physical-crop': '' }));
+    map.append(layer);
+  }
+
+  const physicalCropFields = ['x', 'z', 'width', 'depth'];
+  function updatePhysicalControls() {
+    const settings = state.drawing.physical;
+    const crop = physicalCrop();
+    for (const field of ['scale', 'base']) $('physical-' + field).value = settings[field];
+    for (const field of ['terrain', 'context', 'network']) $('physical-' + field).checked = settings[field];
+    for (const [i, field] of physicalCropFields.entries()) $('physical-' + field).value = crop[i].toFixed(2);
+    drawPhysicalCrop();
+    showPhysicalDimensions(physicalCache?.model);
+    clearTimeout(physicalMeasureTimer);
+    physicalMeasureTimer = setTimeout(() => {
+      if (!physicalActive() || physicalDraft) return;
+      try { showPhysicalDimensions(measurePhysicalModel()); }
+      catch (error) { $('physical-status').textContent = 'The crop could not be measured.'; console.error(error); }
+    }, 80);
+  }
+
+  function measurePhysicalModel() {
+    const { context, network, terrain } = state.drawing.physical;
+    const crop = physicalCrop();
+    const key = JSON.stringify([crop, context, network, terrain]);
+    if (physicalCache?.key === key) return physicalCache.model;
+    const geometry = drawingSnapshot({ scope: 'site', physical: true, layers: { study: true, landmarks: true, context, network } });
+    const datum = sample(crop[0] + crop[2] / 2, crop[1] + crop[3] / 2, -10);
+    const model = preparePhysicalModel(geometry, crop, terrain ? (x, z) => designGround(x, z, datum) : null);
+    physicalCache = { key, model };
+    return model;
+  }
+
+  function showPhysicalDimensions(model) {
+    const settings = state.drawing.physical;
+    const crop = physicalDraft ?? physicalCrop();
+    const dims = physicalDimensions(model ?? { crop, low: 0, high: NaN }, settings);
+    $('physical-print-heading').textContent = '1:' + settings.scale + ' (mm)';
+    for (const [i, meters] of dims.site.entries()) {
+      $('physical-real-' + i).textContent = Number.isFinite(meters) ? meters.toFixed(2) : '…';
+      $('physical-print-' + i).textContent = Number.isFinite(dims.print[i]) ? dims.print[i].toFixed(1) : '…';
+    }
+  }
+
+  function setPhysicalSketch(enabled) {
+    sketchingCrop = enabled;
+    physicalDraft = undefined;
+    $('physical-sketch').setAttribute('aria-pressed', enabled);
+    if (physicalActive()) { drawPhysicalCrop(); instruction(); }
+  }
+
+  function changePhysical(change) {
+    state.drawing.physical = physicalSettings({ ...state.drawing.physical, ...change });
+    if ('crop' in change || ['terrain', 'network', 'context'].some(name => name in change)) physicalCache = null;
+    $('physical-status').textContent = '';
+    updatePhysicalControls();
+    stash();
+  }
+
+  for (const field of ['scale', 'base', 'terrain', 'context', 'network']) $('physical-' + field).addEventListener('change', event => {
+    const input = event.target;
+    if (input.type === 'number' && !Number.isFinite(input.valueAsNumber)) { updatePhysicalControls(); return; }
+    changePhysical({ [field]: input.type === 'checkbox' ? input.checked : input.valueAsNumber });
+  });
+  physicalCropFields.forEach((field, i) => $('physical-' + field).addEventListener('change', event => {
+    if (!Number.isFinite(event.target.valueAsNumber)) { updatePhysicalControls(); return; }
+    const crop = physicalCrop().slice();
+    crop[i] = event.target.valueAsNumber;
+    changePhysical({ crop });
+  }));
+  $('physical-sketch').addEventListener('click', () => setPhysicalSketch(!sketchingCrop));
+  for (const name of ['project', 'site']) $('physical-' + name).addEventListener('click', () => {
+    setPhysicalSketch(false);
+    changePhysical({ crop: frames[name] });
+    setFrame(name);
+  });
+  $('physical-export').addEventListener('click', async () => {
+    $('physical-export').disabled = true;
+    $('physical-status').textContent = 'Preparing the cropped STL…';
+    try {
+      await yieldToBrowser();
+      const settings = state.drawing.physical;
+      const model = measurePhysicalModel();
+      showPhysicalDimensions(model);
+      download(physicalStl(model, settings), 'model/stl', 'west-village-1to' + settings.scale + '.stl');
+      $('physical-status').textContent = 'Scaled STL downloaded.';
+    } catch (error) {
+      console.error(error);
+      $('physical-status').textContent = 'The cropped STL could not be prepared.';
+    } finally { $('physical-export').disabled = false; }
+  });
 
   function setFrame(name) {
     frame = [...frames[name]];
@@ -3230,7 +3365,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   function instruction() {
     $('instruction').textContent = buildingPicker ? 'Click cells to add or remove them. Gold cells belong to the site.'
       : pickingMerge ? 'Select a highlighted neighbor. Escape cancels.' : mode === 'drawing'
-      ? drawingTab === 'sheets' ? 'Drag to position the drawing on the sheet.' : addingNote ? 'Click to anchor the callout.' : 'Plan diagram · zoom or drag to compose.'
+      ? drawingTab === 'sheets' ? 'Drag to position the drawing on the sheet.'
+        : physicalActive() ? sketchingCrop ? 'Drag across the plan to set the model crop.' : 'Zoom or pan the plan. Use Draw crop to change the model extent.'
+        : addingNote ? 'Click to anchor the callout.' : 'Plan diagram · zoom or drag to compose.'
       : mode === 'building' ? 'Place a major building or click an existing building to edit it.' : tool === 'network'
         ? tracing ? 'Trace points or click an existing junction. Escape ends the path.' : 'Trace a path or choose a junction to edit.'
         : 'Click or select a parcel to start. Drag to pan.';
@@ -3534,6 +3671,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('model-view').hidden = mode === 'drawing';
     $('open-sheets').hidden = mode !== 'drawing';
     $('open-studio').hidden = mode !== 'drawing';
+    $('open-physical').hidden = mode !== 'drawing';
     $('design-tools').hidden = mode !== 'development';
     $('building-panel').hidden = mode !== 'building';
     $('plan-view').textContent = mode === 'drawing' ? 'Plan diagram' : 'Plan';
@@ -3557,6 +3695,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   });
   $('open-sheets').addEventListener('click', () => showDrawingTab('sheets'));
   $('open-studio').addEventListener('click', () => showDrawingTab('studio'));
+  $('open-physical').addEventListener('click', () => showDrawingTab('physical'));
   $('sync-studio').addEventListener('click', () => syncStudio(true));
   $('edit-building').addEventListener('click', () => document.querySelector('[data-mode="building"]').click());
   $('model-view').addEventListener('click', () => setView('3d'));
@@ -3657,7 +3796,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   let gesture;
   map.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.button !== 0) return;
-    gesture = { x: event.clientX, y: event.clientY, frame: [...frame], scale: map.getScreenCTM().a, target: event.target, moved: false };
+    gesture = { x: event.clientX, y: event.clientY, frame: [...frame], scale: map.getScreenCTM().a, target: event.target, moved: false,
+      cropStart: sketchingCrop && physicalActive() ? planPoint(event) : null };
     map.setPointerCapture(event.pointerId);
   });
   map.addEventListener('pointermove', event => {
@@ -3665,14 +3805,27 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
     if (Math.hypot(dx, dy) < 4 && !gesture.moved) return;
     gesture.moved = true;
+    if (gesture.cropStart) {
+      const start = gesture.cropStart, end = planPoint(event);
+      physicalDraft = [Math.min(start.x, end.x), Math.min(start.z, end.z),
+        Math.max(1, Math.abs(end.x - start.x)), Math.max(1, Math.abs(end.z - start.z))];
+      drawPhysicalCrop();
+      showPhysicalDimensions();
+      return;
+    }
     frame[0] = gesture.frame[0] - dx / gesture.scale;
     frame[1] = gesture.frame[1] - dy / gesture.scale;
     updateFrame();
   });
   map.addEventListener('pointerup', event => {
     if (!gesture) return;
-    const { target, moved } = gesture;
+    const { target, moved, cropStart } = gesture;
     gesture = null;
+    if (cropStart) {
+      const crop = physicalDraft?.map(value => Math.round(value * 100) / 100);
+      if (crop) { setPhysicalSketch(false); changePhysical({ crop }); }
+      return;
+    }
     if (moved) return;
     if (buildingPicker) {
       const id = target.closest('[data-site-target]')?.dataset.siteTarget;
@@ -3736,7 +3889,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       updateNodes();
     }
   });
-  map.addEventListener('pointercancel', () => { gesture = null; });
+  map.addEventListener('pointercancel', () => {
+    if (gesture?.cropStart) { setPhysicalSketch(false); updatePhysicalControls(); }
+    gesture = null;
+  });
   map.addEventListener('keydown', event => {
     if (!['Enter', ' '].includes(event.key)) return;
     const siteId = event.target.closest('[data-site-target]')?.dataset.siteTarget;
@@ -4168,7 +4324,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   renderDesign();
   document.querySelector('[data-tool="' + (['parcels', 'rules', 'network', 'journeys', 'appearance', 'sun'].includes(restored.tool) ? restored.tool : 'parcels') + '"]').click();
   const entry = new URLSearchParams(location.search);
-  drawingTab = ['diagram','sheets','studio'].includes(restored.drawingTab) ? restored.drawingTab : 'studio';
+  const drawingTabs = ['diagram', 'sheets', 'studio', 'physical'];
+  drawingTab = drawingTabs.includes(entry.get('tab')) ? entry.get('tab')
+    : drawingTabs.includes(restored.drawingTab) ? restored.drawingTab : 'studio';
   if (entry.get('view') !== 'plan') {
     if (entry.get('mode') === 'drawing' || (entry.get('view') !== '3d' && restored.mode === 'drawing')) document.querySelector('[data-mode="drawing"]').click();
     else if (entry.get('mode') === 'building' || restored.mode === 'building') document.querySelector('[data-mode="building"]').click();

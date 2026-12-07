@@ -39,6 +39,7 @@
           <button id="quick-render" hidden disabled>Quick Render</button>
           <button id="open-sheets" aria-pressed="false" hidden>Quick sheets</button>
           <button id="open-studio" aria-pressed="false" hidden>Drawing Studio</button>
+          <button id="open-physical" aria-pressed="false" hidden>Physical model</button>
           <button id="sync-studio" hidden>Sync design</button>
         </div>
         <div class="views" id="map-framing" aria-label="Framing">
@@ -254,6 +255,39 @@
     </aside>
     <aside id="draw-tools" class="plan-tools" aria-label="Drawing tools" hidden>
       <div id="sheet-controls" hidden></div>
+      <section id="physical-tools" hidden>
+        <h2>Physical massing model</h2>
+        <div class="physical-inputs">
+          <div><label for="physical-scale">Scale denominator</label><input id="physical-scale" type="number" min="10" max="20000" step="1" list="physical-scales"></div>
+          <div><label for="physical-base">Base thickness (mm)</label><input id="physical-base" type="number" min="1" max="30" step=".5"></div>
+        </div>
+        <datalist id="physical-scales"><option value="100"><option value="200"><option value="250"><option value="500"><option value="1000"><option value="2000"></datalist>
+        <div class="actions"><button id="physical-sketch" aria-pressed="false">Draw crop</button><button id="physical-project">Project crop</button><button id="physical-site">Full site</button></div>
+        <details>
+          <summary>Crop dimensions and position</summary>
+          <div class="physical-inputs">
+            <div><label for="physical-width">Width (m)</label><input id="physical-width" type="number" min="1" max="5000" step=".01"></div>
+            <div><label for="physical-depth">Depth (m)</label><input id="physical-depth" type="number" min="1" max="5000" step=".01"></div>
+            <div><label for="physical-x">Left X (m)</label><input id="physical-x" type="number" step=".01"></div>
+            <div><label for="physical-z">Top Z (m)</label><input id="physical-z" type="number" step=".01"></div>
+          </div>
+        </details>
+        <label class="check"><input id="physical-terrain" type="checkbox" checked> Terrain relief</label>
+        <label class="check"><input id="physical-context" type="checkbox" checked> Existing buildings</label>
+        <label class="check"><input id="physical-network" type="checkbox"> Network decks</label>
+        <table id="physical-dimensions">
+          <caption>Dimensions</caption>
+          <thead><tr><th scope="col">Axis</th><th scope="col">Site (m)</th><th id="physical-print-heading" scope="col">1:500 (mm)</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Width</th><td id="physical-real-0"></td><td id="physical-print-0"></td></tr>
+            <tr><th scope="row">Depth</th><td id="physical-real-1"></td><td id="physical-print-1"></td></tr>
+            <tr><th scope="row">Height</th><td id="physical-real-2"></td><td id="physical-print-2"></td></tr>
+          </tbody>
+        </table>
+        <p class="hint">Model height includes the base. The STL uses millimetres.</p>
+        <div class="actions"><button id="physical-export" class="primary">Download scaled STL</button></div>
+        <p id="physical-status" class="hint" role="status"></p>
+      </section>
       <div id="diagram-controls">
       <h2>Presentation plan</h2><div id="drawing-layers"></div>
       <label for="sheet-title">Drawing title</label><input id="sheet-title" type="text" maxlength="90">

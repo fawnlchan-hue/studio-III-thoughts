@@ -24,6 +24,7 @@ const files = {
   '/tectonics.mjs': 'tectonics.mjs',
   '/network-decks.mjs': 'network-decks.mjs',
   '/journeys.mjs': 'journeys.mjs',
+  '/physical-model.mjs': 'physical-model.mjs',
   '/casino-study.mjs': 'casino-study.mjs',
   '/parcel-migration.mjs': 'parcel-migration.mjs',
   '/vendor/clipper.mjs': 'vendor/clipper.mjs',

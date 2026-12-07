@@ -48,6 +48,12 @@
 .plan-workspace.studio-open .map-panel { position:relative; top:auto; border:0; }
 @media(max-width:740px){ #studio-stage iframe { min-height:580px; } }
 #sheet-controls input[type=number], #sheet-controls input[type=color] { width:100%; padding:5px; }
+.physical-inputs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:10px; }
+.physical-inputs input { box-sizing:border-box; width:100%; min-height:34px; border:1px solid #c9c1c5; border-radius:4px; background:#fffdfa; font:inherit; padding:4px 6px; }
+#physical-dimensions { width:100%; margin-top:14px; border-collapse:collapse; font-size:.86rem; font-variant-numeric:tabular-nums; }
+#physical-dimensions caption { text-align:left; font-weight:650; }
+#physical-dimensions :is(th,td) { padding:6px 4px; border-bottom:1px solid var(--line); text-align:right; }
+#physical-dimensions th:first-child { text-align:left; }
 #appearance-color { width:100%; min-height:37px; padding:4px; border:1px solid var(--line); background:#fffdfa; }
 @media (max-width:740px) { #sheet-stage { height:clamp(175px,37svh,330px); min-height:0; } }
 .selection-marker { position:absolute; z-index:1; top:12px; left:12px; display:flex; align-items:center; flex-wrap:wrap; gap:7px 10px; max-width:calc(100% - 24px); padding:6px 8px; border:1px solid #8b5c7d; border-radius:4px; background:#fffafa; color:#382238; font-size:.875rem; }
