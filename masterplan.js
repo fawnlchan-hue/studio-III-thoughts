@@ -7,7 +7,7 @@ import { addParkObjects, generatePark, parkDefaults, parkFeatureRing, parkLabels
 import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
 import { podiumKinds, screenKinds, storeySlabMesh, tectonicMesh } from './tectonics.mjs';
-import { deckGroundContact, thickenDeck } from './network-decks.mjs';
+import { deckGroundMask, thickenDeck } from './network-decks.mjs';
 import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
 import { calgaryInstant, calgaryLabel, openSolarWorker, solarPosition, solarSettings } from './solar-study.mjs';
 import {
@@ -747,6 +747,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   const retiredGeometry = new Set();
   const deckGeometry = new Map();
   const deckContacts = new Map();
+  let measureDeckContact;
   let mergeDraft = { ...mergeDefaults };
   let activeMerge = null;
   let mergeRun = 0;
@@ -2259,10 +2260,15 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       const { min, max } = view3D.bounds;
       groundPaint ??= terrainPaint([min.x, min.z, max.x, max.z], terrainColor);
       if (key !== groundPaintKey) {
-        const contacts = shownDecks.map(layer => {
-          if (!deckContacts.has(layer.tier)) deckContacts.set(layer.tier, deckGroundContact(layer, sample));
-          return deckContacts.get(layer.tier);
-        });
+        const contacts = [];
+        for (const layer of shownDecks) {
+          measureDeckContact ??= deckGroundMask(terrainObjects);
+          if (!deckContacts.has(layer.tier)) {
+            deckContacts.set(layer.tier, measureDeckContact(layer));
+            yield;
+          }
+          contacts.push(deckContacts.get(layer.tier));
+        }
         const planting = parks.flatMap(park => [
           { rings: park.cell.rings, color: parkPalette.grass },
           ...park.features.filter(item => item.kind === 'planting').map(item => ({ rings: [parkFeatureRing(item)], color: parkPalette.planting })),
