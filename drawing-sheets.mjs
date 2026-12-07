@@ -8,14 +8,14 @@ const paperLabels = {letter:'Letter · 8.5 × 11 in',tabloid:'Tabloid · 11 × 1
 const metricScales = [1,2,5,10,20,25,50,75,100,125,150,200,250,300,400,500,750,1000,1250,1500,2000,2500,5000,10000];
 const archScales = [[384,'1/32'],[192,'1/16'],[128,'3/32'],[96,'1/8'],[64,'3/16'],[48,'1/4'],[32,'3/8'],[24,'1/2'],[16,'3/4'],[12,'1'],[8,'1 1/2'],[4,'3']];
 export const sheetLayers = {
-  study:'Generated masses & merges', landmarks:'Landmark models', massing:'Maya massing', detail:'Maya details',
+  study:'Generated masses & merges', landmarks:'Landmark models',
   parcels:'Colored cell boundaries', network:'Source paths', routes:'Study routes', terrain:'Terrain & river', context:'Existing buildings',
 };
 const defaults={
   view:'plan', side:'south', scope:'project', paper:'A3', orientation:'landscape', scale:'fit', customScale:200,
   cut:0, planCut:false, occlusion:true, hidden:false, poche:'solid',
   edge:.18, outline:.36, cutPen:.55, pen:'#352337', cutInk:'#57384d', panX:0, panY:0,
-  title:'West Village', number:'A-01', layers:{study:true,landmarks:true,massing:true,detail:true,parcels:true,network:true,routes:true},
+  title:'West Village', number:'A-01', layers:{study:true,landmarks:true,parcels:true,network:true,routes:true},
 };
 const choices={
   view:{plan:'Plan',section:'Section',elevation:'Elevation',axo:'Axonometric'},

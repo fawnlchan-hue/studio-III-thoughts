@@ -4,8 +4,7 @@ import { createViewport, groups } from './model-view.mjs';
 import { blockFaces, buildCells, buildingPodium, generateMassing, layeredPodium, projectedFootprint, pathOracle, mergeAcrossPath, mergeDefaults } from './cell-massing.mjs';
 import { makeAppearance, pathRoles, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
 import { addParkObjects, generatePark, parkDefaults, parkFeatureRing, parkLabels, parkPalette, parkPlanSymbols, parkSurfaces, parkThemes } from './parks.mjs';
-import { landscapeSurface, parkPassages, trailDistance, walkwayMesh } from './park-landscape.mjs';
-import { deckGround, deckGroundPalette } from './network-ground.mjs';
+import { landscapeSurface, parkPassages, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
 import { podiumKinds, screenKinds, tectonicMesh } from './tectonics.mjs';
 import { thickenDeck } from './network-decks.mjs';
@@ -184,13 +183,11 @@ const sceneLayers = [
   ['show-activity', 'activity', 'People & animals'],
   ['show-terrain', 'terrain', 'Terrain'], ['show-river', 'river', 'River'],
   ['show-context', 'context', 'Existing buildings'], ['show-cells', 'parcels', 'Colored cells'],
-  ['show-guide', 'network', 'Network decks'], ['show-source-massing', 'massing', 'Maya massing'],
-  ['show-deck-ground', 'deckGround', 'Deck supports & grading'],
-  ['show-details', 'detail', 'Maya building details'], ['show-figures', 'figures', 'Scale figures'],
+  ['show-guide', 'network', 'Network decks'],
   ['show-generated', 'generated', 'Study massing & landmarks'], ['show-routes', 'routes', 'Study routes'],
   ['show-fauna', 'fauna', 'Fauna'], ['show-people', 'people', 'People & bikes'],
 ];
-const activityLayers = new Set(['figures', 'people', 'fauna']);
+const activityLayers = new Set(['people', 'fauna']);
 const readSceneLayers = source => Object.fromEntries(sceneLayers.map(([, key]) => [key, source?.[key] !== false]));
 
 function blankStudy(parcelRevision) {
@@ -725,7 +722,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   try { restored = JSON.parse(localStorage.getItem(key + '.workspace')) ?? {}; } catch {}
   let displayed = new Map();
   let displayedParks = new Map();
-  let parkLinks = [], parkLinkKey = '', parkNetworkKey = '', grounding;
+  let parkLinks = [], parkLinkKey = '', parkNetworkKey = '';
   let graph = buildLayeredNetwork(state, sample);
   const massingCache = new Map();
   const parkCache = new Map();
@@ -784,6 +781,15 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   const boundary = [...cells.values()].reduce(([a, b, c, d], { box }) => [Math.min(a, box[0]), Math.min(b, box[1]), Math.max(c, box[2]), Math.max(d, box[3])], [Infinity, Infinity, -Infinity, -Infinity]);
   const frames = { site: [boundary[0] - 80, boundary[1] - 95, boundary[2] - boundary[0] + 160, boundary[3] - boundary[1] + 185], project: [-465, -65, 365, 300] };
+  const [xProject, zProject, projectWidth, projectDepth] = frames.project;
+  const projectGrades = [...cells.values()]
+    .filter(({ center: { x, z } }) => x >= xProject && x <= xProject + projectWidth && z >= zProject && z <= zProject + projectDepth)
+    .map(cell => cell.y);
+  projectGrades.push(sample(xProject + projectWidth / 2, zProject + projectDepth / 2, 0));
+  const projectBounds = new THREE.Box3(
+    new THREE.Vector3(xProject, Math.min(...projectGrades), zProject),
+    new THREE.Vector3(xProject + projectWidth, Math.max(...projectGrades) + fillDefaults.height, zProject + projectDepth),
+  );
   let frame = [...frames.project];
   const workspaceInputs = ['rule-scope', 'ground-tier', 'tier', 'profile', 'junction', 'from', 'to',
     'transfer-from', 'transfer-to', 'transfer-kind', 'note', 'destination', 'destination-use',
@@ -1514,48 +1520,6 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     const landings = [...parcelGrades.values()].reduce((count, grade) => count + grade.entries.length, 0);
     $('grading-info').textContent = enabled ? parcelGrades.size + ' graded parcels · ' + landings + ' walkway landings' : 'Showing the imported terrain.';
-  }
-
-  function terrainConnections() {
-    const accesses = state.context3D.generated ? podiumAccessPaths() : [];
-    const key = gradingRevision + ':' + parkNetworkKey + parkLinkKey + ':' + JSON.stringify(accesses.map(pass => [pass.width, pass.points]));
-    if (grounding?.key === key) return grounding;
-    const landings = [...parcelGrades.values()].flatMap(grade => grade.entries.map(entry => ({ ...entry, width: 2 })));
-    const paths = [...accesses, ...parkLinks, ...landings, ...[...displayedParks.values()].flatMap(park => park.walks.filter(walk => walk.entries.length))];
-    const corridors = paths.map(path => {
-      const radius = path.width * .6 + 1;
-      const x = path.points.map(p => p.x), z = path.points.map(p => p.z);
-      return { ...path, radius, box: [Math.min(...x) - radius, Math.min(...z) - radius, Math.max(...x) + radius, Math.max(...z) + radius] };
-    });
-    const keepOpen = (x, z) => corridors.some(path => x >= path.box[0] && x <= path.box[2] && z >= path.box[1] && z <= path.box[3]
-      && trailDistance(path.points, x, z) < path.radius);
-    const inherited = decks.flatMap(layer => deckGround(layer, state.appearance.paths[layer.tier].thickness, designGround,
-      tierGrades.get(layer.tier), keepOpen).map(part => ({ ...part, tier: layer.tier })));
-    const traced = graph.guides.flatMap(guide => {
-      const { a, b, tier } = guide;
-      const length = meters(a, b);
-      if (length < 1) return [];
-      const width = graph.grounds[tier].width;
-      const count = Math.max(2, Math.ceil(length / 4));
-      const positions = [], triangles = [], boundary = [];
-      for (let i = 0; i <= count; i++) {
-        const t = i / count;
-        for (const side of [-1, 1]) {
-          const x = a.x + (b.x - a.x) * t + (b.z - a.z) * width * side / (2 * length);
-          const z = a.z + (b.z - a.z) * t - (b.x - a.x) * width * side / (2 * length);
-          positions.push(x, groundLevel(graph.grounds[tier], x, z, sample) + .35, z);
-        }
-        const k = i * 2;
-        if (i) {
-          triangles.push(k - 2, k, k - 1, k - 1, k, k + 1);
-          boundary.push(k - 2, k, k + 1, k - 1);
-        }
-      }
-      return deckGround({ positions, triangles, boundary, tier }, .18, designGround, (x, z) => pathDeckY(guide, x, z), keepOpen)
-        .map(part => ({ ...part, tier }));
-    });
-    grounding = { key, inherited, traced };
-    return grounding;
   }
 
   function studyStructure(form) {
@@ -2341,15 +2305,6 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
       for (const [kind, part] of land) addSurface(part, gradeColors[kind], true);
     }
-    if (visible('deckGround')) {
-      const { inherited, traced } = terrainConnections();
-      for (const part of visible('network') ? inherited : []) {
-        if (state.appearance.paths[part.tier].deckVisible) addSurface(part, deckGroundPalette[part.kind]);
-      }
-      for (const part of visible('routes') ? traced : []) {
-        if (graph.grounds[part.tier].visible) addSurface(part, deckGroundPalette[part.kind]);
-      }
-    }
     const structure = new Map();
     function addStructure(form, color) {
       const part = studyStructure(form);
@@ -2375,7 +2330,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
       const opacity = state.context3D.generated && displayedParks.has(id) ? 0 : .57;
       const material = new THREE.MeshLambertMaterial({ color: state.appearance.programs[cellUse(id)].color, side: THREE.DoubleSide,
-        transparent: true, opacity, depthWrite: opacity > 0, flatShading: Boolean(grade) });
+        transparent: true, opacity, depthWrite: opacity > 0, flatShading: true });
       const surface = new THREE.Mesh(groundGeometry.get(id).geometry, material);
       surface.userData = { cellId: id, studyMaterial: true };
       scene.add(surface);
@@ -2712,7 +2667,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           const match = pieces.find(cell => cell.inCell(x, z)) ?? [...cells.values()].find(cell => cell.inCell(x, z));
           selectCell(match?.id ?? '');
         }, {
-          pickGroups: ['parcels', 'network'], roamingTracks: partition.roamingTracks ?? [],
+          pickGroups: ['parcels', 'network'], roamingTracks: partition.roamingTracks ?? [], projectBounds,
           preserveDrawingBuffer: false, pixelRatioLimit: 1.5,
           onCameraChange(camera) { savedCamera = camera; saveWorkspace(); },
           onContextLost() { if (view === '3d') show3DUnavailable(); },
@@ -2773,7 +2728,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (indices.length) addMesh(positions, indices, group);
     }
     for (const object of model.objects) {
-      const group = ({river:'terrain',terrain:'terrain',context:'context',massing:'massing',detail:'detail'})[object.group];
+      const group = ({river:'terrain',terrain:'terrain',context:'context'})[object.group];
       if (group && spec.layers[group]) addMesh(object.positions, object.parts.flatMap(part => part.triangles), group);
     }
     if (spec.layers.parcels) for (const cell of cells.values()) {
@@ -2792,12 +2747,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (!decks.length) for (const pieces of Object.values(partition.paths)) for (const rings of pieces) {
         for (const ring of rings) trace(ring, 'network', (x,z) => samplePath(x,z,0));
       }
-      if (state.context3D.deckGround) for (const part of terrainConnections().inherited) addMesh(part.positions, part.indices, 'network');
     }
     if (spec.layers.routes) for (const {a,b,tier} of graph.guides) {
       trace([[a.x,a.z],[b.x,b.z]], 'routes', (x,z) => groundLevel(graph.grounds[tier],x,z,sample), false);
     }
-    if (spec.layers.routes && state.context3D.deckGround) for (const part of terrainConnections().traced) addMesh(part.positions, part.indices, 'routes');
     if (spec.layers.study) {
       for (const [id, forms] of displayed) {
         const platform = massingCache.get(id);
@@ -2857,12 +2810,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const scope = frame3D === 'site' ? 'site' : 'project';
     const revision = scope + ':' + designRevision;
     if (!force && revision === lastStudioSync) return;
-    const layers = { study:true,landmarks:true,massing:true,detail:true,parcels:true,network:true,routes:true,terrain:true,context:true };
+    const layers = { study:true,landmarks:true,parcels:true,network:true,routes:true,terrain:true,context:true };
     $('studio-status').textContent = 'Preparing the current design…';
-    const inks = {study:'#80517d',landmarks:'#ba7d51',massing:'#8f7d83',detail:'#74657d',parcels:'#ad8192',
+    const inks = {study:'#80517d',landmarks:'#ba7d51',parcels:'#ad8192',
       network:'#787db2',routes:'#63559e',terrain:'#b2afa2',context:'#aaa4a0'};
     const meshes = drawingSnapshot({ scope, layers }).map(mesh => ({
-      ...mesh, label: ({study:'Study massing',landmarks:'Landmark models',massing:'Maya massing',detail:'Maya building details',
+      ...mesh, label: ({study:'Study massing',landmarks:'Landmark models',
         parcels:'Colored cells',network:'Network decks',routes:'Study routes',terrain:'Terrain and river',context:'Existing buildings'})[mesh.group],
       color: inks[mesh.group],
     }));
@@ -3269,7 +3222,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   });
   for (const [id, group, label] of sceneLayers) {
     const button = Object.assign(document.createElement('button'), { type: 'button', id, textContent: label });
-    if (group === 'activity') button.title = 'Toggle roaming people, bikes, animals, and Maya scale figures together';
+    if (group === 'activity') button.title = 'Toggle roaming people, bikes, and animals together';
     button.addEventListener('click', () => {
       state.context3D[group] = !state.context3D[group];
       refresh(true);
@@ -3625,14 +3578,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     ['program-park-landscape-parkLinks', 'Park connections', 'Site rules', 'parks', 'greenspace trails adjacent network underpass'],
     ['program-park-landscape-parkRelief', 'Park landform relief', 'Site rules', 'parks', 'terrain height grade low poly slopes raised walkway landing contours'],
     ['program-park-landscape-parkWater', 'Park water frequency', 'Site rules', 'parks', 'pond pool water landscape'],
-    ['show-deck-ground', 'Deck supports & grading', 'Masterplan 3D', 'scene', 'floating paths terrain ground connections piers shoulders underpass'],
     ['start-building', 'Place major building', 'Building Design', 'building', 'arena stadium casino residential tower obj import upload multi cell'],
     ['building-site-pick', 'Edit building site cells', 'Building Design', 'building', 'footprint multiple cells parcels'],
     ['replace-model', 'Import OBJ', 'Building Design', 'building', 'replace upload custom mesh'],
     ['connection', 'Connect the entrance', 'Building Design', 'building', 'landmark threshold approach junction'],
     ['merge-apply', 'Merge cells', 'Selected cell', 'parcels', 'tunnel bridge join adjacent neighboring cell'],
     ['scene-layer-toggle', 'Scene layers', 'Masterplan 3D', 'scene', 'terrain buildings cells routes fauna visibility hide show'],
-    ['show-activity', 'People & animals', 'Masterplan 3D', 'scene', 'toggle fauna bikes bicycles wildlife scale figures hide show'],
+    ['show-activity', 'People & animals', 'Masterplan 3D', 'scene', 'toggle fauna bikes bicycles wildlife people pedestrians hide show'],
     ['appearance-family', 'Color or texture', 'Appearance', 'appearance', 'hierarchy program style hatch massing path'],
     ['appearance-thickness', 'Network deck thickness', 'Appearance', 'decks', 'path layer layered simplified depth thickness'],
     ['tier', 'Route hierarchy', 'Network', 'network', 'high moderate low trace tiers'],

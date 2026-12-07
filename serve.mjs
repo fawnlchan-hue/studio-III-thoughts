@@ -21,7 +21,6 @@ const files = {
   '/site-grading.mjs': 'site-grading.mjs',
   '/solar-study.mjs': 'solar-study.mjs',
   '/mobility-lanes.mjs': 'mobility-lanes.mjs',
-  '/network-ground.mjs': 'network-ground.mjs',
   '/tectonics.mjs': 'tectonics.mjs',
   '/network-decks.mjs': 'network-decks.mjs',
   '/parcel-migration.mjs': 'parcel-migration.mjs',

@@ -33,18 +33,17 @@ Open **Masterplan** from the masthead for district-scale work.
 - **Drawing → Plan diagram** composes plan layers and callouts into an editable SVG with a scale bar and tested walk. Save the masterplan as JSON to carry settings, routes, placements and imported OBJ files between browsers.
 - **Find a setting** searches labels and common terms and opens the matching inspector. For parcel settings, select a parcel first.
 - The canvas stays in view while you scroll through settings. In Masterplan 3D, open **Scene layers** to show or hide context, study massing, routes, and roaming fauna.
-- **Appearance** sets color and texture by program or hierarchy tier. **Site rules → Height** adjusts the river height gradient. **3D → Scene layers → People & animals** hides roaming figures, bicycles, fauna, and imported Maya scale figures together. The individual layer switches keep their settings when you turn the group back on.
+- **Appearance** sets color and texture by program or hierarchy tier. **Site rules → Height** adjusts the river height gradient. **3D → Scene layers → People & animals** hides roaming pedestrians, bicycles, and fauna together. The individual layer switches keep their settings when you turn the group back on.
 - **Appearance → Path hierarchy** adjusts the thickness and 3D visibility of each imported network deck. The deck grows down from the OBJ's walking surface. Set its thickness to zero for a surface-only view, or use **Scene layers → Network decks** to toggle the full network.
-- **Scene layers → Deck supports & grading** shows piers under high spans and sloped shoulders where the decks meet the terrain. The model keeps supports and grading clear of the generated park passages.
 - A refresh on the same browser restores the working study, selected cell, open inspector sections, plan extent and 3D camera. **Save study** downloads a portable copy of the design settings and imported files.
 
 The parcel layout comes from `Parcels_Separated.obj`. Its material slots map to the app's four programs. `lambert8SG` is Commercial, `lambert9SG` is Public amenities, `lambert10SG` is Residential, and `lambert11SG` is Green / public space. Edit any classification in **Parcel program**.
 
 ## Maya conversion
 
-The browser loads a snapshot of 165 evaluated, scene-visible polygon meshes from `West_Village_3D_11-27-26._V2.ma`. Maya evaluated the construction history before export. The data preserves source paths, world placement and face-material slots, and interprets one internal Maya centimetre as one design metre. The scene is tagged centimetres, but its person-reference meshes are 1.8 units high. The browser scale uses those figures as 1.8 m and has not been surveyed against the site. The mesh named `polySurface92` is grouped as the site network based on its extents matching `Network3`. The palette in the browser is informed by your three Phase 2 diagrams. The view uses softer colours for terrain, river and the surrounding buildings.
+The browser loads a site snapshot derived from `West_Village_3D_11-27-26._V2.ma` with separately updated OBJ layers. Maya evaluated the construction history before export. The data preserves source paths, world placement and face-material slots, and interprets one internal Maya centimetre as one design metre. The browser scale was calibrated using the source Maya scene's 1.8-unit person references. The mesh named `polySurface92` is grouped as the site network based on its extents matching `Network3`. The palette in the browser is informed by your three Phase 2 diagrams.
 
-Hidden alternates and archive objects, Maya cameras, image references, textures, and script nodes are outside the browser snapshot. Geometry edits are independent transforms over the baked mesh. They do not reconnect the network, regenerate parcel boundaries, create new floors, or modify Maya history.
+The snapshot includes the site terrain, river, existing buildings, network, and parcels. Proposed massing comes from the study rules and building placements. Geometry edits are independent transforms over the baked mesh. They do not reconnect the network, regenerate parcel boundaries, create new floors, or modify Maya history.
 
 To refresh the derived mesh data with Maya 2027, run:
 
@@ -56,7 +55,7 @@ The **Existing buildings** layer uses a simplified, flat-shaded copy of the Maya
 
     node tools/simplify_context.mjs data/west-village.json path/to/meshopt_simplifier.js
 
-The site uses three separate OBJ layers for terrain, river, and existing buildings. The December 6 terrain and building context share the parcel coordinates. The supplied river matched the previous river in X and Y, with a +2572.027766 m displacement in Z. Refresh these layers in the site snapshot with the measured correction:
+The site uses three separate OBJ layers for terrain, river, and existing buildings. The terrain and its coloured parcel overlays use flat shading to show the imported faces. The December 6 terrain and building context share the parcel coordinates. The supplied river matched the previous river in X and Y, with a +2572.027766 m displacement in Z. Refresh these layers in the site snapshot with the measured correction:
 
     node tools/update_site.mjs path/to/Terrain_December_06.obj path/to/River.obj path/to/Building_Context_December_06.obj data/west-village.json -2572.027766
 

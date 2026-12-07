@@ -4,14 +4,11 @@ import { createFauna } from './fauna.mjs';
 import { createPeople } from './people.mjs';
 
 export const groups = {
-  massing: 'Proposed massing',
-  detail: 'Building details',
   network: 'Site network',
   parcels: 'Parcels',
   terrain: 'Terrain',
   river: 'River',
   context: 'Existing buildings',
-  figures: 'Scale figures',
 };
 
 export const programs = {
@@ -27,9 +24,8 @@ const fixedColors = {
   terrain: '#bdbf9f',
   river: '#8cadb8',
   context: '#bdb7b5',
-  massing: '#a38d9c',
 };
-const editableGroups = ['massing', 'detail', 'parcels', 'network'];
+const editableGroups = ['parcels', 'network'];
 
 export function meshLabel(path) {
   return path.split('|').at(-2).replaceAll('_', ' ');
@@ -37,7 +33,7 @@ export function meshLabel(path) {
 
 export function createViewport(stage, data, onSelect, {
   pickGroups = editableGroups, roamingTracks = [], onCameraChange, onMiss, onContextLost,
-  preserveDrawingBuffer = true, pixelRatioLimit = 2,
+  preserveDrawingBuffer = true, pixelRatioLimit = 2, projectBounds,
 } = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, pixelRatioLimit));
@@ -77,6 +73,7 @@ export function createViewport(stage, data, onSelect, {
   const selectColor = new THREE.Color('#c55391');
 
   for (const object of data.objects) {
+    const flatShading = object.group === 'terrain' || object.group === 'context';
     const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(object.positions, 3));
     geometry.computeBoundingBox();
     const anchor = geometry.boundingBox.getCenter(new THREE.Vector3());
@@ -97,7 +94,7 @@ export function createViewport(stage, data, onSelect, {
         : part.color ? new THREE.Color(...part.color)
         : new THREE.Color('#a59da1');
       colors.push(color);
-      return new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, flatShading: object.group === 'context' });
+      return new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, flatShading });
     });
     geometry.setIndex(indices);
     geometry.computeVertexNormals();
@@ -105,8 +102,8 @@ export function createViewport(stage, data, onSelect, {
     const mesh = new THREE.Mesh(geometry, materials);
     mesh.name = object.path;
     mesh.position.copy(anchor);
-    mesh.castShadow = !['parcels', 'river', 'figures'].includes(object.group);
-    mesh.receiveShadow = object.group !== 'figures';
+    mesh.castShadow = !['parcels', 'river'].includes(object.group);
+    mesh.receiveShadow = true;
 
     const editable = editableGroups.includes(object.group);
     const record = { mesh, colors, anchor, group: object.group, editable, label: meshLabel(object.path) };
@@ -117,12 +114,7 @@ export function createViewport(stage, data, onSelect, {
 
   scene.updateMatrixWorld(true);
   const bounds = new THREE.Box3();
-  const projectBounds = new THREE.Box3();
-  for (const { mesh, group } of meshes.values()) {
-    bounds.expandByObject(mesh);
-    if (group === 'massing' || group === 'detail') projectBounds.expandByObject(mesh);
-  }
-  projectBounds.expandByVector(new THREE.Vector3(42, 3, 42));
+  for (const { mesh } of meshes.values()) bounds.expandByObject(mesh);
   const shadowCenter = bounds.getCenter(new THREE.Vector3());
   const shadowRadius = bounds.getSize(new THREE.Vector3()).length() * .6;
   const frustum = sun.shadow.camera;
@@ -285,7 +277,7 @@ export function createViewport(stage, data, onSelect, {
   function setView(nextView, nextFrame = frame, focusBox) {
     view = nextView;
     frame = nextFrame;
-    const box = focusBox ?? (frame === 'site' ? bounds : projectBounds);
+    const box = focusBox ?? (frame === 'site' ? bounds : projectBounds ?? bounds);
     const center = box.getCenter(new THREE.Vector3());
     const direction = {
       axo: new THREE.Vector3(-0.42, 0.72, 1),

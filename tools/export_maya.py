@@ -22,13 +22,9 @@ def category(path):
         return "context"
     if root == "polySurface92":
         return "network"
-    if root.startswith("PERSON_REF"):
-        return "figures"
     if root == "PARCELS_GRP" or "Parcel" in root:
         return "parcels"
-    if root == "MASSING_GRP":
-        return "massing"
-    return "detail"
+    return None
 
 
 def material_color(shader):
@@ -64,6 +60,9 @@ def export_scene(source, meters_per_unit):
     layers = display_layers()
     objects = []
     for path in sorted(set(cmds.ls(type="mesh", long=True, noIntermediate=True, allPaths=True) or [])):
+        group = category(path)
+        if group is None:
+            continue
         selection = om.MSelectionList()
         selection.add(path)
         dag = selection.getDagPath(0)
@@ -87,7 +86,7 @@ def export_scene(source, meters_per_unit):
         parts = [{"color": colors[slot] if 0 <= slot < len(colors) else None, "triangles": indices}
                  for slot, indices in by_material.items() if indices]
         if parts:
-            objects.append({"path": path, "group": category(path), "positions": positions, "parts": parts})
+            objects.append({"path": path, "group": group, "positions": positions, "parts": parts})
 
     return {"version": 1, "source": source.name, "unit": "m", "metersPerMayaUnit": meters_per_unit, "up": "Y", "objects": objects}
 
