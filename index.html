@@ -105,13 +105,11 @@
           <div id="masterplan-cell-controls">
           <label for="cell-use">Parcel program</label><select id="cell-use"></select>
           <div id="cell-grading"><label for="cell-grade">Parcel ground</label><select id="cell-grade"></select></div>
-          <label for="cell-layout">Development type</label><select id="cell-layout"><option value="">Use site / program rules</option><option value="massing">Building massing</option><option value="park">Generative park</option></select>
+          <label for="cell-layout">Development type</label><select id="cell-layout"><option value="">Use site / program rules</option><option value="massing">Building massing</option><option value="park">Landscaping</option></select>
           <details open><summary id="populate-cell-title">Populate with massing</summary>
             <div id="fill-fields"></div>
             <div id="cell-park-fields" hidden>
-              <label for="cell-park-theme">Park mix</label><select id="cell-park-theme"></select>
-              <label for="cell-park-density">Park feature density</label><input type="range" id="cell-park-density" min="20" max="100" step="5">
-              <div id="cell-park-landscape"></div>
+              <label for="cell-park-density">Planting density</label><input type="range" id="cell-park-density" min="20" max="100" step="5">
             </div>
             <div class="actions"><button id="populate" class="primary">Populate cell</button><button id="shuffle">New variation</button><button id="clear-fill">Clear massing</button></div>
             <button id="inherit-fill" class="text-button">Use site / program rules</button>
@@ -173,12 +171,10 @@
         </details>
         <label class="check" id="rule-fill-row" hidden><input type="checkbox" id="rule-fill"> Populate this program</label>
         <div id="park-program" hidden>
-          <label for="program-layout">Development type</label><select id="program-layout"><option value="massing">Building massing</option><option value="park">Generative parks</option></select>
+          <label for="program-layout">Development type</label><select id="program-layout"><option value="massing">Building massing</option><option value="park">Landscaping</option></select>
           <div id="program-park-fields" hidden>
-            <label for="program-park-theme">Park mix</label><select id="program-park-theme"></select>
-            <label for="program-park-density">Park feature density</label><input type="range" id="program-park-density" min="20" max="100" step="5">
-            <div id="program-park-landscape"></div>
-            <button id="shuffle-parks">Regenerate park layouts</button>
+            <label for="program-park-density">Planting density</label><input type="range" id="program-park-density" min="20" max="100" step="5">
+            <button id="shuffle-parks">Regenerate planting</button>
           </div>
         </div>
         <div id="rule-fields"></div>
@@ -233,7 +229,7 @@
         </details>
       </div>
       <section class="legend-panel"><h2>Parcel programs</h2><ul id="plan-legend"></ul></section>
-      <details id="park-legend" hidden><summary>Park features</summary><ul id="park-legend-items"></ul></details>
+      <details id="park-legend" hidden><summary>Landscaping</summary><ul id="park-legend-items"></ul></details>
     </aside>
     <aside id="draw-tools" class="plan-tools" aria-label="Drawing tools" hidden>
       <div id="sheet-controls" hidden></div>

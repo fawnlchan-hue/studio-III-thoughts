@@ -84,7 +84,7 @@ export function terrainPaint([west, north, east, south], baseColor) {
     }
     pen.fill('evenodd');
   }
-  function paint(showTerrain, parcels, parks, replacements) {
+  function paint(showTerrain, parcels, planting, replacements) {
     pen.resetTransform();
     pen.clearRect(0, 0, canvas.width, canvas.height);
     if (showTerrain) {
@@ -99,9 +99,12 @@ export function terrainPaint([west, north, east, south], baseColor) {
       drawRings(rings);
     }
     pen.globalAlpha = 1;
+    for (const { rings, color } of planting) {
+      pen.fillStyle = color;
+      drawRings(rings);
+    }
     pen.globalCompositeOperation = 'destination-out';
     pen.fillStyle = '#000';
-    for (const park of parks) drawRings(park.cell.rings);
     pen.beginPath();
     for (const { positions, indices } of replacements) for (let i = 0; i < indices.length; i += 3) {
       const a = indices[i] * 3, b = indices[i + 1] * 3, c = indices[i + 2] * 3;

@@ -88,8 +88,9 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
     if (belowPassage && ceiling > passage.ceiling + .015) {
       for (const bridge of intersection(contours[tier], opening)) addSlab(bridge, passage.ceiling, ceiling, tier, false, true);
     }
-    if (tier === podiumTiers - 1) continue;
-    const ledge = difference(contours[tier], [...contours[tier + 1], ...(belowPassage && ceiling <= passage.ceiling ? opening : [])]);
+    const upper = podiumTiers === 1 ? outline : contours[tier + 1];
+    if (!upper) continue;
+    const ledge = difference(contours[tier], [...upper, ...(belowPassage && ceiling <= passage.ceiling ? opening : [])]);
     for (const part of ledge) {
       if (areaOf(ringsOf(part)) < 1) continue;
       const rims = ringsOf(part);
@@ -297,6 +298,28 @@ export function blockFaces(corners) {
   return [base, roof, ...walls];
 }
 
+function roofStations(divisions, peak = -1, target = 0) {
+  const hinge = peak / divisions;
+  const stops = Array.from({ length: divisions + 1 }, (_, index) => {
+    const position = index / divisions;
+    if (peak < 0) return { index, position };
+    const shifted = index === peak ? target : index < peak ? position * target / hinge
+      : target + (position - hinge) * (1 - target) / (1 - hinge);
+    return { index, position: shifted };
+  });
+  if (peak === 0) stops.unshift({ index: 1, position: 0 });
+  if (peak === divisions) stops.push({ index: divisions - 1, position: 1 });
+  return stops;
+}
+
+function roofInterval(stations, value) {
+  const position = Math.max(0, Math.min(1, value));
+  const next = stations.findIndex(stop => stop.position > position);
+  const index = next === -1 ? stations.length - 2 : next - 1;
+  const a = stations[index].position, b = stations[index + 1].position;
+  return [index, (position - a) / (b - a)];
+}
+
 function parcelRoof(config, basis, bounds, nominal, datum) {
   if (config.roofStyle === 'level' || !config.roofFlow) {
     return { at: () => datum + nominal, clip: polygon => [polygon] };
@@ -311,7 +334,7 @@ function parcelRoof(config, basis, bounds, nominal, datum) {
   const spread = config.heightVariation / 100;
   // Multiplicative hashing gives successive variation seeds distinct roof profiles.
   const phase = (Math.imul(config.seed, 0x9e3779b9) >>> 0) / 2 ** 32 * Math.PI * 2;
-  const grid = Array.from({ length: rows + 1 }, (_, row) => Array.from({ length: columns + 1 }, (_, column) => {
+  const heights = Array.from({ length: rows + 1 }, (_, row) => Array.from({ length: columns + 1 }, (_, column) => {
     const u = column / columns, v = row / rows;
     const along = 2 * u - 1, across = 2 * v - 1;
     const roll = twist * along * across;
@@ -325,19 +348,46 @@ function parcelRoof(config, basis, bounds, nominal, datum) {
     const variation = .58 * spread * Math.sin(Math.PI * u + phase);
     const profile = config.depthProfile === 'crest' ? .71 + .46 * crest
       : config.depthProfile === 'terrace' ? .66 + .68 * u : 1;
-    return {
-      point: path([basis.world(u0 + (u1 - u0) * u, v0 + (v1 - v0) * v)])[0],
-      height: datum + nominal * (profile + flow * shape + variation),
-    };
+    return datum + nominal * (profile + flow * shape + variation);
   }));
 
+  let horizontal = roofStations(columns), vertical = roofStations(rows);
+  const shift = (config.roofPeak ?? fillDefaults.roofPeak) / 100;
+  let peak;
+  if (shift) {
+    const localOrigin = basis.local({ x: 0, z: 0 });
+    const north = basis.local({ x: 0, z: -1 }).map((value, i) => value - localOrigin[i]);
+    const alongLength = Math.abs(north[0]) > Math.abs(north[1]);
+    const direction = Math.sign(shift * north[alongLength ? 0 : 1]);
+    const end = direction > 0 ? .94 : .06;
+    const divisions = alongLength ? columns : rows;
+    peak = { height: -Infinity, index: 0, alongLength };
+    for (const [row, band] of heights.entries()) for (const [column, height] of band.entries()) {
+      const index = alongLength ? column : row;
+      if (height > peak.height || height === peak.height && index * direction > peak.index * direction) peak = { height, index, alongLength };
+    }
+    const source = peak.index / divisions;
+    const target = source + Math.abs(shift) * (end - source);
+    const stops = roofStations(divisions, peak.index, target);
+    if (alongLength) horizontal = stops;
+    else vertical = stops;
+  }
+  const grid = vertical.map(({ index: row, position: v }) => horizontal.map(({ index: column, position: u }) => {
+    const height = heights[row][column];
+    const otherPeak = peak && height === peak.height && (peak.alongLength ? column : row) !== peak.index;
+    return {
+      point: path([basis.world(u0 + (u1 - u0) * u, v0 + (v1 - v0) * v)])[0],
+      height: otherPeak ? height - nominal * .025 * Math.abs(shift) : height,
+    };
+  }));
+  const rowCount = vertical.length - 1, columnCount = horizontal.length - 1;
   const facets = [];
-  for (let j = 0; j < rows; j++) for (let i = 0; i < columns; i++) {
+  for (let j = 0; j < rowCount; j++) for (let i = 0; i < columnCount; i++) {
     const a = grid[j][i], b = grid[j][i + 1];
     const c = grid[j + 1][i + 1], d = grid[j + 1][i];
     // Keep broad planar faces and mirror the folds on the two sides of the crest.
     const planar = Math.abs(a.height + c.height - b.height - d.height) < .000001;
-    const faces = planar ? [[a, b, c, d]] : j < rows / 2 ? [[a, b, c], [a, c, d]] : [[a, b, d], [b, c, d]];
+    const faces = planar ? [[a, b, c, d]] : j < rowCount / 2 ? [[a, b, c], [a, c, d]] : [[a, b, d], [b, c, d]];
     for (const face of faces) {
       const ring = face.map(vertex => vertex.point);
       facets.push({ ring, box: pathBounds(ring) });
@@ -346,13 +396,11 @@ function parcelRoof(config, basis, bounds, nominal, datum) {
 
   function at(point) {
     const [u, v] = basis.local(point);
-    const s = Math.max(0, Math.min(columns, (u - u0) / (u1 - u0) * columns));
-    const t = Math.max(0, Math.min(rows, (v - v0) / (v1 - v0) * rows));
-    const i = Math.min(columns - 1, Math.floor(s)), j = Math.min(rows - 1, Math.floor(t));
-    const x = s - i, z = t - j;
+    const [i, x] = roofInterval(horizontal, (u - u0) / (u1 - u0));
+    const [j, z] = roofInterval(vertical, (v - v0) / (v1 - v0));
     const a = grid[j][i].height, b = grid[j][i + 1].height;
     const c = grid[j + 1][i + 1].height, d = grid[j + 1][i].height;
-    if (j < rows / 2) return z <= x ? a * (1 - x) + b * (x - z) + c * z : a * (1 - z) + d * (z - x) + c * x;
+    if (j < rowCount / 2) return z <= x ? a * (1 - x) + b * (x - z) + c * z : a * (1 - z) + d * (z - x) + c * x;
     return x + z <= 1 ? a * (1 - x - z) + b * x + d * z : b * (1 - z) + d * (1 - x) + c * (x + z - 1);
   }
 
@@ -417,7 +465,7 @@ function parcelInterior(cell, basis, bounds) {
     const score = radius - .16 * Math.hypot(u, v);
     if (!best || score > best.score) best = { u, v, radius, score };
   }
-  return best && { ...best, edges };
+  return best;
 }
 
 function fitCourtyardExtent(min, requested, fits) {
@@ -435,31 +483,39 @@ function parcelCourtyard(cell, parcelBasis, interior, config) {
   if (!interior) return null;
   const depth = config.courtDepth ?? fillDefaults.courtDepth;
   const clearance = interior.radius;
-  const minimumRadius = 2.25;
+  const minimumRadius = 1.8;
   const radius = clearance - Math.max(minMassingWidth, Math.min(depth, clearance * .58));
   if (radius < minimumRadius) return null;
 
   const turn = config.courtTurn ?? fillDefaults.courtTurn;
-  const basis = turn ? axes(cell.paths[0], cell.center, turn) : parcelBasis;
+  const basis = axes(cell.paths[0], cell.center, turn + 90);
   const [x, z] = parcelBasis.world(interior.u, interior.v);
   const [u, v] = basis.local({ x, z });
-  const edges = turn ? localEdges(cell.paths, basis) : interior.edges;
+  const edges = localEdges(cell.paths, basis);
   const reserve = offset(cell.paths, -minMassingWidth);
-  const profile = Array.from({ length: 16 }, (_, i) => {
-    const angle = 2 * Math.PI * i / 16;
-    const sweep = .91 + .065 * Math.cos(3 * angle + .7);
-    return [sweep * Math.cos(angle), sweep * Math.sin(angle) * .94];
+  const profile = Array.from({ length: 24 }, (_, i) => {
+    const angle = 2 * Math.PI * i / 24;
+    return [Math.cos(angle), Math.sin(angle)];
   });
   const roomAt = (width, length) => path(profile.map(([a, b]) => basis.world(u + width * a, v + length * b)));
   const fits = (width, length) => areaOf(difference([roomAt(width, length)], reserve).flatMap(ringsOf)) < .002;
-  const requestedRadius = Math.max(minimumRadius, radius * (config.courtSize ?? fillDefaults.courtSize) / 100);
-  const across = fitCourtyardExtent(minimumRadius, requestedRadius, value => fits(value, value));
-  const requestedLength = across * (config.courtStretch ?? fillDefaults.courtStretch) / 100;
-  // Keep the selected width while extending the courtyard toward its entrances.
-  const alongRadius = requestedLength === across ? across : fitCourtyardExtent(across, requestedLength, length => fits(across, length));
+  const aspect = Math.max(1.15, (config.courtStretch ?? fillDefaults.courtStretch) / 100);
+  const size = radius * (config.courtSize ?? fillDefaults.courtSize) / 100;
+  const requestedWidth = Math.max(minimumRadius, size / Math.sqrt(aspect));
+  const requestedLength = requestedWidth * aspect;
+  let across = minimumRadius, alongRadius;
+  if (fits(minimumRadius, minimumRadius * aspect)) {
+    // Fit the whole oval at once so a tight parcel still shows the selected proportion.
+    across = fitCourtyardExtent(minimumRadius, requestedWidth, value => fits(value, value * aspect));
+    alongRadius = across * aspect;
+  } else {
+    const minimumLength = minimumRadius * 1.15;
+    if (!fits(minimumRadius, minimumLength)) return null;
+    alongRadius = fitCourtyardExtent(minimumLength, requestedLength, length => fits(minimumRadius, length));
+  }
   const room = roomAt(across, alongRadius);
   const [left, right, front, back] = localBounds([room], basis);
-  const limited = across < requestedRadius || alongRadius < requestedLength;
+  const limited = across < requestedWidth - .02 || alongRadius < requestedLength - .02;
 
   const crossings = edges.filter(([[a], [b]]) => (a > u) !== (b > u)).map(([[a, y], [b, z]]) =>
     y + (z - y) * (u - a) / (b - a));
@@ -467,7 +523,7 @@ function parcelCourtyard(cell, parcelBasis, interior, config) {
   const end = Math.min(...crossings.filter(value => value > v));
   if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
 
-  const half = Math.min(3.5, Math.max(2, across * .36));
+  const half = Math.min(3.5, Math.max(1.2, across * .44));
   let bend = Math.min(1.5, across * .20);
   const along = distance => {
     const fraction = (distance - v) / (distance < v ? v - start : end - v);
@@ -567,7 +623,7 @@ function podiumPassage(cell, outline, config, sample, connect) {
 
 function landscapedPodium(cell, outline, limits, exclusions, top, config, sample, connect) {
   const passage = podiumPassage(cell, outline, config, sample, connect);
-  const rise = passage ? Math.max(0, passage.ceiling + .85 - top) : 0;
+  const rise = passage && config.podiumTiers > 1 ? Math.max(0, passage.ceiling + .85 - top) : 0;
   const groundBoundary = config.groundBoundary ?? cell.paths;
   const planted = config.podiumGround !== 'off';
   const gardenWidth = Math.min(3.8, Math.max(2.25, Math.sqrt(areaOf(groundBoundary)) * .095));
@@ -789,7 +845,7 @@ export function generateMassing(cell, config, sample, palette, connect) {
     for (const point of [...form.wallRings.flat(), ...roofVertices]) point.roof = form.roofAt(point);
     form.height = Math.max(...roofVertices.map(point => point.roof));
   }
-  if (hasPodium && result.masses.length) {
+  if (hasPodium && config.podiumTiers > 1 && result.masses.length) {
     const skyLimits = difference(parents, [...hub, ...(court?.sky ?? [])]).flatMap(ringsOf);
     result.bridges = buildingBridges(result.masses, skyLimits, podiumTop, result.passage, config, cell.center, sample);
   }

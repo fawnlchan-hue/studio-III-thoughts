@@ -170,7 +170,6 @@ export function createPeople(data, tracks){
       model.onLane = rides.length > 0;
       model.route = rides[index % rides.length] ?? (model.laneOnly ? null : model.baseRoute);
     }
-    scene.userData.parkWalkers = courtyardPeople.filter(model => model.route?.points[0].length === 3).length;
     scene.userData.mobility = [...new Set(laneTraffic.filter(model => model.onLane).map(model => model.kind))];
   }
   function step(time,moving){

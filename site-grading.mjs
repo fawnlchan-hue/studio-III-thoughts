@@ -29,6 +29,7 @@ export function parcelTerrain(model) {
 
   return cell => {
     const [x0, z0, x1, z1] = cell.box;
+    const positions = [], indices = [];
     let low = Infinity, high = -Infinity;
     for (const { ring, box: [a, b, c, d], height } of terrain) {
       if (x0 >= c || z0 >= d || a >= x1 || b >= z1) continue;
@@ -38,14 +39,20 @@ export function parcelTerrain(model) {
       const tree = new Clipper.PolyTree();
       clip.Execute(Clipper.ClipType.ctIntersection, tree, Clipper.PolyFillType.pftEvenOdd, Clipper.PolyFillType.pftEvenOdd);
       for (const { outer, holes } of Clipper.JS.PolyTreeToExPolygons(tree)) {
-        for (const { X, Y } of [outer, ...holes].flat()) {
-          const y = height(X / scale, Y / scale);
+        const rings = [outer, ...holes].map(ring => ring.map(({ X, Y }) => new Vector2(X / scale, Y / scale)));
+        const faces = ShapeUtils.triangulateShape(rings[0], rings.slice(1));
+        if (!faces.length) continue;
+        const offset = positions.length / 3;
+        for (const { x, y: z } of rings.flat()) {
+          const y = height(x, z);
           low = Math.min(low, y);
           high = Math.max(high, y);
+          positions.push(x, y, z);
         }
+        for (const face of faces) for (const index of face) indices.push(offset + index);
       }
     }
-    return { low: Number.isFinite(low) ? low : cell.y, high: Number.isFinite(high) ? high : cell.y };
+    return { surface: { positions, indices }, low: Number.isFinite(low) ? low : cell.y, high: Number.isFinite(high) ? high : cell.y };
   };
 }
 
@@ -214,3 +221,4 @@ export function combinedGrade(parts) {
     },
   };
 }
+import { ShapeUtils, Vector2 } from 'three';

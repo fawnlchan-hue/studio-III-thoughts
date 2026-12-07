@@ -216,7 +216,6 @@ export function createViewport(stage, data, onSelect, {
   function setStudyPaths(paths, lanes) {
     if (!people) return;
     people.setStudyPaths(paths, lanes);
-    renderer.domElement.dataset.parkWalkers = people.group.userData.parkWalkers;
     renderer.domElement.dataset.mobility = people.group.userData.mobility.join(', ');
     people.step(wildlifeTime, false);
     repaint();

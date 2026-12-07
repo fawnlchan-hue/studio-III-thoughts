@@ -121,9 +121,9 @@ export const podiumStoreyHeight = values => Math.min(3.5, Math.max(3, values.pod
 export const fillDefaults = {
   use: 'residential', split: 'balanced', density: 4,
   occupancy: 100, courtyards: 'auto', courtDepth: 9,
-  courtSize: 100, courtStretch: 100, courtTurn: 0,
+  courtSize: 100, courtStretch: 180, courtTurn: 0,
   turn: 0, seam: minMassingGap, minModuleWidth: 6, seed: 1,
-  height: 12, heightVariation: 16, depthProfile: 'crest', roofStyle: 'flowing', roofFlow: 60, roofTwist: 25,
+  height: 12, heightVariation: 16, depthProfile: 'crest', roofStyle: 'flowing', roofFlow: 60, roofTwist: 25, roofPeak: 0,
   ...podiumDefaults, screen: 'none', openness: 55, podium: 'solid',
 };
 
