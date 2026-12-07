@@ -3,7 +3,7 @@ import { OBJLoader } from './vendor/OBJLoader.js';
 import { createViewport, groups, terrainColor } from './model-view.mjs';
 import { blockFaces, buildCells, buildingPodium, generateMassing, layeredPodium, projectedFootprint, pathOracle, mergeAcrossPath, mergeDefaults } from './cell-massing.mjs';
 import { makeAppearance, pathRoles, terrainPaint, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
-import { addParkObjects, generatePark, parkDefaults, parkFeatureRing, parkLabels, parkPalette } from './parks.mjs';
+import { addParkObjects, generatePark, landscapeGroups, parkDefaults, parkFeatureRing, parkLabels, parkPalette } from './parks.mjs';
 import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
 import { podiumGlazingSurface, podiumKinds, podiumPostSurface, screenKinds, storeySlabMesh, tectonicMesh } from './tectonics.mjs';
@@ -1118,7 +1118,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const shaped = parcelGrades.get(selected);
     const imported = shaped ? null : importedParcelGround(cell);
     $('cell-summary').textContent = cell.label + ' · ' + origin + ' · ' + Math.round(cell.area) + ' m²' + off + gap
-      + (park ? ' · Landscaped greenspace'
+      + (park ? (park.joined ? ' · Connected greenspace' : ' · Landscaped greenspace')
         : count ? ' · ' + count + ' blocks · ' + coverage + '% ground coverage' : '')
       + (count && (draft.courtyards === 'cell' || draft.courtyards === 'auto' && draft.podium === 'layered') ? courtSummary : '')
       + (shaped ? ' · ' + (shaped.high - shaped.low).toFixed(1) + ' m ground variation · ' + shaped.entries.length + ' walkway landings' : '')
@@ -1908,11 +1908,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       const passageDrawings = svg('g', { 'pointer-events': 'none' });
       for (const [id, park] of displayedParks) {
         massing.append(svg('path', { d: cellGraphics.get(id), fill: parkPalette.grass, 'fill-rule': 'evenodd',
-          stroke: selected === id && mode !== 'drawing' ? '#37264e' : '#789360', 'stroke-width': selected === id && mode !== 'drawing' ? 1.5 : .55,
+          stroke: selected === id && mode !== 'drawing' ? '#37264e' : park.joined ? 'none' : '#789360', 'stroke-width': selected === id && mode !== 'drawing' ? 1.5 : .55,
           'data-cell': id, 'data-park': id }));
         if (park.contours.length) massing.append(svg('path', { d: park.contours.map(line => 'M' + line.map(point =>
           point.map(value => value.toFixed(2)).join(',')).join('L')).join(''), fill: 'none', stroke: parkPalette.relief,
           'stroke-width': .46, 'stroke-linecap': 'round', 'pointer-events': 'none', 'data-park-relief': id }));
+        for (const { kind, rings } of park.finishes) massing.append(svg('path', { d: ringPath(rings),
+          fill: parkPalette[kind], 'fill-rule': 'evenodd', stroke: kind === 'step' ? '#aaa698' : 'none', 'stroke-width': .12,
+          'data-cell': id, 'data-park-surface': kind }));
         for (const item of park.features) {
           const feature = svg('path', { d: ringPath([parkFeatureRing(item)]), fill: parkPalette[item.kind], stroke: '#69734f',
             'stroke-width': '.35', 'data-cell': id, 'data-park-feature': item.kind });
@@ -2136,6 +2139,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   function walkingPathsInCells() {
     const paths = podiumAccessPaths()
       .map(walk => ({ points: walk.points.map(p => [p.x, p.z, p.y]), closed: false }));
+    for (const park of displayedParks.values()) if (park.walk.length > 2) paths.push({
+      points: park.walk.map(({ x, y, z }) => [x, z, y]), closed: false,
+    });
     const limit = 52;
     const inside = (p, polygon) => polygon.reduce((state,a,index) => {
       const b=polygon[(index+1)%polygon.length];
@@ -2289,6 +2295,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     view3D.showPeople(visible('people'));
     if (visible('people')) {
       const key = visible('generated') ? [...displayed.keys()].map(id => id + ':' + massingCache.get(id)?.key).join('|')
+        + [...displayedParks.values()].map(park => park.id + ':' + park.key).join('|')
         + JSON.stringify(state.placed) : '';
       if (key !== peopleLayout) {
         peopleLayout = key;
@@ -2329,9 +2336,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         }
         const planting = parks.flatMap(park => [
           { rings: park.cell.rings, color: parkPalette.grass },
-          ...park.features.filter(item => item.kind === 'planting').map(item => ({ rings: [parkFeatureRing(item)], color: parkPalette.planting })),
+          ...park.finishes.filter(item => item.kind !== 'step').map(({ rings, kind }) => ({ rings, color: parkPalette[kind] })),
         ]);
-        groundPaint.paint(showTerrain, parcels, planting, [...parcelGrades.values()].map(grade => grade.surface).concat(contacts));
+        groundPaint.paint(showTerrain, parcels, planting, [...parcelGrades.values()].map(grade => grade.surface)
+          .concat(contacts, parks.flatMap(park => park.steps)));
         groundPaintKey = key;
       }
       for (const object of terrainObjects) materials[object.path] = object.parts.map(() => ({
@@ -2467,6 +2475,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         addSoftMass(span, scene, state.appearance.programs[program], program);
       }
       addParkObjects(scene, displayedParks.values());
+      for (const park of parks) for (const surface of [...park.structures, ...park.steps]) batchSurface(parkPalette[surface.kind], surface);
       yield;
     }
     for (const [id, config] of state.context3D.generated ? Object.entries(state.placed) : []) {
@@ -2612,13 +2621,15 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     yield* gradeSite();
     displayed = new Map();
     displayedParks = new Map();
+    const landscapes = landscapeGroups([...cells.values()].filter(cell => hasMassing(cell.id) && effectiveRules(cell.id).layout === 'park'));
     for (const [id, cell] of cells) {
       if (!hasMassing(id)) continue;
       const config = effectiveRules(id);
       if (config.layout === 'park') {
         const seed = config.seed ^ config.parkSeed;
-        const key = [config.parkDensity, seed, groundNetworkKey].join('/');
-        if (parkCache.get(id)?.key !== key) parkCache.set(id, { key, ...generatePark(cell, config, seed, importedParcelGround(cell), groundContext) });
+        const landscape = landscapes.get(id);
+        const key = [config.parkDensity, seed, landscape.key, groundNetworkKey].join('/');
+        if (parkCache.get(id)?.key !== key) parkCache.set(id, { key, ...generatePark(cell, config, seed, importedParcelGround(cell), groundContext, landscape) });
         displayedParks.set(id, parkCache.get(id));
       } else {
         const key = JSON.stringify(config) + (parcelGrades.has(id) ? '/grade/' + gradingRevision : '')
@@ -2856,7 +2867,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         }
       }
       for (const item of spans) if (!item.error) solid(item, 'study');
-      if (!spec.layers.terrain) for (const { surface: { positions, indices } } of displayedParks.values()) addMesh(positions, indices, 'study');
+      for (const park of displayedParks.values()) {
+        if (!spec.layers.terrain) addMesh(park.surface.positions, park.surface.indices, 'study');
+        for (const part of [...park.structures, ...park.steps]) addMesh(part.positions, part.indices, 'study');
+        for (const finish of park.finishes) if (finish.kind === 'paving' || finish.kind === 'court' || finish.kind === 'planting') {
+          for (const ring of finish.rings) trace(ring, 'study', (x, z) => park.elevation(x, z) + .04);
+        }
+      }
     }
     if (spec.layers.landmarks) for (const [id, config] of Object.entries(state.placed)) {
       const item = placementFor(id, config);

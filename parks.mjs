@@ -1,11 +1,89 @@
 import * as THREE from 'three';
-import { organicLoop, reliefContours } from './park-landscape.mjs';
+import Clipper from './vendor/clipper.mjs';
+import { landscapeSurface, reliefContours } from './park-landscape.mjs';
 
 export const parkPalette = {
-  grass: '#a6bb7c', planting: '#779857', tree: '#5d885b', relief: '#6a8755',
+  grass: '#9ca97b', planting: '#71865d', tree: '#526d51', relief: '#677d55',
+  paving: '#d4d1c4', frame: '#e2dfd4', court: '#c6bdab', step: '#b6b3a7', bench: '#8c694b', table: '#8c694b',
 };
-export const parkLabels = { relief: 'Landform contour', planting: 'Planting bed', tree: 'Tree' };
+export const parkLabels = { relief: 'Landform contour', planting: 'Manicured planting', tree: 'Tree',
+  paving: 'Terraced walk', frame: 'Concrete edging', court: 'Seating court', step: 'Stair tread', bench: 'Bench', table: 'Table' };
 export const parkDefaults = { parkDensity: 60 };
+const units = 1000;
+const planRing = ring => ring.map(([x, z]) => ({ X: Math.round(x * units), Y: Math.round(z * units) }));
+const ringsOf = part => [part.outer, ...part.holes];
+const worldRing = ring => ring.map(({ X, Y }) => [X / units, Y / units]);
+const areaOf = part => ringsOf(part).reduce((sum, ring) => sum + Clipper.Clipper.Area(ring), 0) / units ** 2;
+
+function combine(subject, clip, operation) {
+  const cutter = new Clipper.Clipper();
+  cutter.StrictlySimple = true;
+  cutter.AddPaths(subject, Clipper.PolyType.ptSubject, true);
+  cutter.AddPaths(clip, Clipper.PolyType.ptClip, true);
+  const result = new Clipper.PolyTree();
+  cutter.Execute(operation, result, Clipper.PolyFillType.pftNonZero, Clipper.PolyFillType.pftNonZero);
+  return Clipper.JS.PolyTreeToExPolygons(result);
+}
+
+const intersect = (a, b) => combine(a, b, Clipper.ClipType.ctIntersection);
+const difference = (a, b) => combine(a, b, Clipper.ClipType.ctDifference);
+const union = a => combine(a, [], Clipper.ClipType.ctUnion).flatMap(ringsOf);
+
+function offset(paths, metres) {
+  const engine = new Clipper.ClipperOffset(2, 65);
+  engine.AddPaths(paths, Clipper.JoinType.jtRound, Clipper.EndType.etClosedPolygon);
+  const result = [];
+  engine.Execute(result, metres * units);
+  return result;
+}
+
+function layoutAxis(cells) {
+  const corners = cells.flatMap(cell => cell.rings[0]);
+  const center = corners.reduce(([x, z], point) => [x + point[0] / corners.length, z + point[1] / corners.length], [0, 0]);
+  let xx = 0, xz = 0, zz = 0;
+  for (const [x, z] of corners) {
+    const dx = x - center[0], dz = z - center[1];
+    xx += dx * dx;
+    xz += dx * dz;
+    zz += dz * dz;
+  }
+  const turn = Math.atan2(2 * xz, xx - zz) / 2, cos = Math.cos(turn), sin = Math.sin(turn);
+  const local = ([x, z]) => [(x - center[0]) * cos + (z - center[1]) * sin, (z - center[1]) * cos - (x - center[0]) * sin];
+  const world = (u, v) => [center[0] + u * cos - v * sin, center[1] + u * sin + v * cos];
+  return { local, world, turn };
+}
+
+function closeParcels(a, b, reach = 7) {
+  const [x0, z0, x1, z1] = a.box, [u0, v0, u1, v1] = b.box;
+  if (x0 - u1 > reach || u0 - x1 > reach || z0 - v1 > reach || v0 - z1 > reach) return false;
+  function near(first, second) {
+    return first.some(([x, z]) => second.some(([a, b], i) => {
+      const [endX, endZ] = second[(i + 1) % second.length];
+      const dx = endX - a, dz = endZ - b;
+      const t = Math.max(0, Math.min(1, ((x - a) * dx + (z - b) * dz) / (dx * dx + dz * dz || 1)));
+      return (x - a - dx * t) ** 2 + (z - b - dz * t) ** 2 <= reach ** 2;
+    }));
+  }
+  return near(a.rings[0], b.rings[0]) || near(b.rings[0], a.rings[0]);
+}
+
+export function landscapeGroups(cells) {
+  const pending = new Set(cells);
+  const groups = new Map();
+  while (pending.size) {
+    const neighbors = [pending.values().next().value];
+    pending.delete(neighbors[0]);
+    for (const cell of neighbors) for (const other of pending) {
+      if (!closeParcels(cell, other)) continue;
+      pending.delete(other);
+      neighbors.push(other);
+    }
+    const key = neighbors.map(cell => cell.id).sort().join(':');
+    const group = { key, count: neighbors.length, axis: layoutAxis(neighbors), boundary: union(neighbors.flatMap(cell => cell.paths)) };
+    for (const cell of neighbors) groups.set(cell.id, group);
+  }
+  return groups;
+}
 
 function randomSequence(seed) {
   let value = seed >>> 0;
@@ -23,72 +101,205 @@ function circle(x, z, radius, count = 12) {
 }
 
 export function parkFeatureRing({ kind, x, z, radius, turn }) {
-  return kind === 'planting' ? organicLoop(x, z, radius * .77, 1.47, turn) : circle(x, z, radius);
+  if (kind !== 'bench') return circle(x, z, radius);
+  const c = Math.cos(turn), s = Math.sin(turn);
+  return [[-radius, -.24], [radius, -.24], [radius, .24], [-radius, .24]]
+    .map(([a, b]) => [x + c * a - s * b, z + s * a + c * b]);
 }
 
-export function generatePark(cell, config, seed, terrain, context) {
+function promenade(cell, axis) {
+  const border = cell.rings.map(ring => ring.map(axis.local));
+  const values = border[0].map(([u]) => u), start = Math.min(...values), end = Math.max(...values);
+  if (end - start < 6) return [];
+  const count = Math.max(5, Math.ceil((end - start) / 2.4));
+  const runs = [[]];
+  for (let i = 0; i <= count; i++) {
+    const u = start + .12 + (end - start - .24) * i / count;
+    const crosses = border.flatMap(ring => ring.flatMap(([a, v], j) => {
+      const [b, w] = ring[(j + 1) % ring.length];
+      return (a > u) === (b > u) ? [] : [v + (w - v) * (u - a) / (b - a)];
+    })).sort((a, b) => a - b);
+    const spans = crosses.filter((_, j) => j % 2 === 0).map((a, j) => [a, crosses[j * 2 + 1]])
+      .filter(([a, b]) => b - a > 1.9);
+    const previous = runs.at(-1).at(-1);
+    const wish = .9 * Math.sin(u / 11);
+    spans.sort((a, b) => (b[1] - b[0]) - (a[1] - a[0])
+      + .45 * (Math.abs((a[0] + a[1]) / 2 - (previous?.v ?? wish)) - Math.abs((b[0] + b[1]) / 2 - (previous?.v ?? wish))));
+    if (!spans.length) {
+      if (previous) runs.push([]);
+      continue;
+    }
+    const [lo, hi] = spans[0], width = Math.min(3.4, Math.max(1.6, (hi - lo) * .29));
+    const v = Math.max(lo + width * .58, Math.min(hi - width * .58, wish));
+    const [x, z] = axis.world(u, v);
+    if (previous && !cell.inCell((previous.x + x) / 2, (previous.z + z) / 2)) runs.push([]);
+    runs.at(-1).push({ x, z, v, width });
+  }
+  const points = runs.sort((a, b) => b.length - a.length)[0];
+  if (points.length < 3) return [];
+  points.push(accessPoint(points.at(-1), points.at(-2)));
+  points.unshift(accessPoint(points[0], points[1]));
+  return points;
+
+  function accessPoint(end, prior) {
+    const length = Math.hypot(end.x - prior.x, end.z - prior.z) || 1;
+    const dx = (end.x - prior.x) / length, dz = (end.z - prior.z) / length;
+    const at = distance => ({ x: end.x + distance * dx, z: end.z + distance * dz, width: end.width });
+    let last = 0;
+    for (let distance = .45; distance <= 8; distance += .45) {
+      const point = at(distance);
+      if (!cell.inCell(point.x, point.z)) return at(distance);
+      last = distance;
+    }
+    return at(last);
+  }
+}
+
+function across(points, i) {
+  const a = points[Math.max(0, i - 1)], b = points[Math.min(points.length - 1, i + 1)];
+  const length = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+  return [(b.z - a.z) / length, (a.x - b.x) / length];
+}
+
+function edgePoints(point, normal) {
+  return [-1, 1].map(side => [point.x + normal[0] * point.width * side / 2, point.z + normal[1] * point.width * side / 2]);
+}
+
+export function generatePark(cell, config, seed, terrain, context, group = landscapeGroups([cell]).get(cell.id)) {
   const random = randomSequence(seed);
   const elevation = (x, z) => context.sample(x, z, cell.y);
-  const [x0, z0, x1, z1] = cell.box;
-  const features = [];
-  const scale = Math.max(.54, Math.min(1.4, Math.sqrt(cell.area / 650)));
-  const count = Math.min(13, Math.max(1, Math.round(Math.sqrt(cell.area) * config.parkDensity / 280)));
-
-  function add(kind, size) {
-    const radius = size * scale * (.8 + .4 * random());
-    for (let attempt = 0; attempt < 36; attempt++) {
-      const x = x0 + random() * (x1 - x0), z = z0 + random() * (z1 - z0);
-      if (!cell.inCell(x, z) || features.some(item => Math.hypot(x - item.x, z - item.z) < radius + item.radius + .7)) continue;
-      const item = { kind, x, z, radius, turn: random() * Math.PI };
-      const ring = parkFeatureRing(item);
-      if (!ring.every(([px, pz]) => cell.inCell(px, pz))) continue;
-      const height = kind === 'tree' ? radius * 3.15 : .9;
-      if ([[x, z], ...ring].some(([px, pz]) => {
-        const base = elevation(px, pz);
-        return context.decksAt(px, pz).some(deck => deck.y > base && deck.bottom < base + height + .3);
-      })) continue;
-      features.push(item);
-      return;
+  const finishes = [], structures = [], steps = [], features = [];
+  const points = promenade(cell, group.axis);
+  const sides = points.map((point, i) => edgePoints(point, across(points, i)));
+  const walkPlan = sides.length ? planRing([...sides.map(pair => pair[0]), ...sides.map(pair => pair[1]).reverse()]) : [];
+  const walks = walkPlan.length ? intersect(cell.paths, [walkPlan]) : [];
+  const pavements = walks.flatMap(ringsOf), courts = [];
+  for (let i = 2; i < points.length - 2; i += 6) {
+    const point = points[i], normal = across(points, i), side = i % 4 ? -1 : 1;
+    const x = point.x + normal[0] * (point.width / 2 + .65) * side;
+    const z = point.z + normal[1] * (point.width / 2 + .65) * side;
+    const reach = cell.area > 500 ? 2.55 : 1.9;
+    const inset = intersect(cell.paths, [planRing(circle(x, z, reach))]);
+    if (!inset.some(part => areaOf(part) >= 5)) continue;
+    const pocket = difference(inset.flatMap(ringsOf), pavements);
+    if (!pocket.length) continue;
+    courts.push(...pocket);
+    addFurniture({ kind: 'bench', x: x + normal[0] * .82 * side, z: z + normal[1] * .82 * side, radius: .93, turn: group.axis.turn });
+    if (reach > 2) addFurniture({ kind: 'table', x: x + normal[0] * .46 * side + normal[1] * 1.1,
+      z: z + normal[1] * .46 * side - normal[0] * 1.1, radius: .57, turn: group.axis.turn });
+  }
+  const planted = difference(intersect(cell.paths, offset(group.boundary, -.38)).flatMap(ringsOf), [...pavements, ...courts.flatMap(ringsOf)]);
+  const edging = [], beds = [];
+  for (const part of planted) {
+    if (areaOf(part) < 6) continue;
+    const outline = ringsOf(part);
+    const interior = intersect(outline, offset(offset(outline, -.61), .27));
+    if (!interior.length) continue;
+    const inner = interior.flatMap(ringsOf);
+    edging.push(...difference(outline, inner));
+    beds.push(...interior);
+  }
+  const walk = points.map(point => ({ ...point, y: elevation(point.x, point.z) + .04 }));
+  addFinish('paving', walks);
+  addFinish('court', courts);
+  addFinish('planting', beds);
+  addFinish('frame', edging);
+  for (const { rings } of finishes.filter(part => part.kind === 'frame')) {
+    structures.push(landscapeSurface(rings, (x, z) => elevation(x, z) + .13, 'frame', 2.5));
+  }
+  for (let i = 0; i < walk.length - 1; i++) {
+    const a = walk[i], b = walk[i + 1], rise = Math.abs(b.y - a.y), length = Math.hypot(b.x - a.x, b.z - a.z);
+    if (rise < .27 || rise / length < .14) continue;
+    const count = Math.min(Math.floor(length / .29), Math.ceil(rise / .17), 9);
+    if (count < 2) continue;
+    for (let step = 0; step < count; step++) {
+      const [left, right] = [step / count, (step + 1) / count].map(t => sides[i].map(([x, z], j) =>
+        [x + (sides[i + 1][j][0] - x) * t, z + (sides[i + 1][j][1] - z) * t]));
+      const strip = intersect(pavements, [planRing([left[0], right[0], right[1], left[1]])]);
+      const y = a.y + (b.y - a.y) * (step + .5) / count + .07;
+      for (const part of strip) {
+        if (areaOf(part) < .12) continue;
+        const rings = ringsOf(part).map(worldRing);
+        steps.push(landscapeSurface(rings, () => y, 'step'));
+        finishes.push({ kind: 'step', rings });
+      }
+      if (step > 0 && left.every(([x, z]) => cell.inCell(x, z))) structures.push(riser(left, y - (b.y - a.y) / count, y));
     }
   }
-
-  for (let i = 0; i < count; i++) {
-    const bed = i % 3 === 0;
-    add(bed ? 'planting' : 'tree', bed ? 2.6 : 1.6);
+  const plantedPaths = beds.flatMap(ringsOf);
+  const treeSpacing = 9 - config.parkDensity * .038;
+  const localBounds = cell.rings[0].map(group.axis.local);
+  const us = localBounds.map(p => p[0]), vs = localBounds.map(p => p[1]);
+  for (let u = Math.ceil(Math.min(...us) / treeSpacing) * treeSpacing; u < Math.max(...us); u += treeSpacing) {
+    for (let v = Math.ceil(Math.min(...vs) / treeSpacing) * treeSpacing; v < Math.max(...vs); v += treeSpacing) {
+      const [x, z] = group.axis.world(u + (random() - .5) * 1.4, v + (random() - .5) * 1.4);
+      const radius = 1.5 + .55 * random();
+      if (!circle(x, z, radius).every(point => contains(plantedPaths, point))) continue;
+      const base = elevation(x, z);
+      if (context.decksAt(x, z).some(deck => deck.bottom < base + radius * 2.9 && deck.y > base)) continue;
+      features.push({ kind: 'tree', x, z, radius, turn: 0 });
+    }
   }
-  return { id: cell.id, cell, surface: terrain.surface, contours: reliefContours(terrain, elevation), elevation, features };
+  return { id: cell.id, cell, group: group.key, joined: group.count > 1, surface: terrain.surface,
+    contours: reliefContours(terrain, elevation), elevation, features, finishes, structures, steps,
+    walk: walk.filter(point => cell.inCell(point.x, point.z)) };
+
+  function addFinish(kind, parts) {
+    for (const part of parts) finishes.push({ kind, rings: ringsOf(part).map(worldRing) });
+  }
+  function addFurniture(item) {
+    if (parkFeatureRing(item).every(point => contains(courts.flatMap(ringsOf), point))) features.push(item);
+  }
+}
+
+function contains(paths, [x, z]) {
+  const p = { X: Math.round(x * units), Y: Math.round(z * units) };
+  return paths.reduce((inside, ring) => Clipper.Clipper.PointInPolygon(p, ring) ? !inside : inside, false);
+}
+
+function riser([[x0, z0], [x1, z1]], floor, ceiling) {
+  return { kind: 'step', positions: [x0, floor, z0, x1, floor, z1, x1, ceiling, z1, x0, ceiling, z0], indices: [0, 1, 2, 0, 2, 3] };
 }
 
 export function addParkObjects(parent, parks) {
   const primitives = {
     trunk: () => new THREE.CylinderGeometry(.5, .5, 1, 7),
     foliage: () => new THREE.SphereGeometry(.5, 8, 5),
+    timber: () => new THREE.BoxGeometry(1, 1, 1),
+    table: () => new THREE.CylinderGeometry(.5, .5, 1, 12),
   };
   const groups = new Map();
-  function plant(shape, color, x, y, z, width, height, depth) {
+  function plant(shape, color, x, y, z, width, height, depth, turn = 0) {
     const key = shape + color;
     if (!groups.has(key)) groups.set(key, { shape, color, transforms: [] });
     const part = new THREE.Object3D();
     part.position.set(x, y, z);
     part.scale.set(width, height, depth);
+    part.rotation.y = -turn;
     part.updateMatrix();
     groups.get(key).transforms.push(part.matrix);
   }
-  for (const park of parks) for (const { x, z, radius, kind } of park.features) {
+  for (const park of parks) for (const { x, z, radius, kind, turn } of park.features) {
+    const grade = park.elevation(x, z);
     if (kind === 'tree') {
-      const grade = park.elevation(x, z);
-      plant('trunk', '#796045', x, grade + radius, z, .25, radius * 2, .25);
-      plant('foliage', parkPalette.tree, x, grade + radius * 2.02, z, radius * 1.88, radius * 2.05, radius * 1.88);
-      continue;
-    }
-    for (const [px, pz] of [[x, z], ...circle(x, z, radius * .48, 5)]) {
-      plant('foliage', parkPalette.planting, px, park.elevation(px, pz) + .28, pz, radius * .55, .62, radius * .55);
+      plant('trunk', '#625344', x, grade + radius * .72, z, .19, radius * 1.44, .19);
+      plant('foliage', parkPalette.tree, x, grade + radius * 1.95, z, radius * 1.82, radius * 2.14, radius * 1.66);
+    } else if (kind === 'bench') {
+      plant('timber', parkPalette.frame, x, grade + .20, z, radius * 1.42, .40, .31, turn);
+      plant('timber', parkPalette.bench, x, grade + .45, z, radius * 2, .10, .48, turn);
+    } else if (kind === 'table') {
+      plant('table', '#746a57', x, grade + .36, z, .17, .72, .17);
+      plant('table', parkPalette.table, x, grade + .74, z, radius * 2, .075, radius * 2);
+      for (const side of [-1, 1]) {
+        const px = x + Math.cos(turn) * side * .77, pz = z + Math.sin(turn) * side * .77;
+        plant('timber', parkPalette.bench, px, park.elevation(px, pz) + .23, pz, .33, .46, .33, turn);
+      }
     }
   }
   for (const { shape, color, transforms } of groups.values()) {
     const mesh = new THREE.InstancedMesh(primitives[shape](), new THREE.MeshLambertMaterial({ color, flatShading: true }), transforms.length);
     transforms.forEach((matrix, index) => mesh.setMatrixAt(index, matrix));
-    mesh.userData = { studyGeometry: true, studyMaterial: true };
+    mesh.userData = { studyGeometry: true, studyMaterial: true, renderRole: shape === 'foliage' ? 'planting' : 'detail' };
     parent.add(mesh);
   }
 }
