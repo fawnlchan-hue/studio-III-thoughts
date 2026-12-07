@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { fillDefaults, maxResidentialStorey, minResidentialStorey } from './plan-core.mjs';
 
 export const podiumKinds = { solid: 'Plain base', layered: 'Layered podium' };
 export const screenKinds = { none: 'No screen', shade: 'Shade fins', perforated: 'Perforated panels', view: 'Viewing gaps' };
@@ -8,6 +9,60 @@ const cube = [
   [-.5,.5,-.5], [.5,.5,-.5], [.5,.5,.5], [-.5,.5,.5],
 ];
 const faces = [0,1,2,0,2,3,4,6,5,4,7,6,0,4,5,0,5,1,1,5,6,1,6,2,2,6,7,2,7,3,3,7,4,3,4,0];
+
+const slabProfiles = { apartments: [.24, .26], row: [.19, .23], detached: [.12, .19] };
+const exposedSlabFaces = faces.slice(0, -6); // The massing wall closes the inner side of the slab edge.
+
+export function residentialSlabMesh(form) {
+  const mesh = { positions: [], indices: [] };
+  if (!Object.hasOwn(slabProfiles, form.residentialType)) return mesh;
+  const [projection, depth] = slabProfiles[form.residentialType];
+  const storey = THREE.MathUtils.clamp(form.residentialStorey ?? fillDefaults.residentialStorey, minResidentialStorey, maxResidentialStorey);
+  const orientation = Math.sign(THREE.ShapeUtils.area(form.polygon.map(({ x, z }) => new THREE.Vector2(x, z))));
+  for (const ring of form.wallRings) {
+    const normals = ring.map((a, i) => {
+      const b = ring[(i + 1) % ring.length];
+      const length = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      return { x: orientation * (b.z - a.z) / length, z: orientation * (a.x - b.x) / length };
+    });
+    const corners = normals.map((next, i) => {
+      const prev = normals[(i + ring.length - 1) % ring.length];
+      const scale = projection / Math.max(.65, 1 + prev.x * next.x + prev.z * next.z);
+      return { x: ring[i].x + (prev.x + next.x) * scale, z: ring[i].z + (prev.z + next.z) * scale };
+    });
+    for (let i = 0; i < ring.length; i++) {
+      const j = (i + 1) % ring.length;
+      const a = ring[i], b = ring[j];
+      for (let level = storey; level + .12 < Math.max(a.roof, b.roof); level += storey) {
+        const bottom = level - depth;
+        // Clip the storey edge wherever the roof or the ground meets it along a sloping façade.
+        const belowRoof = facingInterval(a.roof - level - .12, b.roof - level - .12);
+        const aboveGround = facingInterval(bottom - (a.base ?? 0) - .10, bottom - (b.base ?? 0) - .10);
+        if (!belowRoof || !aboveGround) continue;
+        const start = Math.max(belowRoof[0], aboveGround[0]);
+        const end = Math.min(belowRoof[1], aboveGround[1]);
+        if ((end - start) * Math.hypot(b.x - a.x, b.z - a.z) < .01) continue;
+        const edge = [interpolate(a, b, start), interpolate(corners[i], corners[j], start),
+          interpolate(corners[i], corners[j], end), interpolate(a, b, end)];
+        const offset = mesh.positions.length / 3;
+        for (const y of [bottom, level]) for (const { x, z } of edge) mesh.positions.push(x, form.y + y, z);
+        mesh.indices.push(...exposedSlabFaces.map(index => index + offset));
+      }
+    }
+  }
+  return mesh;
+
+  function facingInterval(a, b) {
+    if (a >= 0 && b >= 0) return [0, 1];
+    if (a < 0 && b < 0) return null;
+    const crossing = a / (a - b);
+    return a < 0 ? [crossing, 1] : [0, crossing];
+  }
+
+  function interpolate(a, b, t) {
+    return { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t };
+  }
+}
 
 export function tectonicMesh(form, pathIsClear) {
   const { polygon, y, screen = 'none', openness = 55 } = form;

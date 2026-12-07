@@ -116,6 +116,15 @@ export const podiumWalkLift = .22;
 export const minPodiumPassageWidth = 4;
 export const minPodiumHeadroom = 3;
 export const massingSplits = { balanced: 'Proportional pieces', continuous: 'Single continuous form', paired: 'Paired ribbons', fan: 'Radial fan' };
+export const residentialTypes = {
+  general: ['Plain residential', {}],
+  apartments: ['High-rise apartments', { height: 46 }],
+  row: ['Stacked row housing', { height: 11 }],
+  detached: ['Single-detached homes', { height: 6 }],
+};
+export const residentialPreset = type => residentialTypes[type]?.[1];
+export const minResidentialStorey = 3;
+export const maxResidentialStorey = 4;
 export const massingSplitKind = value => ['bands', 'staggered'].includes(value) ? 'paired' : value;
 export const podiumKind = value => ['frontage', 'columns', 'diagrid', 'plinth', 'passage'].includes(value) ? 'layered' : value;
 export const podiumStoreyHeight = values => Math.min(3.5, Math.max(3, values.podiumStorey ?? podiumDefaults.podiumStorey));
@@ -126,6 +135,7 @@ export const fillDefaults = {
   courtSize: 100, courtStretch: 180, courtTurn: 0,
   turn: 0, seam: minMassingGap, minModuleWidth: 6, seed: 1,
   height: 12, heightVariation: 16, depthProfile: 'crest', roofStyle: 'flowing', roofFlow: 60, roofTwist: 25, roofPeak: 0,
+  residentialType: 'general', residentialStorey: 3.5,
   ...podiumDefaults, screen: 'none', openness: 55, podium: 'solid',
 };
 

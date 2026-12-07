@@ -808,6 +808,7 @@ export function generateMassing(cell, config, sample, palette, connect) {
     if (!hasPodium) result.builtArea += area;
     if (followsGround) basePoints.forEach((point, i) => { point.base = elevations[i] - grade - .08; });
     result.masses.push({ x, z, y, polygon: outline, holes: loops.slice(1), roofPatches, wallRings, color, faceted: true, block: true,
+      ...(config.use === 'residential' ? { residentialType: config.residentialType, residentialStorey: config.residentialStorey } : {}),
       podium, screen: config.screen, openness: config.openness });
   }
   // Fit the single roof above every base and passage without changing the height at the seams.
