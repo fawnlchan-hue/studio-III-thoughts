@@ -1,5 +1,6 @@
 import Clipper from './vendor/clipper.mjs';
-import { fillDefaults, massingSplitKind, maxMassingGap, minMassingGap, minMassingHeight, minMassingWidth, podiumKind, podiumStoreyHeight, podiumWalkLift } from './plan-core.mjs';
+import { fillDefaults, massingSplitKind, maxMassingGap, minMassingGap, minMassingHeight, minMassingWidth,
+  minPodiumHeadroom, minPodiumPassageWidth, podiumKind, podiumStoreyHeight, podiumWalkLift } from './plan-core.mjs';
 
 const scale = 1000;
 const path = ring => ring.map(([x, z]) => ({ X: Math.round(x * scale), Y: Math.round(z * scale) }));
@@ -544,12 +545,12 @@ function parcelCourtyard(cell, parcelBasis, interior, config) {
 function podiumPassage(cell, outline, config, sample, connect) {
   const parcelBasis = axes(cell.paths[0], cell.center, 0);
   const middle = parcelInterior(cell, parcelBasis, localBounds(cell.paths, parcelBasis));
-  if (!middle || middle.radius < 1.5) return null;
+  if (!middle || middle.radius * 1.65 < minPodiumPassageWidth) return null;
   const [x, z] = parcelBasis.world(middle.u, middle.v);
   const manual = config.podiumAccess === 'manual';
   const turns = manual ? [config.openingTurn ?? 0] : [0, 22.5, -22.5, 45, -45, 67.5, -67.5, 90];
-  const width = Math.min(config.openingWidth ?? fillDefaults.openingWidth, middle.radius * 1.65);
-  const headroom = config.podiumClearance ?? fillDefaults.podiumClearance;
+  const width = Math.min(Math.max(minPodiumPassageWidth, config.openingWidth ?? fillDefaults.openingWidth), middle.radius * 1.65);
+  const headroom = Math.max(minPodiumHeadroom, config.podiumClearance ?? fillDefaults.podiumClearance);
   const massArea = areaOf(outline);
   const choices = [];
   for (const turn of turns) {
@@ -575,12 +576,12 @@ function podiumPassage(cell, outline, config, sample, connect) {
     const portals = [[left - 3, v], [left + width * .7, v], [right - width * .7, v], [right + 3, v]];
     const sides = sign => portals.map(([along, across], i) => basis.world(along, across + sign * width * (i === 0 || i === 3 ? .66 : .52)));
     const cut = path([...sides(-1), ...sides(1).reverse()]);
-    const overlap = intersection(outline, [cut]).flatMap(ringsOf);
-    const openArea = areaOf(overlap);
+    const overlap = intersection(outline, [cut]);
+    const openArea = areaOf(overlap.flatMap(ringsOf));
     if (openArea > massArea * .72) continue;
     const links = gates.filter(gate => gate.link).length;
     const score = links * 65 + Math.min(openArea, 180) * .12 + Math.min(60, right - left) * .035;
-    choices.push({ score, cut, point, left, right, u, v, gates, links, overlap, basis, turn });
+    choices.push({ score, cut, point, left, right, u, v, gates, links, basis, turn });
   }
   choices.sort((a, b) => b.score - a.score);
   const best = choices[0];
@@ -591,8 +592,9 @@ function podiumPassage(cell, outline, config, sample, connect) {
   if (gates[1].link) points.push(gates[1].link);
   const branch = middle.radius >= 6 && areaOf(cell.paths) >= 650 && links ? findBranch() : null;
   const walk = [...points, ...(branch?.points ?? [])];
-  const overlap = branch ? intersection(outline, [cut, branch.cut]).flatMap(ringsOf) : best.overlap;
-  const ceiling = Math.max(...walk.map(p => p.y), ...overlap.flat().map(p => sample(p.X / scale, p.Y / scale, cell.y) + podiumWalkLift)) + headroom;
+  const overlap = intersection(cell.paths, branch ? union([cut, branch.cut]) : [cut]);
+  const grade = highestGround(overlap, sample, cell.y, 1.5, config.highestTerrain);
+  const ceiling = Math.max(...walk.map(p => p.y), grade + podiumWalkLift) + headroom;
   return { cut, points, width, headroom, ceiling, links: links + Number(Boolean(branch)), branch };
 
   function pointsAlong(axis, start, end) {
@@ -601,7 +603,7 @@ function podiumPassage(cell, outline, config, sample, connect) {
   }
 
   function findBranch() {
-    const widthBranch = Math.min(3.25, width * .62);
+    const widthBranch = minPodiumPassageWidth;
     for (const axis of choices.slice(1)) {
       if (Math.abs(Math.sin((axis.turn - best.turn) * Math.PI / 180)) < .57) continue;
       for (const gate of axis.gates) {
@@ -786,15 +788,6 @@ export function generateMassing(cell, config, sample, palette, connect) {
     result.builtArea = result.podiums.filter(slab => slab.grounded).reduce((area, slab) =>
       area + areaOf([slab.polygon, ...slab.holes].map(toPath)), 0);
   }
-  let opening, openingAxis;
-  const openingShift = config.openingShift ?? 0;
-  if (podium === 'passage') {
-    openingAxis = axes(cell.paths[0], cell.center, config.openingTurn ?? 0);
-    const [lo, hi] = localBounds(parents, openingAxis);
-    const half = (config.openingWidth ?? 6) / 2;
-    opening = path([[lo - 4, -half], [hi + 4, -half], [hi + 4, half], [lo - 4, half]]
-      .map(([x, z]) => openingAxis.world(x, z + openingShift)));
-  }
   let lift = 0;
   for (const polygon of pieces) {
     const area = areaOf(ringsOf(polygon));
@@ -804,39 +797,18 @@ export function generateMassing(cell, config, sample, palette, connect) {
     const z = outline.reduce((sum, p) => sum + p.z, 0) / outline.length;
     const roofPatches = roof.clip(polygon).map(part => ringsOf(part).map(ring => ring.map(xy)));
     if (!roofPatches.length) continue;
-    const openingSides = openingAxis ? outline.map(point => openingAxis.local(point)[1] - openingShift) : [];
-    const cross = opening && Math.min(...openingSides) < -.15 && Math.max(...openingSides) > .15;
-    const voids = cross ? intersection(ringsOf(polygon), [opening]) : [];
-    const voidArea = areaOf(voids.flatMap(ringsOf));
-    const raised = voidArea > 1.4 && area - voidArea >= Math.max(4, area * .12);
-    const followsGround = config.followGround && !hasPodium && !raised;
+    const followsGround = config.followGround && !hasPodium;
     const wallRings = roofWallRings(loops, roofPatches, followsGround);
     const basePoints = followsGround ? wallRings.flat() : outline;
     const elevations = basePoints.map(point => sample(point.x, point.z, cell.y));
     const grade = Math.max(...elevations);
-    const openingHeight = raised ? Math.max(2.5, config.podiumHeight) : 0;
-    const y = podiumTop ?? grade + openingHeight;
+    const y = podiumTop ?? grade;
     const lowestRoof = Math.min(...[...loops.flat(), ...roofPatches.flat(2)].map(roof.at));
     lift = Math.max(lift, y + minMassingHeight - lowestRoof + .000001);
-    const groundParts = [];
-    if (raised) {
-      const remnants = difference(ringsOf(polygon), [opening]);
-      for (const remnant of remnants) {
-        const supportArea = areaOf(ringsOf(remnant));
-        if (supportArea < 2) continue;
-        result.builtArea += supportArea;
-        const [polygon, ...holes] = ringsOf(remnant).map(ring => ring.map(xy));
-        const base = Math.min(...polygon.map(point => sample(point.x, point.z, grade)));
-        const roof = grade + openingHeight - base;
-        for (const loop of [polygon, ...holes]) for (const point of loop) point.roof = roof;
-        groundParts.push({ polygon, holes, x, z, y: base, height: roof, color, faceted: true });
-      }
-    }
-    if (!hasPodium && !raised) result.builtArea += area;
+    if (!hasPodium) result.builtArea += area;
     if (followsGround) basePoints.forEach((point, i) => { point.base = elevations[i] - grade - .08; });
     result.masses.push({ x, z, y, polygon: outline, holes: loops.slice(1), roofPatches, wallRings, color, faceted: true, block: true,
-      podium: podium === 'passage' && !raised ? 'solid' : podium, screen: config.screen, openness: config.openness,
-      groundParts, opening: raised ? voids.map(p => ringsOf(p).map(ring => ring.map(xy))) : [], openingHeight });
+      podium, screen: config.screen, openness: config.openness });
   }
   // Fit the single roof above every base and passage without changing the height at the seams.
   for (const form of result.masses) {
@@ -905,10 +877,10 @@ export function pathOracle(partition) {
 
 export const mergeDefaults = { width: 9, clearance: 4.5, roofDepth: 3, landing: 3, surface: 'mapped' };
 
-function frontage(forms) {
+function frontage(forms, spacing = 4) {
   return forms.flatMap(form => form.polygon.flatMap((point, index) => {
     const end = form.polygon[(index + 1) % form.polygon.length];
-    const steps = Math.max(1, Math.ceil(Math.hypot(end.x - point.x, end.z - point.z) / 4));
+    const steps = Math.max(1, Math.ceil(Math.hypot(end.x - point.x, end.z - point.z) / spacing));
     return Array.from({ length: steps }, (_, i) => ({
       x: point.x + (end.x - point.x) * i / steps,
       z: point.z + (end.z - point.z) * i / steps,
@@ -919,32 +891,17 @@ function frontage(forms) {
 
 function buildingBridges(forms, limits, podiumTop, passage, config, center, sample) {
   if (config.podiumBridges === 'open' || config.podiumSpread <= .15 || !limits.length || forms.length < 2) return [];
-  const top = podiumTop + podiumStoreyHeight(config);
-  const bottom = top - 1.45;
-  if (bottom < (passage?.ceiling ?? -Infinity)) return [];
-
   const footprints = forms.map(form => [form.polygon, ...form.holes].map(toPath));
   const walls = union(footprints.flat());
-  const width = Math.min(7, Math.max(3.3, config.podiumSpread * .9));
-  const spans = findPodiumBridges(forms, footprints, limits, width, bottom, sample);
-  const connectors = difference(spans, walls).filter(part => {
-    const rings = ringsOf(part);
-    if (areaOf(rings) <= .45) return false;
-    const joints = offset(rings, .05, .01);
-    return footprints.filter(form => areaOf(intersection(joints, form).flatMap(ringsOf)) > .035).length >= 2;
-  });
-  const height = top - bottom;
-  return connectors.map(part => {
-    const [polygon, ...holes] = ringsOf(part).map(ring => ring.map(point => ({ ...xy(point), roof: height })));
-    return { ...center, y: bottom, height, polygon, holes, tier: config.podiumTiers - 1,
-      color: forms[0].color, faceted: true };
-  });
-}
-
-function findPodiumBridges(forms, footprints, limits, width, floor, sample) {
-  const stations = forms.map(form => frontage([form]));
+  const cuts = passage ? [passage.cut, ...(passage.branch ? [passage.branch.cut] : [])] : [];
+  const height = podiumStoreyHeight(config);
+  const grade = podiumTop - config.podiumTiers * height;
+  const minimumWidth = minPodiumPassageWidth + .01; // Allow for millimetre rounding during clipping.
+  const preferredWidth = Math.min(7, Math.max(minimumWidth, config.podiumSpread * .9));
+  const widths = preferredWidth === minimumWidth ? [minimumWidth] : [preferredWidth, minimumWidth];
+  const stations = forms.map(form => frontage([form], 2.5));
   const candidates = [];
-  const maxGap = Math.max(9, width * 2.1);
+  const maxGap = Math.max(9, preferredWidth * 2.1);
   for (let i = 0; i < forms.length - 1; i++) for (let j = i + 1; j < forms.length; j++) {
     const nearby = [];
     for (const a of stations[i]) for (const b of stations[j]) {
@@ -952,39 +909,87 @@ function findPodiumBridges(forms, footprints, limits, width, floor, sample) {
       if (length >= 1.2 && length < maxGap) nearby.push({ a, b, length });
     }
     nearby.sort((a, b) => a.length - b.length);
-    for (const { a, b, length } of nearby.slice(0, 24)) {
-      if (floor - sample((a.x + b.x) / 2, (a.z + b.z) / 2, floor - 5) < 3) continue;
-      const angle = Math.atan2(b.z - a.z, b.x - a.x);
-      const radius = width / 2;
-      const landing = Math.min(1.2, radius * .45);
-      const capsule = [a, b].flatMap((point, end) => {
-        const start = angle + (end ? -.5 : .5) * Math.PI;
-        const signed = end ? landing : -landing;
-        return Array.from({ length: 7 }, (_, step) => {
-          const phase = start + step * Math.PI / 6;
-          return [point.x + signed * Math.cos(angle) + radius * Math.cos(phase), point.z + signed * Math.sin(angle) + radius * Math.sin(phase)];
-        });
-      });
-      const ring = path(capsule);
-      const clipped = intersection([ring], limits);
-      if (clipped.length !== 1 || areaOf(ringsOf(clipped[0])) < areaOf([ring]) - .18) continue;
-      const [left, right] = [i, j].map(index => areaOf(intersection([ring], footprints[index]).flatMap(ringsOf)));
-      if (Math.min(left, right) < Math.max(2.1, width * .64)) continue;
-      if (footprints.some((other, index) => index !== i && index !== j && areaOf(intersection([ring], other).flatMap(ringsOf)) > 1)) continue;
-      if (forms[i].y + a.form.roofAt(a) < floor + 2 || forms[j].y + b.form.roofAt(b) < floor + 2) continue;
-      candidates.push({ paths: ringsOf(clipped[0]), length });
-      break;
+    for (const pair of nearby.slice(0, 48)) {
+      let span;
+      for (const width of widths) {
+        span = bridgeSpan(pair, width, i, j);
+        if (span) break;
+      }
+      if (span) { candidates.push(span); break; }
     }
   }
   candidates.sort((a, b) => a.length - b.length);
   const selected = [];
   const budget = Math.min(3, Math.max(1, Math.floor(forms.length / 3)));
-  for (const { paths } of candidates) {
-    if (areaOf(intersection(selected.flat(), paths).flatMap(ringsOf)) > 2) continue;
-    selected.push(paths);
+  for (const span of candidates) {
+    if (selected.some(other => intersection(other.rings, span.rings).length)) continue;
+    selected.push(span);
     if (selected.length === budget) break;
   }
-  return union(selected.flat());
+  return selected.map(({ rings, width, bottom }) => {
+    const [polygon, ...holes] = rings.map(ring => ring.map(point => ({ ...xy(point), roof: height })));
+    return { ...center, y: bottom, height, width, polygon, holes, tier: config.podiumTiers - 1, color: forms[0].color, faceted: true };
+  });
+
+  function bridgeSpan({ a, b, length }, width, i, j) {
+    const dx = (b.x - a.x) / length, dz = (b.z - a.z) / length;
+    const half = width / 2;
+    const at = (u, v) => [a.x + u * dx - v * dz, a.z + u * dz + v * dx];
+    const ribbon = (start, end) => path([at(start, -half), at(end, -half), at(end, half), at(start, half)]);
+    const left = landing(0, -1, footprints[i]), right = landing(length, 1, footprints[j]);
+    if (left === null || right === null) return null;
+
+    // The full ribbon fits at both landings. Render only the gap between the existing façades.
+    const band = [ribbon(left, right)];
+    if (difference(band, limits).length) return null;
+    if (footprints.some((footprint, index) => index !== i && index !== j && intersection(band, footprint).length)) return null;
+    const gap = difference(band, walls);
+    if (gap.length !== 1 || gap[0].holes.length) return null;
+    const rings = ringsOf(gap[0]);
+    if (areaOf(rings) < width * .75) return null;
+    const ground = highestGround(gap, sample, grade, 1, config.highestTerrain);
+    const passageLimit = cuts.length && intersection(rings, cuts).length ? passage.ceiling : -Infinity;
+    const bottom = Math.max(podiumTop, ground + minPodiumHeadroom + podiumWalkLift, passageLimit);
+    if (![i, j].every(index => fitsUnderRoof(forms[index], band, bottom + height))) return null;
+    return { rings, width, bottom, length };
+
+    function landing(station, side, footprint) {
+      for (let depth = .5; depth <= width + .5; depth += .5) {
+        const end = station + side * depth;
+        const portal = ribbon(Math.min(end, end - side * .35), Math.max(end, end - side * .35));
+        if (portal.some(point => Clipper.Clipper.PointInPolygon(point, footprint[0]) !== 1)) continue;
+        if (difference([portal], footprint).length === 0) return end;
+      }
+      return null;
+    }
+  }
+}
+
+function fitsUnderRoof(form, band, top) {
+  const low = Math.min(...form.roofPatches.flat(2).map(point => point.roof));
+  if (form.y + low >= top) return true;
+  return form.roofPatches.every(patch => intersection(band, patch.map(toPath)).every(part =>
+    ringsOf(part).flat().every(point => form.y + form.roofAt(xy(point)) >= top)));
+}
+
+function highestGround(parts, sample, fallback, step, highestTerrain) {
+  const exact = highestTerrain?.(parts.flatMap(ringsOf));
+  if (Number.isFinite(exact)) return exact;
+  let highest = -Infinity;
+  for (const part of parts) {
+    const edges = ringsOf(part).flat();
+    const xs = edges.map(p => p.X / scale), zs = edges.map(p => p.Y / scale);
+    for (const p of edges) highest = Math.max(highest, sample(p.X / scale, p.Y / scale, fallback));
+    for (let x = Math.min(...xs); x < Math.max(...xs); x += step) {
+      for (let z = Math.min(...zs); z < Math.max(...zs); z += step) {
+        const point = { X: Math.round(x * scale), Y: Math.round(z * scale) };
+        if (Clipper.Clipper.PointInPolygon(point, part.outer) === 0
+          || part.holes.some(hole => Clipper.Clipper.PointInPolygon(point, hole) === 1)) continue;
+        highest = Math.max(highest, sample(x, z, fallback));
+      }
+    }
+  }
+  return highest;
 }
 
 const outerRing = ring => ring.map(point => [point.x, point.z]);
@@ -1018,7 +1023,7 @@ export function mergeAcrossPath(formsA, formsB, config, onPath, grade) {
     if (crossing < Math.max(1, Math.floor(steps * .22))) continue;
     encounteredPath = true;
     const pathY = Math.max(...ground);
-    const podium = [a.form.podium, b.form.podium].some(type => type === 'layered' || type === 'passage');
+    const podium = a.form.podium === 'layered' || b.form.podium === 'layered';
     const level = (config.surface ?? 'mapped') !== 'mapped' || podium ? Math.max(a.form.y, b.form.y) : -Infinity;
     const y = Math.max(pathY + config.clearance, level);
     if (y + config.roofDepth > Math.min(roofY(a), roofY(b)) + .1) continue;

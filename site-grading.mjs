@@ -27,33 +27,50 @@ export function parcelTerrain(model) {
     return { ring, box, height };
   });
 
-  return cell => {
-    const [x0, z0, x1, z1] = cell.box;
-    const positions = [], indices = [];
-    let low = Infinity, high = -Infinity;
+  function* terrainCuts(paths, [x0, z0, x1, z1]) {
     for (const { ring, box: [a, b, c, d], height } of terrain) {
       if (x0 >= c || z0 >= d || a >= x1 || b >= z1) continue;
       const clip = new Clipper.Clipper();
-      clip.AddPaths(cell.paths, Clipper.PolyType.ptSubject, true);
+      clip.AddPaths(paths, Clipper.PolyType.ptSubject, true);
       clip.AddPath(ring, Clipper.PolyType.ptClip, true);
       const tree = new Clipper.PolyTree();
       clip.Execute(Clipper.ClipType.ctIntersection, tree, Clipper.PolyFillType.pftEvenOdd, Clipper.PolyFillType.pftEvenOdd);
-      for (const { outer, holes } of Clipper.JS.PolyTreeToExPolygons(tree)) {
-        const rings = [outer, ...holes].map(ring => ring.map(({ X, Y }) => new Vector2(X / scale, Y / scale)));
-        const faces = ShapeUtils.triangulateShape(rings[0], rings.slice(1));
-        if (!faces.length) continue;
-        const offset = positions.length / 3;
-        for (const { x, y: z } of rings.flat()) {
-          const y = height(x, z);
-          low = Math.min(low, y);
-          high = Math.max(high, y);
-          positions.push(x, y, z);
-        }
-        for (const face of faces) for (const index of face) indices.push(offset + index);
+      for (const { outer, holes } of Clipper.JS.PolyTreeToExPolygons(tree)) yield { rings: [outer, ...holes], height };
+    }
+  }
+
+  function measure(cell) {
+    const positions = [], indices = [];
+    let low = Infinity, high = -Infinity;
+    for (const { rings, height } of terrainCuts(cell.paths, cell.box)) {
+      const loops = rings.map(ring => ring.map(({ X, Y }) => new Vector2(X / scale, Y / scale)));
+      const faces = ShapeUtils.triangulateShape(loops[0], loops.slice(1));
+      if (!faces.length) continue;
+      const offset = positions.length / 3;
+      for (const { x, y: z } of loops.flat()) {
+        const y = height(x, z);
+        low = Math.min(low, y);
+        high = Math.max(high, y);
+        positions.push(x, y, z);
       }
+      for (const face of faces) for (const index of face) indices.push(offset + index);
     }
     return { surface: { positions, indices }, low: Number.isFinite(low) ? low : cell.y, high: Number.isFinite(high) ? high : cell.y };
+  }
+
+  measure.highest = paths => {
+    if (!paths.length) return -Infinity;
+    const points = paths.flat();
+    const xs = points.map(p => p.X / scale), zs = points.map(p => p.Y / scale);
+    const box = [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)];
+    let high = -Infinity;
+    for (const { rings, height } of terrainCuts(paths, box)) {
+      // A planar terrain facet reaches its highest point at a vertex of the clipped polygon.
+      for (const { X, Y } of rings[0]) high = Math.max(high, height(X / scale, Y / scale));
+    }
+    return high;
   };
+  return measure;
 }
 
 export function deckEdges(decks) {
