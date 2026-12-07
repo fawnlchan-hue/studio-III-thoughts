@@ -118,12 +118,14 @@ export const minPodiumPassageWidth = 4;
 export const minPodiumHeadroom = 3;
 export const minPodiumGroundHeight = 3;
 export const maxPodiumGroundHeight = 8;
+export const podiumLiftRange = [1, 12];
+export const maxRowHousingHeight = 11;
 export const massingSplits = { balanced: 'Proportional pieces', continuous: 'Single continuous form', paired: 'Paired ribbons', fan: 'Radial fan' };
 export const residentialTypes = {
   general: ['Plain residential', {}],
   midrise: ['Mid-rise apartments', { height: 24, residentialSlabPattern: 'diagonal' }],
   apartments: ['High-rise apartments', { height: 46 }],
-  row: ['Stacked row housing', { height: 11 }],
+  row: ['Stacked row housing', { height: 10, roofStyle: 'level', residentialStorey: 3 }],
   detached: ['Single-detached homes', { height: 6 }],
 };
 export const residentialPreset = type => residentialTypes[type]?.[1];
@@ -134,7 +136,7 @@ export const residentialSlabPatterns = {
 };
 export function slabPatternFor(type, pattern) {
   return Object.hasOwn(residentialSlabPatterns, pattern) && (pattern !== 'diagonal' || type === 'midrise')
-    ? pattern : type === 'midrise' ? 'diagonal' : 'single';
+    ? pattern : type === 'midrise' ? 'diagonal' : type === 'row' ? 'staggered' : 'single';
 }
 export const commercialSlabStyles = { none: 'Plain commercial', shallow: 'Shallow slab edges', projecting: 'Projecting slab edges' };
 export const minSlabStorey = 3;
@@ -144,8 +146,9 @@ export const slabProjectionRange = [.1, 3];
 export const slabDepthRange = [.1, .6];
 export const slabSides = { auto: 'Longest facade', north: 'North', east: 'East', south: 'South', west: 'West' };
 export const terraceSides = { ...slabSides, auto: 'Automatic' };
+export const terraceUses = { garden: 'Planted garden', paved: 'Paved terrace' };
 export const defaultSlabBias = 35;
-const slabProfiles = { midrise: [1.65, .24, true], apartments: [2, .26, true], row: [.19, .23, true],
+const slabProfiles = { midrise: [1.65, .24, true], apartments: [2, .26, true], row: [.85, .23, true],
   detached: [.12, .19, true], shallow: [.10, .22], projecting: [.30, .3] };
 export function storeySlabSpec(slabs) {
   if (!Object.hasOwn(slabProfiles, slabs?.profile)) return null;
@@ -191,7 +194,7 @@ export const fillDefaults = {
   height: 12, heightVariation: 16, depthProfile: 'crest', roofStyle: 'flowing', roofFlow: 60, roofTwist: 25, roofPeak: 0,
   residentialType: 'general', residentialStorey: defaultSlabStorey,
   commercialSlabs: 'none', commercialStorey: defaultSlabStorey,
-  ...podiumDefaults, podium: 'solid',
+  ...podiumDefaults, podium: 'solid', podiumLiftHeight: 3.25,
 };
 
 export const landmarkDefaults = {
@@ -206,7 +209,7 @@ export function generateParcelRules(cell, current, random = Math.random) {
   const residentialType = current.use === 'residential' ? pick(Object.keys(residentialTypes)) : 'general';
   const typical = residentialPreset(residentialType)?.height ?? current.height;
   const roomy = cell.area >= 350;
-  const podium = roomy ? pick(['solid', 'solid', 'layered']) : 'solid';
+  const podium = roomy ? pick(['solid', 'solid', 'layered', 'lifted']) : 'solid';
   const maxPieces = Math.max(1, Math.min(9, Math.floor(cell.area / 95)));
   const roofStyle = pick(['flowing', 'flowing', 'canopy', 'saddle', 'level']);
   const result = {
@@ -238,7 +241,16 @@ export function generateParcelRules(cell, current, random = Math.random) {
     result[current.use + 'SlabSide'] = pick(Object.keys(slabSides));
     result[current.use + 'SlabBias'] = number(15, 75);
   }
-  if (residentialType === 'midrise') result.residentialTerraceSide = pick(Object.keys(terraceSides));
+  if (residentialType === 'midrise') {
+    result.residentialTerraceSide = pick(Object.keys(terraceSides));
+    result.residentialTerraceUse = pick(['garden', 'garden', 'paved']);
+  }
+  if (residentialType === 'row') {
+    result.height = number(8, maxRowHousingHeight);
+    result.roofStyle = 'level';
+    result.residentialStorey = 3;
+  }
+  if (podium === 'lifted') result.podiumLiftHeight = number(4, 12) / 2;
   return result;
 }
 
