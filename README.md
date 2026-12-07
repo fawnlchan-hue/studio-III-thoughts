@@ -13,7 +13,7 @@ Open http://127.0.0.1:4173 in a WebGL 2 browser. The app and model are served lo
 Open **Masterplan** from the masthead for district-scale work.
 
 - **Masterplan → Site rules** fills every program with study massing by default. Site parameters cascade into program and parcel settings. Generated buildings have a minimum usable width of 3 m and a minimum roof height of 5 m above their base. **Minimum module width** can limit subdivisions further. Turn off a program or clear a cell to keep it open.
-- **Site rules → Site grading** terraces parcels toward nearby walkway elevations. Adjust maximum grade rise and terrace reach to compare ground profiles. **Parcels → Parcel ground** can use the imported grade or favor a lower or upper adjacent walkway. Generated massing and landmark foundations meet the local ground, and the elevated decks retain the lower terrain beneath their spans.
+- Parcels use the imported terrain elevations by default, and the parcel summary shows the ground variation. Enable **Site rules → Site grading** to try terraces toward nearby walks. Adjust maximum grade rise and terrace reach to compare ground profiles. **Parcels → Parcel ground** can use the imported grade or favor a lower or upper adjacent walkway. Generated massing and landmark foundations meet the local ground.
 - Under **Site rules → Green / public space**, choose **Generative parks**. Broad, low-poly landforms fill each park parcel. **Landform relief** controls the free rise above the existing ground. Each park has one continuous walk where the parcel can fit one. Where there's room to grade a connection, the walk meets the adjacent deck at its modeled height. Underpasses link the ends of park paths where there is at least 2.5 m of modeled clearance. People in 3D follow the elevation of the walks. Adjust path curvature, water frequency, and park connections in the same inspector, or override the program on an individual parcel.
 - **Masterplan → Parcels** edits the selected cell. Change its program, populate it with masses, or adjust subdivision, height, and footprint. **New roof variation** changes the height variation along the parcel. **Clear massing** holds the parcel open even when its program is enabled. **Use site / program rules** clears the local massing override.
 - Low-poly blocks follow the colored parcel edges, with seam width adjustable from 1.5 to 5 m. **Subdivision** offers proportional pieces, a single continuous form, paired ribbons, and a radial fan. Fan seams lead to a shared open junction. **Split rotation** turns the layout within the parcel while each connected outline stays intact. **Boundary & fill → Courtyard** carves a rounded opening through the massing to expose the parcel ground. Resize, stretch, or rotate the opening. The parcel summary shows the fitted courtyard dimensions. The cut reshapes the blocks it intersects and preserves the surrounding layout and roof flow.
@@ -56,9 +56,9 @@ The **Existing buildings** layer uses a simplified, flat-shaded copy of the Maya
 
     node tools/simplify_context.mjs data/west-village.json path/to/meshopt_simplifier.js
 
-The ground and river vertices come from `Terrain_Model.obj`. They use the Maya triangulation verified against the OBJ's faces. Refresh the ground and river in the site snapshot with:
+The site uses three separate OBJ layers for terrain, river, and existing buildings. The December 6 terrain and building context share the parcel coordinates. The supplied river matched the previous river in X and Y, with a +2572.027766 m displacement in Z. Refresh these layers in the site snapshot with the measured correction:
 
-    node tools/update_terrain.mjs path/to/Terrain_Model.obj data/west-village.json
+    node tools/update_site.mjs path/to/Terrain_December_06.obj path/to/River.obj path/to/Building_Context_December_06.obj data/west-village.json -2572.027766
 
 After replacing the Maya export, regenerate the path-bounded plan cells with Python and Shapely:
 

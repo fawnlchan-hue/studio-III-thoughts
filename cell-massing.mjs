@@ -370,7 +370,7 @@ function pathBounds(ring) {
     [Math.min(x0, X), Math.min(z0, Y), Math.max(x1, X), Math.max(z1, Y)], [Infinity, Infinity, -Infinity, -Infinity]);
 }
 
-function roofWallRings(loops, roofPatches) {
+function roofWallRings(loops, roofPatches, followsGround) {
   const vertices = [...new Map(roofPatches.flat(2).map(point => [point.x + ':' + point.z, point])).values()];
   return loops.map(ring => ring.flatMap((a, i) => {
     const b = ring[(i + 1) % ring.length];
@@ -384,8 +384,16 @@ function roofWallRings(loops, roofPatches) {
       breaks.push({ point, along });
     }
     breaks.sort((left, right) => left.along - right.along);
-    const base = a.base ?? 0, rise = (b.base ?? 0) - base;
-    return [a, ...breaks.map(({ point, along }) => ({ ...point, base: base + rise * along / length }))];
+    const stations = [a, ...breaks.map(({ point }) => ({ x: point.x, z: point.z }))];
+    if (!followsGround) return stations;
+    return stations.flatMap((start, j) => {
+      const end = stations[j + 1] ?? b;
+      const count = Math.max(1, Math.ceil(Math.hypot(end.x - start.x, end.z - start.z) / 4));
+      return [start, ...Array.from({ length: count - 1 }, (_, k) => {
+        const t = (k + 1) / count;
+        return { x: start.x + (end.x - start.x) * t, z: start.z + (end.z - start.z) * t };
+      })];
+    });
   }));
 }
 
@@ -740,12 +748,16 @@ export function generateMassing(cell, config, sample, palette, connect) {
     const z = outline.reduce((sum, p) => sum + p.z, 0) / outline.length;
     const roofPatches = roof.clip(polygon).map(part => ringsOf(part).map(ring => ring.map(xy)));
     if (!roofPatches.length) continue;
-    const grade = Math.max(...outline.map(point => sample(point.x, point.z, cell.y)));
     const openingSides = openingAxis ? outline.map(point => openingAxis.local(point)[1] - openingShift) : [];
     const cross = opening && Math.min(...openingSides) < -.15 && Math.max(...openingSides) > .15;
     const voids = cross ? intersection(ringsOf(polygon), [opening]) : [];
     const voidArea = areaOf(voids.flatMap(ringsOf));
     const raised = voidArea > 1.4 && area - voidArea >= Math.max(4, area * .12);
+    const followsGround = config.followGround && !hasPodium && !raised;
+    const wallRings = roofWallRings(loops, roofPatches, followsGround);
+    const basePoints = followsGround ? wallRings.flat() : outline;
+    const elevations = basePoints.map(point => sample(point.x, point.z, cell.y));
+    const grade = Math.max(...elevations);
     const openingHeight = raised ? Math.max(2.5, config.podiumHeight) : 0;
     const y = podiumTop ?? grade + openingHeight;
     const lowestRoof = Math.min(...[...loops.flat(), ...roofPatches.flat(2)].map(roof.at));
@@ -765,20 +777,16 @@ export function generateMassing(cell, config, sample, palette, connect) {
       }
     }
     if (!hasPodium && !raised) result.builtArea += area;
-    if (config.followGround && !hasPodium && !raised) {
-      for (const loop of loops) for (const point of loop) point.base = sample(point.x, point.z, grade) - grade - .08;
-    }
-    result.masses.push({ x, z, y, polygon: outline, holes: loops.slice(1), roofPatches, color, faceted: true, block: true,
+    if (followsGround) basePoints.forEach((point, i) => { point.base = elevations[i] - grade - .08; });
+    result.masses.push({ x, z, y, polygon: outline, holes: loops.slice(1), roofPatches, wallRings, color, faceted: true, block: true,
       podium: podium === 'passage' && !raised ? 'solid' : podium, screen: config.screen, openness: config.openness,
       groundParts, opening: raised ? voids.map(p => ringsOf(p).map(ring => ring.map(xy))) : [], openingHeight });
   }
   // Fit the single roof above every base and passage without changing the height at the seams.
   for (const form of result.masses) {
-    const loops = [form.polygon, ...form.holes];
     form.roofAt = point => roof.at(point) + lift - form.y;
     const roofVertices = form.roofPatches.flat(2);
-    for (const point of [...loops.flat(), ...roofVertices]) point.roof = form.roofAt(point);
-    form.wallRings = roofWallRings(loops, form.roofPatches);
+    for (const point of [...form.wallRings.flat(), ...roofVertices]) point.roof = form.roofAt(point);
     form.height = Math.max(...roofVertices.map(point => point.roof));
   }
   if (hasPodium && result.masses.length) {

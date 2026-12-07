@@ -1,14 +1,61 @@
+import { ShapeUtils, Vector2 } from 'three';
 import { landscapeSampler, landscapeSidewalls, landscapeSurface, passageClearance, trailDistance, walkwayMesh } from './park-landscape.mjs';
+import { trianglesOf } from './plan-core.mjs';
 import Clipper from './vendor/clipper.mjs';
 
-export const gradingDefaults = { enabled: true, rise: 10, reach: 65 };
-export const gradeChoices = { existing: 'Existing terrain', lower: 'Lower adjacent walkway', upper: 'Upper adjacent walkway' };
+export const gradingDefaults = { enabled: false, rise: 10, reach: 65 };
+export const gradeChoices = { existing: 'Imported terrain', lower: 'Lower adjacent walkway', upper: 'Upper adjacent walkway' };
 export const gradeColors = { grade: '#aaa482', retaining: '#96866f', landing: '#cfc2a7' };
 const stationSize = 12;
 const searchRadius = 5.5;
 const unit = n => Math.max(0, Math.min(1, n));
 const ease = t => t * t * (3 - 2 * t);
 const separation = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+
+export function parcelTerrain(model) {
+  const scale = 1000;
+  const terrain = model.objects.filter(object => object.group === 'terrain').flatMap(trianglesOf).map(({ p, det }) => {
+    const [ax, ay, az, bx, by, bz, cx, cy, cz] = p;
+    const ring = [[ax, az], [bx, bz], [cx, cz]].map(([x, z]) => ({ X: Math.round(x * scale), Y: Math.round(z * scale) }));
+    const box = [Math.min(ax, bx, cx), Math.min(az, bz, cz), Math.max(ax, bx, cx), Math.max(az, bz, cz)];
+    function height(x, z) {
+      const u = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / det;
+      const v = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / det;
+      // Clipping rounds the plan coordinates to millimetres, especially noticeable at steep faces.
+      const a = unit(u), b = unit(v), c = unit(1 - u - v);
+      return (a * ay + b * by + c * cy) / (a + b + c);
+    }
+    return { ring, box, height };
+  });
+
+  return cell => {
+    const [x0, z0, x1, z1] = cell.box;
+    const positions = [], indices = [];
+    let low = Infinity, high = -Infinity;
+    for (const { ring, box: [a, b, c, d], height } of terrain) {
+      if (x0 >= c || z0 >= d || a >= x1 || b >= z1) continue;
+      const clip = new Clipper.Clipper();
+      clip.AddPaths(cell.paths, Clipper.PolyType.ptSubject, true);
+      clip.AddPath(ring, Clipper.PolyType.ptClip, true);
+      const tree = new Clipper.PolyTree();
+      clip.Execute(Clipper.ClipType.ctIntersection, tree, Clipper.PolyFillType.pftEvenOdd, Clipper.PolyFillType.pftEvenOdd);
+      for (const { outer, holes } of Clipper.JS.PolyTreeToExPolygons(tree)) {
+        const loops = [outer, ...holes].map(loop => loop.map(({ X, Y }) => new Vector2(X / scale, Y / scale)));
+        const offset = positions.length / 3;
+        const faces = ShapeUtils.triangulateShape(loops[0], loops.slice(1));
+        if (!faces.length) continue;
+        for (const { x, y: z } of loops.flat()) {
+          const y = height(x, z);
+          low = Math.min(low, y);
+          high = Math.max(high, y);
+          positions.push(x, y, z);
+        }
+        for (const face of faces) for (const index of face) indices.push(offset + index);
+      }
+    }
+    return { surface: { positions, indices }, low: Number.isFinite(low) ? low : cell.y, high: Number.isFinite(high) ? high : cell.y };
+  };
+}
 
 export function deckEdges(decks) {
   const edges = [];
