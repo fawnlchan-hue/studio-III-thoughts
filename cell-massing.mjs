@@ -4,6 +4,7 @@ import { fillDefaults, massingSplitKind, maxMassingGap, minMassingGap, minMassin
   facadeOrientation, programSlabs, storeySlabSpec } from './plan-core.mjs';
 
 const scale = 1000;
+const cardinalBearings = { north: { x: 0, z: -1 }, east: { x: 1, z: 0 }, south: { x: 0, z: 1 }, west: { x: -1, z: 0 } };
 const path = ring => ring.map(([x, z]) => ({ X: Math.round(x * scale), Y: Math.round(z * scale) }));
 const ringsOf = polygon => [polygon.outer, ...polygon.holes];
 const areaOf = paths => Math.abs(paths.reduce((area, ring) => area + Clipper.Clipper.Area(ring), 0)) / scale ** 2;
@@ -834,15 +835,14 @@ function landscapedPodium(cell, outline, limits, exclusions, top, config, sample
 }
 
 function terraceBearing(cell, side, passage) {
-  const bearings = { north: { x: 0, z: -1 }, south: { x: 0, z: 1 }, east: { x: 1, z: 0 }, west: { x: -1, z: 0 } };
-  if (Object.hasOwn(bearings, side)) return bearings[side];
-  if (!passage) return bearings.south;
+  if (Object.hasOwn(cardinalBearings, side)) return cardinalBearings[side];
+  if (!passage) return cardinalBearings.south;
   const ends = [passage.points[0], passage.points.at(-1)];
   const score = point => (point.tier || point.connected ? 16 : point.underpass ? 9 : 0) - point.y;
   const end = score(ends[0]) >= score(ends[1]) ? ends[0] : ends[1];
   const x = end.x - cell.center.x, z = end.z - cell.center.z;
   const length = Math.hypot(x, z);
-  return length > .05 ? { x: x / length, z: z / length } : bearings.south;
+  return length > .05 ? { x: x / length, z: z / length } : cardinalBearings.south;
 }
 
 function plantingAtGrade(boundary, outline, slabs, exclusions, passage, spread) {
@@ -1030,7 +1030,8 @@ export function generateMassing(cell, config, sample, palette, connect) {
     for (const point of [...form.wallRings.flat(), ...roofVertices]) point.roof = form.roofAt(point);
     form.height = Math.max(...roofVertices.map(point => point.roof));
     if (storeySlabs?.profile === 'midrise') {
-      terraceMidrise(form, roof.clip, config.followGround && !hasPodium ? point => sample(point.x, point.z, cell.y) - form.y - .08 : null);
+      terraceMidrise(form, roof.clip, config.residentialTerraceSide,
+        config.followGround && !hasPodium ? point => sample(point.x, point.z, cell.y) - form.y - .08 : null);
     }
   }
   if (hasPodium && result.masses.length > 1 && config.podiumBridges !== 'open') {
@@ -1210,8 +1211,7 @@ function buildingBridges({ masses: forms, podiums, passage }, limits, podiumTop,
 }
 
 function preferredSlabSide(polygon, side) {
-  const cardinal = { north: { x: 0, z: -1 }, east: { x: 1, z: 0 }, south: { x: 0, z: 1 }, west: { x: -1, z: 0 } };
-  if (Object.hasOwn(cardinal, side)) return cardinal[side];
+  if (Object.hasOwn(cardinalBearings, side)) return cardinalBearings[side];
   const direction = facadeOrientation(polygon);
   let longest = 0, normal;
   for (const [i, a] of polygon.entries()) {
@@ -1241,39 +1241,38 @@ function slabFootprint(polygon, slabs, balconies) {
   return { polygon, storeySlabs: { ...slabs, projection: Math.min(projection, .24) } };
 }
 
-function terraceMidrise(form, clipRoof, baseAt) {
+function terraceMidrise(form, clipRoof, side, baseAt) {
   const { storey, projection, depth } = storeySlabSpec(form.storeySlabs);
   const footprint = { outer: toPath(form.polygon), holes: form.holes.map(toPath) };
   const bounds = form.slabBounds ?? ringsOf(footprint);
   const orientation = facadeOrientation(form.polygon);
   const direction = form.storeySlabs.direction;
-  const edges = form.polygon.map((a, i) => {
+  const facing = Object.hasOwn(cardinalBearings, side) ? cardinalBearings[side] : null;
+  const axes = facing ? [{ x: form.x, z: form.z, dx: -facing.x, dz: -facing.z }] : form.polygon.map((a, i) => {
     const b = form.polygon[(i + 1) % form.polygon.length];
     const length = Math.hypot(b.x - a.x, b.z - a.z);
     const preference = direction ? orientation * ((b.z - a.z) * direction.x - (b.x - a.x) * direction.z) : 0;
-    return { a, b, length, score: length + .35 * preference };
-  }).filter(edge => edge.length >= 5).sort((a, b) => b.score - a.score);
+    const [start, end] = form.roofAt(a) > form.roofAt(b) ? [b, a] : [a, b];
+    return { ...start, dx: (end.x - start.x) / length, dz: (end.z - start.z) / length, length, score: length + .35 * preference };
+  }).filter(edge => edge.length >= 5).sort((a, b) => b.score - a.score).slice(0, 6);
   let selected;
-  for (const edge of edges.slice(0, 6)) {
-    const { length } = edge;
-    const reverse = form.roofAt(edge.a) > form.roofAt(edge.b);
-    const [a, b] = reverse ? [edge.b, edge.a] : [edge.a, edge.b];
-    const dx = (b.x - a.x) / length, dz = (b.z - a.z) / length;
+  for (const { x, z, dx, dz, length } of axes) {
     const basis = {
-      local: ({ x, z }) => [(x - a.x) * dx + (z - a.z) * dz, -(x - a.x) * dz + (z - a.z) * dx],
-      world: (u, v) => [a.x + u * dx - v * dz, a.z + u * dz + v * dx],
+      local: point => [(point.x - x) * dx + (point.z - z) * dz, -(point.x - x) * dz + (point.z - z) * dx],
+      world: (u, v) => [x + u * dx - v * dz, z + u * dz + v * dx],
     };
     const [u0, u1, v0, v1] = localBounds(ringsOf(footprint), basis);
-    const guide = { x: a.x, z: a.z, dx, dz, length, orientation: reverse ? -orientation : orientation };
     const bands = [];
     const interval = Math.max(1, Math.ceil((form.height / storey - 1) / 6));
-    const step = Math.min(2.8, Math.max(1.1, length * .085));
+    const span = length ?? u1 - u0;
+    const start = facing ? u0 : 0;
+    const step = Math.min(2.8, Math.max(1.1, span * .085));
     let current = footprint, patches = form.roofPatches;
     let lower = 0, cut = u0;
     for (let upper = interval * storey; upper < form.height; upper += interval * storey) {
       if (patches.flat(2).some(point => form.roofAt(point) < upper + .24)) break;
-      const nextCut = Math.max(0, cut) + step;
-      if (nextCut > length * .61) break;
+      const nextCut = Math.max(start, cut) + step;
+      if (nextCut > start + span * .61) break;
       const mask = path([[nextCut, v0 - 2], [u1 + 2, v0 - 2], [u1 + 2, v1 + 2], [nextCut, v1 + 2]].map(([u, v]) => basis.world(u, v)));
       const [next, extra] = intersection(ringsOf(current), [mask]);
       if (!next || extra || !usableFootprint(next, minMassingWidth) || areaOf(ringsOf(current)) - areaOf(ringsOf(next)) < 1) break;
@@ -1281,7 +1280,7 @@ function terraceMidrise(form, clipRoof, baseAt) {
       if (!nextPatches.length) break;
       const cap = projectedSlab(current, projection, form.storeySlabs, bounds);
       if (!cap) break;
-      bands.push({ lower, upper, cut, cap, shape: bandShape(current, lower, upper - depth) });
+      bands.push({ lower, upper, cap, shape: bandShape(current, lower, upper - depth) });
       current = next;
       patches = nextPatches;
       lower = upper;
@@ -1289,13 +1288,13 @@ function terraceMidrise(form, clipRoof, baseAt) {
     }
     if (!bands.length || bands.length <= (selected?.bands.length ?? 1) - 1) continue;
     const top = Math.max(...patches.flat(2).map(form.roofAt));
-    bands.push({ lower, upper: top, cut, shape: bandShape(current, lower, top, patches) });
-    selected = { bands, guide, top };
+    bands.push({ lower, upper: top, shape: bandShape(current, lower, top, patches) });
+    selected = { bands, axis: { x: dx, z: dz }, top };
     if (bands.length >= 5) break;
   }
   if (!selected) return;
   form.terraceBands = selected.bands;
-  form.terraceGuide = selected.guide;
+  form.terraceAxis = selected.axis;
   form.height = selected.top;
 
   function bandShape(footprint, lower, upper, roofPatches) {

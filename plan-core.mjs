@@ -143,6 +143,7 @@ export const defaultSlabStorey = 3.5;
 export const slabProjectionRange = [.1, 3];
 export const slabDepthRange = [.1, .6];
 export const slabSides = { auto: 'Longest facade', north: 'North', east: 'East', south: 'South', west: 'West' };
+export const terraceSides = { ...slabSides, auto: 'Automatic' };
 export const defaultSlabBias = 35;
 const slabProfiles = { midrise: [1.65, .24, true], apartments: [2, .26, true], row: [.19, .23, true],
   detached: [.12, .19, true], shallow: [.10, .22], projecting: [.30, .3] };
@@ -237,6 +238,7 @@ export function generateParcelRules(cell, current, random = Math.random) {
     result[current.use + 'SlabSide'] = pick(Object.keys(slabSides));
     result[current.use + 'SlabBias'] = number(15, 75);
   }
+  if (residentialType === 'midrise') result.residentialTerraceSide = pick(Object.keys(terraceSides));
   return result;
 }
 

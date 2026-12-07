@@ -20,7 +20,7 @@ import {
   minPodiumHeadroom, minPodiumPassageWidth, minPodiumGroundHeight, maxPodiumGroundHeight,
   podiumKind, podiumGroundStoreyHeight, podiumTotalHeight, podiumWalkLift,
   residentialTypes, residentialPreset, residentialSlabPatterns, slabPatternFor, commercialSlabStyles, minSlabStorey, maxSlabStorey,
-  programSlabs, storeySlabSpec, slabProjectionRange, slabDepthRange, slabSides, defaultSlabBias,
+  programSlabs, storeySlabSpec, slabProjectionRange, slabDepthRange, slabSides, terraceSides, defaultSlabBias,
   tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
   trianglesOf, terrainSampler, riverProximity, footprint, fits, groundBase, route,
 } from './plan-core.mjs';
@@ -79,7 +79,7 @@ const slabSizeFields = program => ({
   [program + 'SlabSide']: ['Deeper slab side', slabSides],
   [program + 'SlabBias']: ['Projection asymmetry', 0, 100, 5, '%'],
 });
-const residentialSlabField = name => name === 'residentialStorey' || name.startsWith('residentialSlab');
+const residentialSlabField = name => ['residentialStorey', 'residentialTerraceSide'].includes(name) || name.startsWith('residentialSlab');
 const commercialSlabField = name => name === 'commercialStorey' || name.startsWith('commercialSlab') && name !== 'commercialSlabs';
 const fillFields = {
   occupancy: ['Upper-floor coverage', 45, 100, 1, '%'],
@@ -100,6 +100,7 @@ const fillFields = {
   residentialType: ['Residential type', residentialTypes],
   residentialStorey: ['Residential floor-to-floor height', minSlabStorey, maxSlabStorey, .1, ' m'],
   residentialSlabPattern: ['Slab connection pattern', residentialSlabPatterns],
+  residentialTerraceSide: ['Terrace direction', terraceSides],
   ...slabSizeFields('residential'),
   commercialSlabs: ['Commercial slab edges', commercialSlabStyles],
   commercialStorey: ['Commercial floor-to-floor height', minSlabStorey, maxSlabStorey, .1, ' m'],
@@ -146,6 +147,7 @@ const massingFieldHints = {
   residentialType: 'Choose a starting height and slab edge profile. Mid- and high-rise apartments make room for balconies within the parcel.',
   residentialStorey: 'Set the vertical distance between successive slabs above the base or podium.',
   residentialSlabPattern: 'Staggered stars reach left and right on alternating floors, framing two storeys on each side. Diagonal stars follow the setbacks of mid-rise terraces.',
+  residentialTerraceSide: 'Choose the side the upper floors step back from. North opens the terraces to the north.',
   residentialSlabBias: 'Increase this for a deeper overhang on the chosen side and a shallower one opposite.',
   commercialSlabs: 'Choose the projection of the slab edges along the façade.',
   commercialStorey: 'Set the vertical distance between successive slabs above the base or podium.',
@@ -359,7 +361,7 @@ function bindFields(container, fields, callback, live = true) {
         update(slabPatternFor(values.residentialType, values[name]));
       } else if (name.endsWith('SlabProjection')) update(values[name] ?? spec?.projection);
       else if (name.endsWith('SlabDepth')) update(values[name] ?? spec?.depth);
-      else if (name.endsWith('SlabSide')) update(values[name] ?? 'auto');
+      else if (name.endsWith('SlabSide') || name === 'residentialTerraceSide') update(values[name] ?? 'auto');
       else if (name.endsWith('SlabBias')) update(values[name] ?? defaultSlabBias);
       else update(name === 'podiumGroundHeight' ? podiumGroundStoreyHeight(values) : values[name]);
     }
@@ -367,6 +369,7 @@ function bindFields(container, fields, callback, live = true) {
       if (name === 'roofPeak') row.querySelector('input').disabled = !values.roofFlow;
       row.hidden = Object.hasOwn(courtyardFields, name) ? !courtyard
         : ['roofFlow', 'roofTwist', 'roofPeak'].includes(name) ? values.roofStyle === 'level'
+          : name === 'residentialTerraceSide' ? values.residentialType !== 'midrise'
           : residentialSlabField(name) ? values.residentialType === 'general'
           : commercialSlabField(name) ? values.commercialSlabs === 'none'
           : name === 'podiumGroundHeight' ? !layered || values.use !== 'residential'
@@ -4179,6 +4182,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     residentialType: 'apartment tower row housing detached homes housing subtype',
     residentialStorey: 'slabs balcony horizontal floor height floor to floor stories levels residential',
     residentialSlabPattern: 'star stars sparkle diagonal staggered terrace two storey housing slabs',
+    residentialTerraceSide: 'mid rise terraced building setback orientation north east south west stepped massing',
     commercialSlabs: 'office retail shops slab projection projecting horizontal floors edge commercial',
     commercialStorey: 'slabs horizontal floor height floor to floor stories levels commercial',
     minModuleWidth: 'human scale minimum building size small fragments subdivision',
