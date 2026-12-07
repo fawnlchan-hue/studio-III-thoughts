@@ -121,23 +121,46 @@ export const maxPodiumGroundHeight = 8;
 export const massingSplits = { balanced: 'Proportional pieces', continuous: 'Single continuous form', paired: 'Paired ribbons', fan: 'Radial fan' };
 export const residentialTypes = {
   general: ['Plain residential', {}],
-  midrise: ['Mid-rise apartments', { height: 24 }],
+  midrise: ['Mid-rise apartments', { height: 24, residentialSlabPattern: 'diagonal' }],
   apartments: ['High-rise apartments', { height: 46 }],
   row: ['Stacked row housing', { height: 11 }],
   detached: ['Single-detached homes', { height: 6 }],
 };
 export const residentialPreset = type => residentialTypes[type]?.[1];
+export const residentialSlabPatterns = {
+  single: 'Single-storey stars',
+  staggered: 'Staggered two-storey stars',
+  diagonal: 'Diagonal terraced stars',
+};
+export function slabPatternFor(type, pattern) {
+  return Object.hasOwn(residentialSlabPatterns, pattern) && (pattern !== 'diagonal' || type === 'midrise')
+    ? pattern : type === 'midrise' ? 'diagonal' : 'single';
+}
 export const commercialSlabStyles = { none: 'Plain commercial', shallow: 'Shallow slab edges', projecting: 'Projecting slab edges' };
 export const minSlabStorey = 3;
 export const maxSlabStorey = 4;
 export const defaultSlabStorey = 3.5;
+export const slabProjectionRange = [.1, 3];
+export const slabDepthRange = [.1, .6];
+export const slabSides = { auto: 'Longest facade', north: 'North', east: 'East', south: 'South', west: 'West' };
+export const defaultSlabBias = 35;
 const slabProfiles = { midrise: [1.65, .24, true], apartments: [2, .26, true], row: [.19, .23, true],
   detached: [.12, .19, true], shallow: [.10, .22], projecting: [.30, .3] };
 export function storeySlabSpec(slabs) {
   if (!Object.hasOwn(slabProfiles, slabs?.profile)) return null;
   const [projection, depth, shell] = slabProfiles[slabs.profile];
   const storey = Math.min(maxSlabStorey, Math.max(minSlabStorey, slabs.height ?? defaultSlabStorey));
-  return { projection: slabs.projection ?? projection, depth, shell, storey };
+  return { projection: slabs.projection ?? projection, depth: slabs.depth ?? depth, shell, storey };
+}
+
+export function programSlabs(values, use = values.use) {
+  const profile = use === 'residential' ? values.residentialType : use === 'commercial' ? values.commercialSlabs : null;
+  if (!Object.hasOwn(slabProfiles, profile)) return null;
+  return {
+    profile, height: values[use + 'Storey'], projection: values[use + 'SlabProjection'], depth: values[use + 'SlabDepth'],
+    side: values[use + 'SlabSide'] ?? 'auto', bias: values[use + 'SlabBias'] ?? defaultSlabBias,
+    pattern: use === 'residential' ? slabPatternFor(profile, values.residentialSlabPattern) : undefined,
+  };
 }
 
 export function facadeOrientation(polygon) {
@@ -145,46 +168,6 @@ export function facadeOrientation(polygon) {
     const next = polygon[(index + 1) % polygon.length];
     return area + point.x * next.z - next.x * point.z;
   }, 0));
-}
-
-export function* storeySlabStrips(form, { storey, projection, depth }, singleLevel) {
-  const orientation = facadeOrientation(form.polygon);
-  const interpolate = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t });
-  function facingInterval(a, b) {
-    if (a >= 0 && b >= 0) return [0, 1];
-    if (a < 0 && b < 0) return null;
-    const crossing = a / (a - b);
-    return a < 0 ? [crossing, 1] : [0, crossing];
-  }
-  for (const ring of form.wallRings) {
-    const normals = ring.map((a, i) => {
-      const b = ring[(i + 1) % ring.length];
-      const length = Math.hypot(b.x - a.x, b.z - a.z) || 1;
-      return { x: orientation * (b.z - a.z) / length, z: orientation * (a.x - b.x) / length };
-    });
-    const corners = normals.map((next, i) => {
-      const prev = normals[(i + ring.length - 1) % ring.length];
-      const miter = projection / Math.max(.65, 1 + prev.x * next.x + prev.z * next.z);
-      return { x: ring[i].x + (prev.x + next.x) * miter, z: ring[i].z + (prev.z + next.z) * miter };
-    });
-    for (let i = 0; i < ring.length; i++) {
-      const j = (i + 1) % ring.length;
-      const a = ring[i], b = ring[j];
-      const edgeTop = Math.min(singleLevel ?? Infinity, Math.max(a.roof, b.roof) - .12);
-      for (let level = singleLevel ?? storey; level <= edgeTop; level += storey) {
-        const bottom = level - depth;
-        const belowRoof = facingInterval(a.roof - level - .12, b.roof - level - .12);
-        const aboveGround = facingInterval(bottom - (a.base ?? 0) - .10, bottom - (b.base ?? 0) - .10);
-        if (!belowRoof || !aboveGround) continue;
-        const start = Math.max(belowRoof[0], aboveGround[0]);
-        const end = Math.min(belowRoof[1], aboveGround[1]);
-        if ((end - start) * Math.hypot(b.x - a.x, b.z - a.z) < .01) continue;
-        const polygon = [interpolate(a, b, start), interpolate(corners[i], corners[j], start),
-          interpolate(corners[i], corners[j], end), interpolate(a, b, end)];
-        yield { polygon, top: form.y + level, bottom: form.y + bottom };
-      }
-    }
-  }
 }
 
 export const massingSplitKind = value => ['bands', 'staggered'].includes(value) ? 'paired' : value;
@@ -225,7 +208,7 @@ export function generateParcelRules(cell, current, random = Math.random) {
   const podium = roomy ? pick(['solid', 'solid', 'layered']) : 'solid';
   const maxPieces = Math.max(1, Math.min(9, Math.floor(cell.area / 95)));
   const roofStyle = pick(['flowing', 'flowing', 'canopy', 'saddle', 'level']);
-  return {
+  const result = {
     layout: 'massing', seed: number(1, 2147483647),
     split: maxPieces > 1 ? pick(Object.keys(massingSplits)) : 'continuous', density: number(1, maxPieces),
     seam: number(6, roomy ? 20 : 11) / 4, minModuleWidth: number(minMassingWidth, roomy ? 9 : 5), turn: number(-9, 9) * 5,
@@ -235,6 +218,9 @@ export function generateParcelRules(cell, current, random = Math.random) {
     heightVariation: number(0, 13) * 5, depthProfile: pick(['flat', 'crest', 'terrace']),
     roofStyle, roofFlow: number(6, 20) * 5, roofTwist: number(-14, 14) * 5, roofPeak: number(-18, 18) * 5,
     residentialType, residentialStorey: number(30, 40) / 10,
+    ...(current.use === 'residential' && residentialType !== 'general' ? {
+      residentialSlabPattern: pick(residentialType === 'midrise' ? ['diagonal', 'diagonal', 'single', 'staggered'] : ['single', 'staggered']),
+    } : {}),
     commercialSlabs: current.use === 'commercial' ? pick(Object.keys(commercialSlabStyles)) : 'none', commercialStorey: number(30, 40) / 10,
     podium, podiumTiers: number(1, 4), podiumStorey: number(60, 70) / 20, podiumSpread: number(6, 26) / 4,
     ...(current.use === 'residential' && podium === 'layered' ? { podiumGroundHeight: number(14, 24) / 4 } : {}),
@@ -244,6 +230,14 @@ export function generateParcelRules(cell, current, random = Math.random) {
     openingWidth: number(8, 16) / 2, openingTurn: number(-45, 45), openingShift: number(-4, 4) / 2,
     podiumClearance: number(12, 20) / 4,
   };
+  const slabs = storeySlabSpec(programSlabs(result, current.use));
+  if (slabs) {
+    result[current.use + 'SlabProjection'] = Math.max(slabProjectionRange[0], Math.round(slabs.projection * number(75, 130)) / 100);
+    result[current.use + 'SlabDepth'] = Math.round(slabs.depth * number(75, 140)) / 100;
+    result[current.use + 'SlabSide'] = pick(Object.keys(slabSides));
+    result[current.use + 'SlabBias'] = number(15, 75);
+  }
+  return result;
 }
 
 export const meters = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);

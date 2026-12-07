@@ -19,7 +19,8 @@ import {
   massingSplits, massingSplitKind, minMassingGap, maxMassingGap, minMassingWidth, minMassingHeight,
   minPodiumHeadroom, minPodiumPassageWidth, minPodiumGroundHeight, maxPodiumGroundHeight,
   podiumKind, podiumGroundStoreyHeight, podiumTotalHeight, podiumWalkLift,
-  residentialTypes, residentialPreset, commercialSlabStyles, minSlabStorey, maxSlabStorey,
+  residentialTypes, residentialPreset, residentialSlabPatterns, slabPatternFor, commercialSlabStyles, minSlabStorey, maxSlabStorey,
+  programSlabs, storeySlabSpec, slabProjectionRange, slabDepthRange, slabSides, defaultSlabBias,
   tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
   trianglesOf, terrainSampler, riverProximity, footprint, fits, groundBase, route,
 } from './plan-core.mjs';
@@ -72,6 +73,14 @@ const courtyardFields = {
   courtTurn: ['Courtyard rotation', -90, 90, 1, '°'],
   courtDepth: ['Base building depth around courtyard', minMassingWidth, 26, .5, ' m'],
 };
+const slabSizeFields = program => ({
+  [program + 'SlabProjection']: ['Slab projection', ...slabProjectionRange, .01, ' m'],
+  [program + 'SlabDepth']: ['Slab thickness', ...slabDepthRange, .01, ' m'],
+  [program + 'SlabSide']: ['Deeper slab side', slabSides],
+  [program + 'SlabBias']: ['Projection asymmetry', 0, 100, 5, '%'],
+});
+const residentialSlabField = name => name === 'residentialStorey' || name.startsWith('residentialSlab');
+const commercialSlabField = name => name === 'commercialStorey' || name.startsWith('commercialSlab') && name !== 'commercialSlabs';
 const fillFields = {
   occupancy: ['Upper-floor coverage', 45, 100, 1, '%'],
   courtyards: ['Courtyard', { auto: 'Automatic for layered podiums', none: 'None', cell: 'Parcel courtyard opening' }],
@@ -90,8 +99,11 @@ const fillFields = {
   heightVariation: ['Height variation', 0, 100, 5, '%'],
   residentialType: ['Residential type', residentialTypes],
   residentialStorey: ['Residential floor-to-floor height', minSlabStorey, maxSlabStorey, .1, ' m'],
+  residentialSlabPattern: ['Slab connection pattern', residentialSlabPatterns],
+  ...slabSizeFields('residential'),
   commercialSlabs: ['Commercial slab edges', commercialSlabStyles],
   commercialStorey: ['Commercial floor-to-floor height', minSlabStorey, maxSlabStorey, .1, ' m'],
+  ...slabSizeFields('commercial'),
   podium: ['Ground condition', podiumKinds],
   ...podiumFields,
   ...podiumLandscapeFields,
@@ -133,8 +145,11 @@ const massingFieldHints = {
   heightVariation: 'Vary roof height gradually along the parcel.',
   residentialType: 'Choose a starting height and slab edge profile. Mid- and high-rise apartments make room for balconies within the parcel.',
   residentialStorey: 'Set the vertical distance between successive slabs above the base or podium.',
+  residentialSlabPattern: 'Staggered stars reach left and right on alternating floors, framing two storeys on each side. Diagonal stars follow the setbacks of mid-rise terraces.',
+  residentialSlabBias: 'Increase this for a deeper overhang on the chosen side and a shallower one opposite.',
   commercialSlabs: 'Choose the projection of the slab edges along the façade.',
   commercialStorey: 'Set the vertical distance between successive slabs above the base or podium.',
+  commercialSlabBias: 'Increase this to project farther on the chosen side and less on the opposite side.',
   podium: 'Choose how the building meets the ground and where people can pass through.',
   podiumGroundHeight: 'Set the height from the base datum to the first residential slab. Ground-level pillars and recessed rooms extend up to it.',
   podiumStorey: 'Set the floor-to-floor height of the podium. Residential ground-level height can be adjusted independently.',
@@ -326,7 +341,7 @@ function bindFields(container, fields, callback, live = true) {
       row.append(hint);
     }
     section.append(row);
-    if (['roofFlow', 'roofTwist', 'roofPeak', 'occupancy', 'podiumBridges', 'residentialStorey', 'commercialStorey'].includes(name) || Object.hasOwn(podiumFields, name)
+    if (['roofFlow', 'roofTwist', 'roofPeak', 'occupancy', 'podiumBridges'].includes(name) || residentialSlabField(name) || commercialSlabField(name) || Object.hasOwn(podiumFields, name)
       || Object.hasOwn(podiumLandscapeFields, name) || Object.hasOwn(openingControls, name)
       || Object.hasOwn(courtyardFields, name) || subdivisionSettings.has(name)) show[name] = row;
   }
@@ -336,15 +351,24 @@ function bindFields(container, fields, callback, live = true) {
     const courtyard = values.courtyards === 'cell' || values.courtyards === 'auto' && layered;
     if (residentialSection) residentialSection.hidden = values.use !== 'residential';
     if (commercialSection) commercialSection.hidden = values.use !== 'commercial';
+    const spec = storeySlabSpec(programSlabs(values));
     for (const [name, update] of Object.entries(controls)) {
-      update(name === 'podiumGroundHeight' ? podiumGroundStoreyHeight(values) : values[name]);
+      if (name === 'residentialSlabPattern') {
+        const diagonal = show[name].querySelector('option[value="diagonal"]');
+        diagonal.hidden = diagonal.disabled = values.residentialType !== 'midrise';
+        update(slabPatternFor(values.residentialType, values[name]));
+      } else if (name.endsWith('SlabProjection')) update(values[name] ?? spec?.projection);
+      else if (name.endsWith('SlabDepth')) update(values[name] ?? spec?.depth);
+      else if (name.endsWith('SlabSide')) update(values[name] ?? 'auto');
+      else if (name.endsWith('SlabBias')) update(values[name] ?? defaultSlabBias);
+      else update(name === 'podiumGroundHeight' ? podiumGroundStoreyHeight(values) : values[name]);
     }
     for (const [name, row] of Object.entries(show)) {
       if (name === 'roofPeak') row.querySelector('input').disabled = !values.roofFlow;
       row.hidden = Object.hasOwn(courtyardFields, name) ? !courtyard
         : ['roofFlow', 'roofTwist', 'roofPeak'].includes(name) ? values.roofStyle === 'level'
-          : name === 'residentialStorey' ? values.residentialType === 'general'
-          : name === 'commercialStorey' ? values.commercialSlabs === 'none'
+          : residentialSlabField(name) ? values.residentialType === 'general'
+          : commercialSlabField(name) ? values.commercialSlabs === 'none'
           : name === 'podiumGroundHeight' ? !layered || values.use !== 'residential'
           : name === 'podiumBridges' ? !layered
           : name === 'occupancy' || Object.hasOwn(podiumLandscapeFields, name) || Object.hasOwn(podiumFields, name) ? !layered
@@ -1063,7 +1087,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const seed = [...id].reduce((hash, char) => (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0, 1) % 2147483647 || 1;
     const riverReduction = (nearRiver.get(id) ?? 0) * state.site.riverGradient / 100;
     const site = state.site.rules, program = state.programRules[use];
-    const preset = use === 'residential' ? residentialPreset(extra?.residentialType ?? program?.residentialType) : null;
+    const preset = use === 'residential' ? residentialPreset(extra?.residentialType ?? program?.residentialType ?? site.residentialType) : null;
     return { ...fillDefaults, ...parkDefaults, layout: 'massing', parkSeed: 0,
       seed, ...preset, ...site, ...program, ...extra, use, riverReduction };
   }
@@ -1567,7 +1591,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('program-park-fields').hidden = !park;
     $('program-park-density').value = program?.parkDensity ?? parkDefaults.parkDensity;
     $('rule-fields').hidden = park;
-    const preset = scope === 'residential' ? residentialPreset(program?.residentialType) : null;
+    const preset = scope === 'residential' ? residentialPreset(program?.residentialType ?? state.site.rules.residentialType) : null;
     showRule({ ...fillDefaults, ...preset, ...state.site.rules, ...program, use: scope });
   }
 
@@ -1987,6 +2011,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           massing.append(svg('path', { d: massPath([form.polygon, ...form.holes]), 'fill-rule': 'evenodd',
             fill: planPaint(state.appearance, 'programs', cellUse(id)), 'stroke-linejoin': 'round', 'data-cell': id, 'data-mass': id,
             ...(form.block ? { 'data-block-faces': form.polygon.length + 2 } : {}) }));
+          for (const { shape } of form.terraceBands?.slice(1) ?? []) {
+            massing.append(svg('path', { d: massPath([shape.polygon, ...shape.holes]), fill: 'none',
+              stroke: storeySlabTone(state.appearance.programs[cellUse(id)].color), 'stroke-width': .35,
+              'stroke-linejoin': 'round', 'pointer-events': 'none', 'data-massing-terrace': id }));
+          }
         }
         drawPodiumPassage(id, platform.passage);
       }
@@ -2705,7 +2734,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         const program = cellUse(id), style = state.appearance.programs[program];
         addPodium(massingCache.get(id), style, program);
         for (const form of forms) {
-          addSoftMass(form, scene, style, program);
+          for (const { shape } of form.terraceBands ?? [{ shape: form }]) addSoftMass(shape, scene, style, program);
           if (form.storeySlabs) {
             const color = storeySlabTone(style.color);
             const slabs = storeySlabMesh(form);
@@ -3114,7 +3143,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         }
         drawPodiumSurfaces(platform, 'study');
         for (const item of forms) {
-          solid(item, 'study');
+          for (const { shape } of item.terraceBands ?? [{ shape: item }]) solid(shape, 'study');
           const slabs = storeySlabMesh(item);
           for (const surface of [slabs, spec.physical ? null : slabs.joins]) {
             if (surface?.indices.length) addMesh(surface.positions, surface.indices, 'study');
@@ -4149,6 +4178,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     podiumStorey: 'storey story slab levels floor height elevation', podiumTerraceSide: 'wider deeper direction offset asymmetric terrace',
     residentialType: 'apartment tower row housing detached homes housing subtype',
     residentialStorey: 'slabs balcony horizontal floor height floor to floor stories levels residential',
+    residentialSlabPattern: 'star stars sparkle diagonal staggered terrace two storey housing slabs',
     commercialSlabs: 'office retail shops slab projection projecting horizontal floors edge commercial',
     commercialStorey: 'slabs horizontal floor height floor to floor stories levels commercial',
     minModuleWidth: 'human scale minimum building size small fragments subdivision',
@@ -4214,8 +4244,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         }
         results.hidden = true;
         const field = id.replace(/^(rule|fill)-fields-/, '');
-        const slabProgram = field === 'podiumGroundHeight' || /^residential(?:Type|Storey)$/.test(field) ? 'residential'
-          : /^commercial(?:Slabs|Storey)$/.test(field) ? 'commercial' : null;
+        const slabProgram = ['podiumGroundHeight', 'residentialType'].includes(field) || residentialSlabField(field) ? 'residential'
+          : field === 'commercialSlabs' || commercialSlabField(field) ? 'commercial' : null;
         const courtyardSetting = field === 'courtyards' || Object.hasOwn(courtyardFields, field);
         const podiumSetting = ['podium', 'podiumBridges'].includes(field) || Object.hasOwn(podiumFields, field)
           || Object.hasOwn(podiumLandscapeFields, field) || Object.hasOwn(openingControls, field);
@@ -4234,8 +4264,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         else if (panel === 'building' && target.closest('[hidden]')) target = $('start-building');
         else if (panel === 'parks' && target.closest('[hidden]')) target = $('program-layout');
         else if (target.closest('[hidden]') && /-roof(?:Flow|Twist|Peak)$/.test(id)) target = $(id.replace(/roof(?:Flow|Twist|Peak)$/, 'roofStyle'));
-        else if (target.closest('[hidden]') && field === 'residentialStorey') target = $(id.replace('residentialStorey', 'residentialType'));
-        else if (target.closest('[hidden]') && field === 'commercialStorey') target = $(id.replace('commercialStorey', 'commercialSlabs'));
+        else if (target.closest('[hidden]') && residentialSlabField(field)) target = $(id.replace(field, 'residentialType'));
+        else if (target.closest('[hidden]') && commercialSlabField(field)) target = $(id.replace(field, 'commercialSlabs'));
         else if (target.closest('[hidden]') && /^(rule|fill)-fields-/.test(id)) {
           const prefix = id.slice(0, id.lastIndexOf('-') + 1);
           const modeField = $(prefix + 'podium');
