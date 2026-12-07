@@ -8,7 +8,7 @@ import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
 import { podiumGlazingSurface, podiumKinds, podiumPostSurface, storeySlabMesh } from './tectonics.mjs';
 import { deckGroundMask, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
-import { journeyPeople, journeyPosition, journeySettings, mapJourneys, studyJourney } from './journeys.mjs';
+import { inJourneyArea, journeyAreaRing, journeyAreaRoutes, journeyPeople, journeyPosition, journeySettings, mapJourneys, studyJourney } from './journeys.mjs';
 import { journeyFigure } from './people.mjs';
 import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
 import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
@@ -2073,6 +2073,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         for (const [i, wing] of casino.wings.entries()) {
           study.append(svg('path', { d: ringPath(wing.plan), fill: casinoColors.shell, 'fill-rule': 'evenodd',
             stroke: '#735063', 'stroke-width': '.8', 'data-casino-wing': i === 0 ? 'casino' : 'cultural-centre' }));
+          for (const { kind, rings } of wing.details) study.append(svg('path', { d: ringPath(rings), fill: casinoColors[kind], 'fill-rule': 'evenodd',
+            stroke: casinoColors.edge, 'stroke-width': '.34', 'data-casino-roof': kind }));
           for (const { role, rings } of wing.portals) study.append(svg('path', { d: ringPath(rings),
             fill: planPaint(state.appearance, 'paths', pathRoles[role]), 'fill-opacity': '.48', 'fill-rule': 'evenodd',
             stroke: '#66465c', 'stroke-dasharray': '1.6 1.2', 'stroke-width': '.65' }));
@@ -2172,7 +2174,45 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   const journeyFields = ['journey-start', 'journey-stop', 'journey-end'];
   let journeyNetwork, journeyCache = '', journeyRoutes = {}, journeyMarker, journeyFrame = 0;
+  let circlingJourney = false, journeyDraft = null, focusRoutes = {};
+  const areaNodes = new WeakMap();
   const journeysActive = () => mode === 'development' && tool === 'journeys';
+  const activeJourneyArea = () => state.journeys.areas.find(area => area.id === state.journeys.focus);
+
+  function journeyAreaNode(area) {
+    if (areaNodes.has(area)) return areaNodes.get(area);
+    const xs = area.ring.map(point => point.x), zs = area.ring.map(point => point.z);
+    const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...zs), bottom = Math.max(...zs);
+    const x = (left + right) / 2, z = (top + bottom) / 2;
+    let anchor = null, best = Infinity;
+    for (const node of journeyNetwork) {
+      if (!node.main || !node.edges.size || node.x < left || node.x > right || node.z < top || node.z > bottom) continue;
+      const distance = (node.x - x) ** 2 + (node.z - z) ** 2;
+      if (distance >= best || !inJourneyArea(node, area.ring)) continue;
+      best = distance;
+      anchor = { x: node.x, y: node.y, z: node.z, id: area.id, label: area.name };
+    }
+    // A focus area can cross the middle of a network segment without enclosing a junction.
+    if (!anchor) for (const [index, node] of journeyNetwork.entries()) {
+      if (!node.main) continue;
+      for (const end of node.edges.keys()) {
+        if (end <= index) continue;
+        const other = journeyNetwork[end];
+        if (Math.max(node.x, other.x) < left || Math.min(node.x, other.x) > right
+          || Math.max(node.z, other.z) < top || Math.min(node.z, other.z) > bottom) continue;
+        for (const [a, b] of journeyAreaRoutes({ points: [node, other] }, area.ring).tracks) {
+          const point = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 };
+          const distance = (point.x - x) ** 2 + (point.z - z) ** 2;
+          if (distance >= best) continue;
+          best = distance;
+          const approach = Math.hypot(point.x - node.x, point.z - node.z) <= Math.hypot(point.x - other.x, point.z - other.z) ? node : other;
+          anchor = { ...point, id: area.id, label: area.name, approach: [{ x: approach.x, y: approach.y, z: approach.z }, point] };
+        }
+      }
+    }
+    areaNodes.set(area, anchor);
+    return anchor;
+  }
 
   function journeyTargets() {
     const targets = [...cells.values()].map(cell => ({ id: cell.id, ...cell.center, use: cellUse(cell.id),
@@ -2192,7 +2232,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     };
     edge('West', (a, b) => a.x < b.x);
     edge('East', (a, b) => a.x > b.x);
-    return targets;
+    return [...state.journeys.areas.map(journeyAreaNode).filter(Boolean), ...targets];
   }
 
   function suggestedStops(person, targets) {
@@ -2239,21 +2279,106 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       textContent: `${leg.from} → ${leg.to} · ${Math.round(leg.length)} m`,
     })));
     $('journey-play').disabled = $('journey-frame').disabled = $('journey-progress').disabled = !route;
+    updateFocusArea();
     updateJourneyScene();
   }
 
   const shownJourneys = () => Object.entries(journeyRoutes).filter(([person, route]) => route && (state.journeys.compare || person === state.journeys.person));
   function drawJourneys() {
     const layer = svg('g', { 'data-layer': 'journeys', 'pointer-events': 'none' });
+    const focus = activeJourneyArea();
+    const size = 13 / Math.max(.02, map.getScreenCTM()?.a ?? 1);
+    for (const area of state.journeys.areas) {
+      const selected = area === focus;
+      const border = { points: outline(area.ring), 'stroke-width': selected ? 2 : 1.2, stroke: selected ? '#733f67' : '#856a84',
+        fill: '#ffedcc', 'fill-opacity': selected ? .20 : .08, 'stroke-dasharray': '5 4', 'vector-effect': 'non-scaling-stroke',
+        'fill-rule': 'evenodd', 'data-journey-area': area.id };
+      layer.append(svg('polygon', border));
+      const point = area.ring.reduce((best, at) => at.z < best.z ? at : best);
+      layer.append(svg('text', { x: point.x, y: point.z - size * .35, 'font-size': size, fill: '#4a2c43', stroke: '#fff8ed',
+        'stroke-width': 3, 'paint-order': 'stroke', 'vector-effect': 'non-scaling-stroke', 'text-anchor': 'middle', 'font-weight': 650 }, area.name));
+    }
     for (const [person, route] of shownJourneys()) {
       const active = person === state.journeys.person;
       const style = journeyPeople[person];
-      layer.append(svg('polyline', { points: outline(route.points), fill: 'none', stroke: style.color, 'stroke-width': active ? 3.4 : 2.2,
+      layer.append(svg('polyline', { points: outline(route.points), fill: 'none', stroke: style.color, opacity: focus ? .24 : 1, 'stroke-width': active ? 3.4 : 2.2,
         'stroke-dasharray': active ? 'none' : '5 3', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke', 'data-journey-route': person }));
-      if (active) layer.append(svg('circle', { id: 'journey-map-marker', r: 4.3, fill: style.color, stroke: 'white', 'stroke-width': 1.2 }));
     }
+    if (focus) {
+      const clip = svg('clipPath', { id: 'journey-focus-clip' });
+      clip.append(svg('polygon', { points: outline(focus.ring), 'clip-rule': 'evenodd' }));
+      const defs = svg('defs');
+      defs.append(clip);
+      layer.append(defs);
+      const routes = svg('g', { 'clip-path': 'url(#journey-focus-clip)' });
+      const strokes = [];
+      for (const [i, [person, style]] of Object.entries(journeyPeople).entries()) {
+        for (const track of focusRoutes[person]?.tracks ?? []) strokes.push({ person, color: style.color, width: 14 - i * 4, points: outline(track) });
+      }
+      const line = (points, stroke, width, attributes = {}) => svg('polyline', { points, stroke, fill: 'none', 'stroke-width': width,
+        'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke', ...attributes });
+      for (const { points, width } of strokes) routes.append(line(points, '#fff9ec', width + 3));
+      for (const { person, color, width, points } of strokes) routes.append(line(points, color, width, { 'data-journey-focus-route': person }));
+      layer.append(routes);
+    }
+    if (journeyRoutes[state.journeys.person]) layer.append(svg('circle', { id: 'journey-map-marker', r: focus ? size * .33 : 4.3,
+      fill: journeyPeople[state.journeys.person].color, stroke: 'white', 'stroke-width': 1.2 }));
     map.append(layer);
+    drawJourneyDraft(journeyDraft);
     placeJourneyMarker();
+  }
+
+  function updateFocusArea() {
+    const focus = activeJourneyArea();
+    options($('journey-focus'), state.journeys.areas.map(area => [area.id, area.name]), 'Whole network');
+    $('journey-focus').value = focus?.id ?? '';
+    $('journey-frame-area').disabled = !focus;
+    $('journey-area-actions').hidden = !focus;
+    $('journey-compare-label').textContent = focus ? 'Show other routes outside the area' : 'Show all three routes';
+    $('journey-area-stop').disabled = !focus || !journeyAreaNode(focus);
+    $('journey-focus-status').textContent = circlingJourney ? 'Drag a loop around the network in Plan.' : journeyDraft ? 'Name the outlined area to save it.'
+      : focus && !journeyAreaNode(focus) ? 'Circle a connected part of the network to use the area as a stop.' : '';
+    focusRoutes = focus ? Object.fromEntries(Object.keys(journeyPeople).map(person => [person, journeyAreaRoutes(journeyRoutes[person], focus.ring)])) : {};
+    $('journey-area-routes').replaceChildren(...Object.entries(journeyPeople).map(([person, style]) => {
+      const item = document.createElement('li'), line = document.createElement('i');
+      line.style.setProperty('--route-color', style.color);
+      line.setAttribute('aria-hidden', 'true');
+      const name = Object.assign(document.createElement('span'), { textContent: style.label });
+      const length = Object.assign(document.createElement('span'), { textContent: `${Math.round(focusRoutes[person]?.distance ?? 0)} m` });
+      item.append(line, name, length);
+      return item;
+    }));
+  }
+
+  function drawJourneyDraft(points) {
+    map.querySelector('[data-journey-area-draft]')?.remove();
+    if (!points?.length) return;
+    map.append(svg(points.length > 2 ? 'polygon' : 'polyline', { points: outline(points), fill: '#ffe3a4', 'fill-opacity': .22,
+      stroke: '#683761', 'stroke-width': 2.5, 'stroke-dasharray': '5 3', 'vector-effect': 'non-scaling-stroke',
+      'pointer-events': 'none', 'data-journey-area-draft': '' }));
+  }
+
+  function setJourneyCircle(enabled, draft = null) {
+    circlingJourney = enabled;
+    journeyDraft = draft;
+    $('journey-circle').setAttribute('aria-pressed', String(enabled));
+    $('journey-label-area').hidden = !draft;
+    map.toggleAttribute('data-journey-circle', enabled);
+    drawJourneyDraft(draft);
+    if (journeysActive() && journeyNetwork) updateFocusArea();
+    instruction();
+  }
+
+  function frameJourneyArea() {
+    const area = activeJourneyArea();
+    if (!area) return;
+    const xs = area.ring.map(point => point.x), zs = area.ring.map(point => point.z);
+    const x = Math.min(...xs), z = Math.min(...zs), width = Math.max(...xs) - x, depth = Math.max(...zs) - z;
+    const pad = Math.max(8, Math.max(width, depth) * .09);
+    setView('plan');
+    frame = [x - pad, z - pad, width + 2 * pad, depth + 2 * pad];
+    updateFrame();
+    draw();
   }
 
   function updateJourneyScene() {
@@ -2290,6 +2415,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (marker) {
       marker.setAttribute('cx', point.x);
       marker.setAttribute('cy', point.z);
+      const area = activeJourneyArea();
+      marker.setAttribute('visibility', area && !inJourneyArea(point, area.ring) ? 'hidden' : 'visible');
     }
     if (journeyMarker) {
       journeyMarker.position.set(point.x, point.y + .035, point.z);
@@ -2329,6 +2456,54 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   $('journey-compare').addEventListener('change', event => {
     state.journeys.compare = event.target.checked;
     updateJourneyScene();
+    draw();
+    stash();
+  });
+  $('journey-circle').addEventListener('click', () => {
+    const enabled = !circlingJourney;
+    if (enabled) setView('plan');
+    setJourneyCircle(enabled);
+  });
+  $('journey-cancel-area').addEventListener('click', () => setJourneyCircle(false));
+  $('journey-label-area').addEventListener('submit', event => {
+    event.preventDefault();
+    const name = $('journey-area-name').value.trim().slice(0, 64);
+    if (!name || !journeyDraft) return;
+    const id = `focus:${crypto.randomUUID()}`;
+    state.journeys.areas.push({ id, name, ring: journeyDraft });
+    state.journeys.focus = id;
+    setJourneyCircle(false);
+    updateJourneys();
+    frameJourneyArea();
+    stash();
+  });
+  $('journey-focus').addEventListener('change', event => {
+    state.journeys.focus = event.target.value;
+    stopJourney();
+    updateJourneys();
+    if (event.target.value) frameJourneyArea();
+    else { setFrame('site'); draw(); }
+    stash();
+  });
+  $('journey-frame-area').addEventListener('click', frameJourneyArea);
+  $('journey-area-stop').addEventListener('click', () => {
+    const area = activeJourneyArea();
+    if (!area || !journeyAreaNode(area)) return;
+    stopJourney();
+    for (const stops of Object.values(state.journeys.stops)) stops[1] = area.id;
+    state.journeys.progress = 0;
+    updateJourneys();
+    frameJourneyArea();
+    stash();
+  });
+  $('journey-remove-area').addEventListener('click', () => {
+    stopJourney();
+    const id = state.journeys.focus;
+    state.journeys.areas = state.journeys.areas.filter(area => area.id !== id);
+    for (const [person, stops] of Object.entries(state.journeys.stops)) state.journeys.stops[person] = stops.map(stop => stop === id ? '' : stop);
+    state.journeys.focus = '';
+    updateJourneys();
+    setFrame('site');
     draw();
     stash();
   });
@@ -2547,23 +2722,23 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
   }
 
-  function plantingPoints({ positions, indices }, atGrade) {
+  function plantingPoints({ positions, indices }, tree, limit = tree ? 4 : 1) {
     const available = [];
     for (let i = 0; i < indices.length; i += 3) {
       const [a, b, c] = indices.slice(i, i + 3).map(index => positions.slice(index * 3, index * 3 + 3));
       const weights = [Math.hypot(b[0] - c[0], b[2] - c[2]), Math.hypot(c[0] - a[0], c[2] - a[2]), Math.hypot(a[0] - b[0], a[2] - b[2])];
       const perimeter = weights.reduce((sum, length) => sum + length, 0);
       const radius = Math.abs((b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0])) / perimeter;
-      if (!Number.isFinite(radius) || radius < (atGrade ? .40 : .25)) continue;
+      if (!Number.isFinite(radius) || radius < (tree ? .40 : .25)) continue;
       const [x, y, z] = a.map((coord, axis) => (coord * weights[0] + b[axis] * weights[1] + c[axis] * weights[2]) / perimeter);
-      available.push({ x, y, z, radius, size: Math.min(atGrade ? 1.25 : .85, radius * .85), atGrade });
+      available.push({ x, y, z, radius, size: Math.min(tree ? 1.25 : .85, radius * .85), tree });
     }
     available.sort((a, b) => b.radius - a.radius);
     const placed = [];
     for (const plant of available) {
       if (placed.some(other => Math.hypot(plant.x - other.x, plant.z - other.z) < 5.5)) continue;
       placed.push(plant);
-      if (placed.length >= (atGrade ? 4 : 1)) break;
+      if (placed.length >= limit) break;
     }
     return placed;
   }
@@ -2766,8 +2941,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     };
     if (state.context3D.generated) {
       if (casinoVisible()) for (const part of casino.parts) {
-        batchSurface(casinoColors[part.style], { ...part, renderRole: part.style === 'garden' ? 'planting' : 'commercial' });
-        if (part.kind === 'garden') plants.push(...plantingPoints(part, false));
+        const role = part.style === 'garden' ? 'planting' : ['glass', 'lobby'].includes(part.style) ? 'glazing' : 'commercial';
+        batchSurface(casinoColors[part.style], { ...part, renderRole: role });
+        if (part.roofPlanting) plants.push(...plantingPoints(part, true, 6));
       }
       for (const [id, forms] of displayed) {
         const program = cellUse(id), style = state.appearance.programs[program];
@@ -2838,14 +3014,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       const shrubs = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0),
         new THREE.MeshLambertMaterial({ color: '#506942', flatShading: true }), plants.length);
       const matrix = new THREE.Matrix4();
-      for (const [i, { x, y, z, size, atGrade }] of plants.entries()) {
-        matrix.makeScale(size, size * (atGrade ? 1.1 : .82), size);
-        matrix.setPosition(x, y + size * (atGrade ? 2.2 : .67), z);
+      for (const [i, { x, y, z, size, tree }] of plants.entries()) {
+        matrix.makeScale(size, size * (tree ? 1.1 : .82), size);
+        matrix.setPosition(x, y + size * (tree ? 2.2 : .67), z);
         shrubs.setMatrixAt(i, matrix);
       }
       shrubs.userData = { studyGeometry: true, studyMaterial: true, renderRole: 'planting' };
       scene.add(shrubs);
-      const treePositions = plants.filter(plant => plant.atGrade);
+      const treePositions = plants.filter(plant => plant.tree);
       if (treePositions.length) {
         const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(.09, .14, 1, 6),
           new THREE.MeshLambertMaterial({ color: '#795d48', flatShading: true }), treePositions.length);
@@ -2985,7 +3161,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('show-casino-study').disabled = !casino || casinoConflict();
     $('frame-casino').disabled = !casinoVisible();
     $('casino-status').textContent = casino && casinoConflict() ? 'A placed building takes precedence over this study.'
-      : 'Parcels 097 and 098 form the casino wing. Parcels 099 and 100 form the cultural centre, with a rooftop walk and a lower interior entrance.';
+      : 'The taller casino wing and the low cultural centre share a curved shell. The upper crossing leads to the rooftop garden, and the lower public route leads into the cultural centre.';
     if (journeysActive()) updateJourneys();
     renderSelection();
     rebuild3D();
@@ -3010,7 +3186,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   function setView(next) {
     const request = ++viewRequest;
-    if (next === '3d') cancelMergePick();
+    if (next === '3d') {
+      cancelMergePick();
+      if (circlingJourney || journeyDraft) setJourneyCircle(false);
+    }
     $('view-notice').hidden = true;
     view = next;
     $('plan-stage').hidden = view === '3d' ? Boolean(currentGroup) : mode === 'drawing' && !['diagram', 'physical'].includes(drawingTab);
@@ -3439,6 +3618,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         : addingNote ? 'Click to anchor the callout.' : 'Plan diagram · zoom or drag to compose.'
       : mode === 'building' ? 'Place a major building or click an existing building to edit it.' : tool === 'network'
         ? tracing ? 'Trace points or click an existing junction. Escape ends the path.' : 'Trace a path or choose a junction to edit.'
+        : journeysActive() ? circlingJourney ? 'Drag a loop around the network area. Escape cancels.' : 'Circle an area or compare routes across the network.'
         : 'Click or select a parcel to start. Drag to pan.';
   }
 
@@ -3722,7 +3902,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (tool === 'network') setView('plan');
     if (wasSolar || solarActive()) { updateSolar(); draw(); }
     if (journeysActive()) { updateJourneys(); draw(); }
-    else if (wasJourney) { stopJourney(); updateJourneyScene(); draw(); }
+    else if (wasJourney) { setJourneyCircle(false); stopJourney(); updateJourneyScene(); draw(); }
     setTracing(false);
     saveWorkspace();
   });
@@ -3755,7 +3935,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     showDrawingTab(drawingTab);
     if (wasSolar || solarActive()) { updateSolar(); draw(); }
     if (journeysActive()) { updateJourneys(); draw(); }
-    else if (wasJourney) { stopJourney(); updateJourneyScene(); draw(); }
+    else if (wasJourney) { setJourneyCircle(false); stopJourney(); updateJourneyScene(); draw(); }
     setTracing(false);
   });
   $('plan-view').addEventListener('click', () => {
@@ -3839,7 +4019,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       state.context3D.generated = true;
       refresh(true);
     }
-    view3D.setView('axo', frame3D, box.expandByVector(new THREE.Vector3(9, 3, 9)), new THREE.Vector3(-1, .5, .16));
+    view3D.setView('axo', frame3D, box.expandByVector(new THREE.Vector3(9, 3, 9)), new THREE.Vector3(1, .36, -.14));
   });
   $('project').addEventListener('click', () => setFrame('project'));
   $('site').addEventListener('click', () => setFrame('site'));
@@ -3859,6 +4039,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   map.addEventListener('wheel', event => {
     event.preventDefault();
+    if (gesture?.focusPoints) return;
     zoom(Math.exp(Math.max(-400, Math.min(400, event.deltaY)) * .0015), planPoint(event));
   }, { passive: false });
 
@@ -3866,7 +4047,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   map.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.button !== 0) return;
     gesture = { x: event.clientX, y: event.clientY, frame: [...frame], scale: map.getScreenCTM().a, target: event.target, moved: false,
-      cropStart: sketchingCrop && physicalActive() ? planPoint(event) : null };
+      cropStart: sketchingCrop && physicalActive() ? planPoint(event) : null,
+      focusPoints: circlingJourney && journeysActive() ? [planPoint(event)] : null };
     map.setPointerCapture(event.pointerId);
   });
   map.addEventListener('pointermove', event => {
@@ -3874,6 +4056,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
     if (Math.hypot(dx, dy) < 4 && !gesture.moved) return;
     gesture.moved = true;
+    if (gesture.focusPoints) {
+      const point = planPoint(event);
+      if (meters(gesture.focusPoints.at(-1), point) >= 3 / gesture.scale) gesture.focusPoints.push(point);
+      drawJourneyDraft(gesture.focusPoints);
+      return;
+    }
     if (gesture.cropStart) {
       const start = gesture.cropStart, end = planPoint(event);
       physicalDraft = [Math.min(start.x, end.x), Math.min(start.z, end.z),
@@ -3888,8 +4076,17 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   });
   map.addEventListener('pointerup', event => {
     if (!gesture) return;
-    const { target, moved, cropStart } = gesture;
+    const { target, moved, cropStart, focusPoints } = gesture;
     gesture = null;
+    if (focusPoints) {
+      const draft = journeyAreaRing(focusPoints.concat(planPoint(event)));
+      setJourneyCircle(!draft, draft);
+      if (draft) {
+        $('journey-area-name').value = '';
+        $('journey-area-name').focus();
+      } else $('journey-focus-status').textContent = 'Draw a loop with room around the network paths.';
+      return;
+    }
     if (cropStart) {
       const crop = physicalDraft?.map(value => Math.round(value * 100) / 100);
       if (crop) { setPhysicalSketch(false); changePhysical({ crop }); }
@@ -3960,6 +4157,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   });
   map.addEventListener('pointercancel', () => {
     if (gesture?.cropStart) { setPhysicalSketch(false); updatePhysicalControls(); }
+    if (gesture?.focusPoints) setJourneyCircle(false);
     gesture = null;
   });
   map.addEventListener('keydown', event => {
@@ -4054,6 +4252,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   $('clear-walk').addEventListener('click', () => { walk = state.walk = null; refresh(true); });
   window.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
+    if (circlingJourney || journeyDraft) { gesture = null; setJourneyCircle(false); }
     closeBuildingPicker();
     cancelMergePick();
     if (tracing) setTracing(false);
@@ -4150,6 +4349,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (!file) return;
     try {
       state = readStudy(JSON.parse(await file.text()), cells, legacyCenters, partition);
+      setJourneyCircle(false);
       closeBuildingPicker();
       assets.clear();
       edgeSelection = null;

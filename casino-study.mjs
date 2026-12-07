@@ -1,9 +1,9 @@
 import Clipper from './vendor/clipper.mjs';
-import { landscapeSurface, organicLoop, walkwayMesh } from './park-landscape.mjs';
+import { landscapeSurface, organicLoop } from './park-landscape.mjs';
 
 export const casinoParcels = ['Parcel 097', 'Parcel 098', 'Parcel 099', 'Parcel 100'];
-export const casinoColors = { shell: '#edd9db', edge: '#ba92a2', glass: '#63536c', lobby: '#896774',
-  floor: '#cbb1b7', roof: '#e2c7d0', garden: '#718469', rail: '#8397ae' };
+export const casinoColors = { shell: '#f3e5dd', edge: '#c5a49a', glass: '#b18491', lobby: '#a27483', mullion: '#765866',
+  floor: '#c8aea0', roof: '#e8d7d0', garden: '#748967', rail: '#dbc8bf' };
 
 const scale = 1000;
 const toPath = ring => ring.map(([x, z]) => ({ X: Math.round(x * scale), Y: Math.round(z * scale) }));
@@ -56,7 +56,9 @@ function wing(site, otherCells) {
   const [x0, z0, x1, z1] = bounds(outer);
   const near = otherCells.filter(cell => sameBounds(cell.box, [x0, z0, x1, z1])).flatMap(cell => offset(cell.paths, 1.1));
   const round = offset(offset([toPath(outer)], -5.5), 4.5);
-  const outline = clip(round, near, true).sort((a, b) => Clipper.Clipper.Area(b.outer) - Clipper.Clipper.Area(a.outer))[0];
+  const envelope = clip(round, near, true).flatMap(ringsOf);
+  const softened = offset(offset(envelope, -2.4), 2.32);
+  const outline = clip(softened, envelope).sort((a, b) => Clipper.Clipper.Area(b.outer) - Clipper.Clipper.Area(a.outer))[0];
   if (!outline) return null;
   return { outline, box: bounds(fromPath(outline.outer)), center: {
     x: site.reduce((x, cell) => x + cell.center.x / site.length, 0),
@@ -85,21 +87,92 @@ function prism(polygon, bottom, top, style) {
   ];
 }
 
-function facade(polygon, center, rows, roofSpacing = 0) {
-  const outline = fromPath(polygon.outer);
-  const ring = roofSpacing ? outline.flatMap(([x, z], i) => {
-    const [nextX, nextZ] = outline[(i + 1) % outline.length];
-    const count = Math.max(1, Math.ceil(Math.hypot(nextX - x, nextZ - z) / (roofSpacing * .75)));
-    return Array.from({ length: count }, (_, j) => [mix(x, nextX, j / count), mix(z, nextZ, j / count)]);
-  }) : outline;
-  const loops = rows.map(({ height, inset = 0 }) => pointAt(ring.map(([x, z]) => {
-    const r = Math.hypot(x - center.x, z - center.z) || 1;
-    return [x - inset * (x - center.x) / r, z - inset * (z - center.z) / r];
-  }), height));
-  const sides = loops.slice(1).map((loop, i) => wall(loops[i], loop, rows[i + 1].style));
-  const cap = loops.at(-1).map(([x, , z]) => [x, z]);
-  const roof = { ...landscapeSurface([cap], rows.at(-1).height, 'roof', roofSpacing), style: 'roof' };
-  return [...sides, roof];
+function facadeStations(ring, spacing = 2.5) {
+  const runs = ring.map(([x, z], i) => Math.hypot(ring[(i + 1) % ring.length][0] - x, ring[(i + 1) % ring.length][1] - z));
+  const perimeter = runs.reduce((sum, run) => sum + run, 0);
+  const count = Math.max(12, Math.ceil(perimeter / spacing));
+  let edge = 0, start = 0;
+  return Array.from({ length: count }, (_, i) => {
+    const distance = perimeter * i / count;
+    while (edge < runs.length - 1 && start + runs[edge] < distance) start += runs[edge++];
+    const [x, z] = ring[edge], [a, b] = ring[(edge + 1) % ring.length];
+    const t = (distance - start) / (runs[edge] || 1);
+    return [mix(x, a, t), mix(z, b, t)];
+  });
+}
+
+function skin(lower, upper, style) {
+  const count = lower.length;
+  const indices = [];
+  for (let i = 0; i < count; i++) {
+    const j = (i + 1) % count;
+    indices.push(i, j, j + count, i, j + count, i + count);
+  }
+  return { style, positions: lower.concat(upper).flat(), indices, flatShading: false };
+}
+
+function ribbonStrip(a, b, style) {
+  const indices = [], count = a.length;
+  for (let i = 1; i < count; i++) indices.push(i - 1, i, i - 1 + count, i, i + count, i - 1 + count);
+  return { style, positions: a.concat(b).flat(), indices, flatShading: false };
+}
+
+function windowFrames(lower, upper, normal) {
+  const positions = [], indices = [];
+  for (let i = 0; i < lower.length; i += 2) {
+    const j = (i + 1) % lower.length;
+    const run = Math.hypot(lower[j][0] - lower[i][0], lower[j][2] - lower[i][2]);
+    const t = Math.min(.12, .085 / Math.max(.15, run));
+    const [nx, nz] = normal[i];
+    const at = (line, s) => [mix(line[i][0], line[j][0], s) - nx * .03,
+      mix(line[i][1], line[j][1], s), mix(line[i][2], line[j][2], s) - nz * .03];
+    const first = positions.length / 3;
+    positions.push(...at(lower, .16), ...at(lower, .16 + t), ...at(upper, .16 + t), ...at(upper, .16));
+    indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
+  }
+  return { style: 'mullion', positions, indices };
+}
+
+function sculptedFacade(polygon, base, crown, { phase, waist, tall = false, glass = 'glass', groundLevel = false }) {
+  const parts = [];
+  for (const boundary of ringsOf(polygon)) {
+    const ring = facadeStations(fromPath(boundary));
+    const inward = ring.map((_, i) => {
+      const a = ring.at(i - 1), b = ring[(i + 1) % ring.length];
+      const length = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      return [(a[1] - b[1]) / length, (b[0] - a[0]) / length];
+    });
+    const ribbon = i => {
+      const theta = i / ring.length * 2 * Math.PI + phase;
+      const centre = .47 + .25 * Math.sin(theta) + .057 * Math.sin(2 * theta + .8);
+      const lift = .09 + .115 * (1 + Math.cos(theta + .72)) / 2;
+      return [Math.max(.18, centre - lift), Math.min(.79, centre + lift)];
+    };
+    const rows = [
+      [() => 0, 1.35, 'shell'], [() => .09, .25, 'edge'], [() => .125, .37, 'shell'],
+      [i => ribbon(i)[0], waist, glass], [i => ribbon(i)[0] + .025, .26, 'edge'],
+      [i => ribbon(i)[1] - .018, .12, 'shell'], [i => ribbon(i)[1], .42, 'shell'],
+      [() => .90, waist * .7, glass], [() => .96, .13, 'shell'], [() => 1, 0, 'shell'],
+    ];
+    const loops = rows.map(([level, inset]) => ring.map(([x, z], i) => {
+      const [nx, nz] = inward[i];
+      const setback = inset * (1 + .15 * Math.cos(i / ring.length * Math.PI * 2 + phase));
+      const xx = x + nx * setback, zz = z + nz * setback;
+      return [xx, mix(base(xx, zz), crown(xx, zz), level(i)), zz];
+    }));
+    const [first] = loops;
+    const bottom = pointAt(ring, base);
+    parts.push(skin(bottom, first, 'edge'));
+    for (let i = 1; i < rows.length; i++) {
+      const style = rows[i][2];
+      parts.push(skin(loops[i - 1], loops[i], style));
+      if (style === glass) parts.push(windowFrames(loops[i - 1], loops[i], inward));
+    }
+  }
+  const rings = ringsOf(polygon).map(path => facadeStations(fromPath(path)));
+  if (groundLevel) parts.push(topSurface(rings, base, 'lobby'));
+  const roof = landscapeSurface(rings, crown, 'roof', tall ? 5 : 0);
+  return [...parts, { ...roof, style: 'roof' }];
 }
 
 export function buildCasinoStudy(cells, partition, ground, deck) {
@@ -149,83 +222,81 @@ export function buildCasinoStudy(cells, partition, ground, deck) {
     const soffit = Math.max(lowerY, ...deckHeights) + 4.25;
     const protectedGround = network.flatMap(({ rings }) => offset(rings.map(toPath), .28)).concat(passage, higher ? [] : lobbyClear);
     const recessed = offset(shape, -1.85);
-    for (const core of clip(recessed, protectedGround, true)) {
-      parts.push(...prism(core, (x, z) => Math.min(soffit - .5, ground(x, z, fallback) - .13), () => soffit, 'lobby'));
+    for (const [i, core] of clip(recessed, protectedGround, true).entries()) {
+      const area = Clipper.Clipper.Area(core.outer) / scale ** 2;
+      if (area < 8) continue;
+      const existingGround = (x, z) => Math.min(soffit - .5, ground(x, z, fallback) - .13);
+      const waist = area > 140 ? 1.4 : .58;
+      parts.push(...sculptedFacade(core, existingGround, () => soffit + .025,
+        { phase: (higher ? 2.1 : .5) + i * .57, waist, glass: 'lobby', groundLevel: true }));
     }
 
     const y = () => terrace;
-    const base = () => soffit;
-    parts.push(topSurface(plan, () => soffit - .03, 'edge'));
-    parts.push(...facade(form.outline, form.center, [
-      { height: base, inset: 1.85 },
-      { height: () => soffit + .7, inset: .45, style: 'edge' },
-      { height: () => soffit + 1.03, inset: .22, style: 'shell' },
-      { height: () => soffit + 1.54, inset: 1.36, style: 'shell' },
-      { height: () => terrace - .58, inset: .68, style: 'glass' },
-      { height: () => terrace - .26, inset: .04, style: 'edge' },
-      { height: y, style: 'shell' },
-    ]));
+    parts.push(topSurface(plan.map(ring => facadeStations(ring)), () => soffit, 'edge'));
+    parts.push(...sculptedFacade(form.outline, () => soffit, y, { phase: higher ? .35 : 3.2, waist: higher ? 2.5 : 1.9 }));
+    const details = [];
     if (higher) {
-      const crown = offset(shape, -5.3);
-      const openTerrace = offset([toPath(upper.slice(0, 10).map(p => [p.x, p.z]))], 6.3, true);
+      const crown = offset(shape, -4.9);
+      const openTerrace = offset([toPath(upper.slice(0, 10).map(p => [p.x, p.z]))], 7.35, true);
       const shoulder = (x, z) => {
         const across = (x - form.box[0]) / (form.box[2] - form.box[0]);
         const back = (z - form.box[1]) / (form.box[3] - form.box[1]);
-        return 4.4 + 9.4 * smooth(back) + 4.6 * Math.sin((across + .23) * Math.PI) * (.32 + .68 * back);
+        return 7.7 + 4.8 * smooth(back) + 4.2 * Math.sin((across + .16) * Math.PI) * (.6 + .4 * back);
       };
-      for (const crownPiece of clip(crown, openTerrace, true)) {
-        const center = { x: form.center.x, z: form.center.z + 5 };
-        parts.push(...facade(crownPiece, center, [
-          { height: y },
-          { height: (x, z) => terrace + shoulder(x, z) * .40, inset: 1.7, style: 'glass' },
-          { height: (x, z) => terrace + shoulder(x, z) * .43, inset: 1.08, style: 'shell' },
-          { height: (x, z) => terrace + shoulder(x, z) * .49, inset: .87, style: 'edge' },
-          { height: (x, z) => terrace + shoulder(x, z) * .91, inset: .27, style: 'glass' },
-          { height: (x, z) => terrace + shoulder(x, z), inset: 0, style: 'shell' },
-        ], 8));
+      const openCrown = clip(crown, openTerrace, true).flatMap(ringsOf);
+      const shell = offset(offset(openCrown, -1.85), 1.82);
+      for (const crownPiece of clip(shell, openCrown)) {
+        parts.push(...sculptedFacade(crownPiece, y, (x, z) => terrace + shoulder(x, z), { phase: 2.3, waist: 2.4, tall: true }));
+        details.push({ kind: 'roof', rings: ringsOf(crownPiece).map(fromPath) });
       }
     } else {
-      const walking = offset([toPath(upper.slice(8).map(p => [p.x, p.z]))], 6.25, true);
-      for (const bed of clip(offset(shape, -4.1), walking, true)) if (Clipper.Clipper.Area(bed.outer) > 11 * scale ** 2) {
-        parts.push(...prism(bed, y, () => terrace + .25, 'garden'));
+      const arrival = upper.at(-1);
+      const plaza = toPath(organicLoop(arrival.x, arrival.z - 3.8, 8.5, 1.27, .2));
+      const walking = offset([toPath(upper.slice(8).map(p => [p.x, p.z]))], 6.9, true).concat([plaza]);
+      const gardens = clip(offset(shape, -5.2), walking, true).flatMap(ringsOf);
+      for (const bed of clip(offset(offset(gardens, -1.25), 1.2), gardens)) if (Clipper.Clipper.Area(bed.outer) > 22 * scale ** 2) {
+        const planter = prism(bed, () => terrace + .025, () => terrace + .38, 'garden');
+        planter.at(-2).roofPlanting = true;
+        parts.push(...planter);
+        details.push({ kind: 'garden', rings: ringsOf(bed).map(fromPath) });
+      }
+      const canopyCenter = { x: arrival.x - 7.8, z: arrival.z - 4.8 };
+      const awning = toPath(organicLoop(canopyCenter.x, canopyCenter.z, 2.75, 1.55, -.3));
+      const canopy = clip([awning], offset(shape, -3));
+      if (canopy.length === 1 && Clipper.Clipper.Area(canopy[0].outer) > 23 * scale ** 2) {
+        const rim = fromPath(canopy[0].outer);
+        const stalk = (radius, height) => rim.map(([x, z]) => {
+          const dx = x - canopyCenter.x, dz = z - canopyCenter.z, length = Math.hypot(dx, dz) || 1;
+          return [canopyCenter.x + dx / length * radius, terrace + height, canopyCenter.z + dz / length * radius];
+        });
+        const awningHeight = (x, z) => terrace + 3.42 + .15 * Math.sin((x - canopyCenter.x) * .4);
+        parts.push(skin(stalk(.24, 0), stalk(.33, 2.48), 'shell'), skin(stalk(.33, 2.48), stalk(1.52, 3.23), 'shell'));
+        parts.push(...prism(canopy[0], (x, z) => awningHeight(x, z) - .19, awningHeight, 'shell'));
       }
     }
-    return { plan, portals: crossing, soffit, roof: terrace };
+    return { plan, details, portals: crossing, soffit, roof: terrace };
   }
 
   const wings = [buildWing(large, true, largeDeck), buildWing(small, false, smallDeck)];
-  const width = (t, side) => side * (2.55 + 3.4 * Math.abs(2 * t - 1) ** 2.6);
-  const rim = side => upper.map((p, i) => {
+  const bridgeRow = (side, section) => upper.map((p, i) => {
+    const a = upper[Math.max(0, i - 1)], b = upper[Math.min(upper.length - 1, i + 1)];
+    const dx = b.x - a.x, dz = b.z - a.z, length = Math.hypot(dx, dz) || 1;
     const t = i / (upper.length - 1);
-    return { ...p, x: p.x + width(t, side), y: p.y + .08 };
+    const flare = Math.abs(2 * t - 1) ** 2;
+    const [width, rise] = section(t, flare);
+    return [p.x - side * dz / length * width, p.y + rise, p.z + side * dx / length * width];
   });
-  const left = rim(-1), right = rim(1);
-  const bridgePlan = [left.concat(right.slice().reverse()).map(({ x, z }) => [x, z])];
-  const deckUnderside = (p, t) => [p.x, p.y - .78 - .46 * Math.sin(Math.PI * t), p.z];
-  const exterior = left.concat(right.slice().reverse());
-  const rimTop = exterior.map(p => [p.x, p.y, p.z]);
-  const rimBottom = exterior.map(p => [p.x, p.y - .46, p.z]);
-  parts.push(wall(rimBottom, rimTop, 'shell'));
-  const deckMesh = { positions: [], indices: [] }, soffitMesh = { positions: [], indices: [] };
-  for (const [i, p] of upper.entries()) {
-    const t = i / (upper.length - 1);
-    deckMesh.positions.push(...rimTop[i], p.x, p.y, p.z, right[i].x, right[i].y, right[i].z);
-    soffitMesh.positions.push(...rimBottom[i], ...deckUnderside(p, t), right[i].x, right[i].y - .46, right[i].z);
-    if (!i) continue;
-    for (const edge of [0, 1]) {
-      const a = (i - 1) * 3 + edge, b = i * 3 + edge;
-      deckMesh.indices.push(a, b, a + 1, a + 1, b, b + 1);
-      soffitMesh.indices.push(a, a + 1, b, a + 1, b + 1, b);
-    }
-  }
-  parts.push({ ...deckMesh, style: 'shell' }, { ...soffitMesh, style: 'edge' });
-  // Leave the ends open at the terrace and rooftop. The rails terminate inside the envelope.
-  for (const row of [left, right]) {
-    const rail = row.slice(2, -2).map(p => ({ ...p, y: p.y + 1.05 }));
-    parts.push({ ...walkwayMesh({ points: rail, width: .13, ground: (x, z) => {
-      const nearest = row.reduce((best, point) => Math.hypot(point.x - x, point.z - z) < Math.hypot(best.x - x, best.z - z) ? point : best);
-      return nearest.y;
-    } }), style: 'rail' });
+  const walkingSection = (_, flare) => [2.72 + .58 * flare, .025];
+  const shellSection = (t, flare) => [3.68 + 6.15 * flare, .055 + Math.sin(Math.PI * t) * (.24 + 2.9 * flare)];
+  const undersideSection = (t, flare) => [3.68 + 6.15 * flare, shellSection(t, flare)[1] - .55 - 1.35 * flare];
+  const [innerLeft, innerRight] = [-1, 1].map(side => bridgeRow(side, walkingSection));
+  const [left, right] = [-1, 1].map(side => bridgeRow(side, shellSection));
+  const [bellyLeft, bellyRight] = [-1, 1].map(side => bridgeRow(side, undersideSection));
+  const bridgePlan = [left.concat(right.slice().reverse()).map(([x, , z]) => [x, z])];
+  parts.push(ribbonStrip(innerLeft, innerRight, 'roof'), ribbonStrip(left, innerLeft, 'shell'), ribbonStrip(innerRight, right, 'shell'),
+    ribbonStrip(bellyLeft, left, 'shell'), ribbonStrip(right, bellyRight, 'shell'), ribbonStrip(bellyRight, bellyLeft, 'edge'));
+  for (const rail of [left, right]) {
+    parts.push(ribbonStrip(rail, rail.map(([x, y, z], i) => [x, y + smooth(Math.min(1, i / 4, (rail.length - 1 - i) / 4)), z]), 'rail'));
   }
   // Where the mapped deck reaches this level, it already supplies the passage floor.
   const flushNetwork = Object.values(partition.paths).flat().filter(rings => sameBounds(bounds(rings[0]), bounds(bridgePlan[0])))

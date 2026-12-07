@@ -8,13 +8,81 @@ export const journeyPeople = {
 };
 
 export function journeySettings(value) {
+  const areas = [];
+  for (const area of Array.isArray(value?.areas) ? value.areas : []) {
+    const ring = journeyAreaRing(area?.ring);
+    const name = typeof area?.name === 'string' ? area.name.trim().slice(0, 64) : '';
+    if (!ring || !name || typeof area.id !== 'string' || areas.some(item => item.id === area.id)) continue;
+    areas.push({ id: area.id, name, ring });
+  }
   return {
     person: Object.hasOwn(journeyPeople, value?.person) ? value.person : 'family',
     progress: Number.isFinite(value?.progress) ? Math.max(0, Math.min(100, value.progress)) : 0,
     compare: value?.compare !== false,
     stops: Object.fromEntries(Object.keys(journeyPeople).map(person => [person,
       Array.from({ length: 3 }, (_, i) => typeof value?.stops?.[person]?.[i] === 'string' ? value.stops[person][i].slice(0, 240) : '')])),
+    areas, focus: areas.some(area => area.id === value?.focus) ? value.focus : '',
   };
+}
+
+export function journeyAreaRing(points) {
+  if (!Array.isArray(points)) return null;
+  const ring = [];
+  for (const [i, point] of points.entries()) {
+    if (points.length > 240 && i % Math.ceil(points.length / 240)) continue;
+    if (!Number.isFinite(point?.x) || !Number.isFinite(point?.z)) continue;
+    const prev = ring.at(-1);
+    if (!prev || Math.hypot(point.x - prev.x, point.z - prev.z) > .1) ring.push({ x: point.x, z: point.z });
+  }
+  if (ring.length > 1 && Math.hypot(ring[0].x - ring.at(-1).x, ring[0].z - ring.at(-1).z) <= .1) ring.pop();
+  if (ring.length < 3) return null;
+  const area = ring.reduce((sum, point, i) => {
+    const next = ring[(i + 1) % ring.length];
+    return sum + point.x * next.z - point.z * next.x;
+  }, 0);
+  return Math.abs(area) >= 4 ? ring : null;
+}
+
+export function inJourneyArea({ x, z }, ring) {
+  let inside = false;
+  for (const [i, a] of ring.entries()) {
+    const b = ring[(i + 1) % ring.length];
+    const dx = b.x - a.x, dz = b.z - a.z;
+    if (Math.abs((x - a.x) * dz - (z - a.z) * dx) < 1e-7
+      && x >= Math.min(a.x, b.x) && x <= Math.max(a.x, b.x) && z >= Math.min(a.z, b.z) && z <= Math.max(a.z, b.z)) return true;
+    if ((a.z > z) !== (b.z > z) && x < a.x + (z - a.z) * (b.x - a.x) / (b.z - a.z)) inside = !inside;
+  }
+  return inside;
+}
+
+export function journeyAreaRoutes(route, ring) {
+  const tracks = [];
+  let distance = 0, track;
+  if (!route) return { tracks, distance };
+  for (let i = 1; i < route.points.length; i++) {
+    const a = route.points[i - 1], b = route.points[i];
+    const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+    const limits = [0, 1];
+    for (const [j, p] of ring.entries()) {
+      const q = ring[(j + 1) % ring.length];
+      const ex = q.x - p.x, ez = q.z - p.z, sx = p.x - a.x, sz = p.z - a.z;
+      const determinant = dx * ez - dz * ex;
+      if (Math.abs(determinant) < 1e-9) continue;
+      const t = (sx * ez - sz * ex) / determinant, u = (sx * dz - sz * dx) / determinant;
+      if (t > 0 && t < 1 && u >= 0 && u <= 1) limits.push(t);
+    }
+    limits.sort((left, right) => left - right);
+    const at = t => ({ x: a.x + dx * t, y: a.y + dy * t, z: a.z + dz * t });
+    for (let j = 1; j < limits.length; j++) {
+      const begin = limits[j - 1], end = limits[j];
+      if (end - begin < 1e-8) continue;
+      if (!inJourneyArea(at((begin + end) / 2), ring)) { track = null; continue; }
+      if (!track) tracks.push(track = [at(begin)]);
+      track.push(at(end));
+      distance += (end - begin) * Math.hypot(dx, dy, dz);
+    }
+  }
+  return { tracks, distance };
 }
 
 export function mapJourneys(layers, tracks = []) {
