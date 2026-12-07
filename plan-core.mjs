@@ -116,6 +116,8 @@ export const maxMassingGap = 5;
 export const podiumWalkLift = .22;
 export const minPodiumPassageWidth = 4;
 export const minPodiumHeadroom = 3;
+export const minPodiumGroundHeight = 3;
+export const maxPodiumGroundHeight = 8;
 export const massingSplits = { balanced: 'Proportional pieces', continuous: 'Single continuous form', paired: 'Paired ribbons', fan: 'Radial fan' };
 export const residentialTypes = {
   general: ['Plain residential', {}],
@@ -131,6 +133,14 @@ export const defaultSlabStorey = 3.5;
 export const massingSplitKind = value => ['bands', 'staggered'].includes(value) ? 'paired' : value;
 export const podiumKind = value => ['frontage', 'columns', 'diagrid', 'plinth', 'passage'].includes(value) ? 'layered' : value;
 export const podiumStoreyHeight = values => Math.min(3.5, Math.max(3, values.podiumStorey ?? podiumDefaults.podiumStorey));
+export const podiumGroundStoreyHeight = values => Number.isFinite(values.podiumGroundHeight)
+  ? Math.min(maxPodiumGroundHeight, Math.max(minPodiumGroundHeight, values.podiumGroundHeight))
+  : podiumStoreyHeight(values);
+export function podiumTotalHeight(values) {
+  const storey = podiumStoreyHeight(values);
+  const ground = values.use === 'residential' ? podiumGroundStoreyHeight(values) : storey;
+  return ground + (values.podiumTiers - 1) * storey;
+}
 
 export const fillDefaults = {
   use: 'residential', split: 'balanced', density: 4,
@@ -170,6 +180,7 @@ export function generateParcelRules(cell, current, random = Math.random) {
     residentialType, residentialStorey: number(30, 40) / 10,
     commercialSlabs: current.use === 'commercial' ? pick(Object.keys(commercialSlabStyles)) : 'none', commercialStorey: number(30, 40) / 10,
     podium, podiumTiers: number(1, 4), podiumStorey: number(60, 70) / 20, podiumSpread: number(6, 26) / 4,
+    ...(current.use === 'residential' && podium === 'layered' ? { podiumGroundHeight: number(14, 24) / 4 } : {}),
     podiumTerraceSide: pick(['approach', 'north', 'south', 'east', 'west']), podiumBridges: pick(['selected', 'open']),
     podiumLandscape: pick(['planted', 'planted', 'paved']), podiumGround: pick(['planted', 'planted', 'off']),
     podiumGlazing: pick(['none', 'blue']), podiumAccess: pick(['network', 'network', 'manual']),

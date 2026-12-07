@@ -12,7 +12,7 @@ const faces = [0,1,2,0,2,3,4,6,5,4,7,6,0,4,5,0,5,1,1,5,6,1,6,2,2,6,7,2,7,3,3,7,4
 
 export function podiumPostSurface(posts) {
   const positions = [], indices = [];
-  const profile = [[0, 1], [.53, .95], [.76, 1.25], [.91, 1.97], [1, 1 / .32]];
+  const profile = [[0, 1], [.64, .96], [.85, 1.58], [1, 1 / .32]];
   for (const { x, y, z, top, polygon } of posts) {
     const first = positions.length / 3, sides = polygon.length;
     for (const [t, spread] of profile) {
@@ -102,41 +102,51 @@ export function storeySlabMesh(form) {
 
 function connectSlabEdges(mesh, form, storey, projection, depth, orientation) {
   let facade;
+  const startsAtPodium = form.podium === 'layered';
+  const firstFloor = startsAtPodium ? 1 : 2;
   for (const [i, a] of form.polygon.entries()) {
     const b = form.polygon[(i + 1) % form.polygon.length];
     const length = Math.hypot(b.x - a.x, b.z - a.z);
     if (length < 2 || length <= (facade?.length ?? 0)) continue;
     const dx = (b.x - a.x) / length, dz = (b.z - a.z) / length;
     const half = Math.min(1.8, length * .26);
-    const point = (along, out = 0) => ({ x: a.x + along * dx + orientation * dz * out, z: a.z + along * dz - orientation * dx * out });
-    const center = length * .5, width = half * 1.32;
-    const roof = [point(center - width), point(center + width), ...form.wallRings[0].filter(({ x, z }) => {
+    const x = (a.x + b.x) / 2, z = (a.z + b.z) / 2;
+    const roof = [{ x: x - half * dx, z: z - half * dz }, { x: x + half * dx, z: z + half * dz }, ...form.wallRings[0].filter(({ x, z }) => {
       const along = (x - a.x) * dx + (z - a.z) * dz;
-      return Math.abs(along - center) < width && Math.abs((x - a.x) * dz - (z - a.z) * dx) < .002;
+      return Math.abs(along - length / 2) < half && Math.abs((x - a.x) * dz - (z - a.z) * dx) < .002;
     })];
-    facade = { length, half, point, center, limit: Math.min(...roof.map(form.roofAt)) - .14 };
+    const limit = Math.min(...roof.map(form.roofAt)) - .14;
+    if (limit >= firstFloor * storey) facade = { x, z, dx, dz, orientation, length, half, limit };
   }
   if (!facade) return;
-  const { half, point, center, limit } = facade;
-  const profile = [[0, .86], [.16, .48], [.40, .27], [.64, .34], [.84, .59], [1, 1]];
-  for (let floor = 1; floor * storey <= limit; floor++) {
-    const start = mesh.positions.length / 3;
-    const lower = (floor - 1) * storey, upper = floor * storey - depth;
-    const sweep = floor % 2 ? half * .31 : -half * .31;
-    for (const [i, [t, width]] of profile.entries()) {
-      const y = form.y + lower + (upper - lower) * t;
-      const centerline = center + sweep * (2 * t - 1);
-      const left = centerline - half * width, right = centerline + half * width;
-      const face = projection - .012 + .08 * Math.sin(Math.PI * t);
-      for (const [s, out] of [[left, .008], [left, face], [centerline, face + .06 * Math.sin(Math.PI * t)], [right, face], [right, .008]]) {
-        const { x, z } = point(s, out);
-        mesh.positions.push(x, y, z);
-      }
-      if (!i) continue;
-      for (let column = 0; column < 4; column++) {
-        const a = start + (i - 1) * 5 + column, b = a + 5;
-        mesh.indices.push(a, b, a + 1, a + 1, b, b + 1);
-      }
+  for (let floor = firstFloor; floor * storey <= facade.limit; floor++) {
+    appendSlabJoin(mesh, { ...facade, projection: projection - .015,
+      bottom: form.y + (floor - 1) * storey, top: form.y + floor * storey - depth,
+      lowerProjection: floor === 1 ? 0 : projection - .015 });
+  }
+}
+
+export function slabJoinMesh(joins) {
+  const mesh = { positions: [], indices: [] };
+  for (const join of joins) appendSlabJoin(mesh, join);
+  return mesh;
+}
+
+function appendSlabJoin(mesh, { x, z, dx, dz, orientation, half, bottom, top, projection, lowerProjection = projection }) {
+  // Two slab edges bound three straight faces: the lower flare, the narrow web and the upper flare.
+  const profile = [[0, 1, lowerProjection], [.23, .31, projection * .46],
+    [.72, .36, projection * .5], [1, 1, projection]];
+  const start = mesh.positions.length / 3;
+  for (const [i, [t, width, front]] of profile.entries()) {
+    const y = bottom + (top - bottom) * t;
+    const edge = half * width;
+    for (const [s, out] of [[-edge, -.025], [-edge, front], [edge, front], [edge, -.025]]) {
+      mesh.positions.push(x + s * dx + orientation * dz * out, y, z + s * dz - orientation * dx * out);
+    }
+    if (i === 0) continue;
+    for (let face = 0; face < 3; face++) {
+      const a = start + (i - 1) * 4 + face, b = a + 4;
+      mesh.indices.push(a, b, a + 1, a + 1, b, b + 1);
     }
   }
 }

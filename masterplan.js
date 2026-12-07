@@ -6,7 +6,7 @@ import { makeAppearance, pathRoles, terrainPaint, textures, patternDefinitions, 
 import { addParkObjects, generatePark, landscapeGroups, parkDefaults, parkFeatureRing, parkLabels, parkPalette } from './parks.mjs';
 import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
-import { podiumGlazingSurface, podiumKinds, podiumPostSurface, screenKinds, storeySlabMesh, tectonicMesh } from './tectonics.mjs';
+import { podiumGlazingSurface, podiumKinds, podiumPostSurface, screenKinds, slabJoinMesh, storeySlabMesh, tectonicMesh } from './tectonics.mjs';
 import { deckGroundMask, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
 import { journeyPeople, journeyPosition, journeySettings, mapJourneys, studyJourney } from './journeys.mjs';
 import { journeyFigure } from './people.mjs';
@@ -16,7 +16,8 @@ import { calgaryInstant, calgaryLabel, openSolarWorker, solarPosition, solarSett
 import {
   tiers, profiles, destinationUses, parcelUses, landmarks, fillDefaults, landmarkDefaults, generateParcelRules, meters,
   massingSplits, massingSplitKind, minMassingGap, maxMassingGap, minMassingWidth, minMassingHeight,
-  minPodiumHeadroom, minPodiumPassageWidth, podiumKind, podiumStoreyHeight, podiumWalkLift,
+  minPodiumHeadroom, minPodiumPassageWidth, minPodiumGroundHeight, maxPodiumGroundHeight,
+  podiumKind, podiumGroundStoreyHeight, podiumTotalHeight, podiumWalkLift,
   residentialTypes, residentialPreset, commercialSlabStyles, minSlabStorey, maxSlabStorey,
   tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
   trianglesOf, terrainSampler, riverProximity, footprint, fits, groundBase, route,
@@ -45,6 +46,7 @@ async function renderInBatches(steps, isCurrent = () => true) {
   return true;
 }
 const podiumFields = {
+  podiumGroundHeight: ['Ground-level slab height', minPodiumGroundHeight, maxPodiumGroundHeight, .05, ' m'],
   podiumStorey: ['Podium floor-to-floor height', 3, 3.5, .05, ' m'],
   podiumTiers: ['Podium storeys', 1, 5, 1, ''],
   podiumSpread: ['Terrace depth', 0, 10, .25, ' m'],
@@ -131,14 +133,15 @@ const massingFieldHints = {
   roofFlow: 'Increase the difference between the high and low parts of the roof.',
   roofTwist: 'Roll the roof side to side along the length of the parcel.',
   heightVariation: 'Vary roof height gradually along the parcel.',
-  residentialType: 'Choose a starting height and slab edge profile. A tapered façade shell connects the slabs. Typical height can override the starting height.',
+  residentialType: 'Choose a starting height and slab edge profile. Three flat faces taper between successive slabs. Typical height can override the starting height.',
   residentialStorey: 'Set the vertical distance between successive slabs above the base or podium.',
   commercialSlabs: 'Choose the projection of the slab edges along the façade.',
   commercialStorey: 'Set the vertical distance between successive slabs above the base or podium.',
   screen: 'Choose how the facade filters light and views.',
   openness: 'Set the proportion of open space in the screen.',
   podium: 'Choose how the building meets the ground and where people can pass through.',
-  podiumStorey: 'Set the same floor-to-floor height for each podium level.',
+  podiumGroundHeight: 'Set the height from the base datum to the first residential slab. Ground-level pillars and recessed rooms extend up to it.',
+  podiumStorey: 'Set the floor-to-floor height of the podium. Residential ground-level height can be adjusted independently.',
   podiumTiers: 'Choose one storey for a shallow base beneath lower-rise buildings, or stack up to five storeys.',
   podiumSpread: 'Adjust the depth of the stepped terraces and projecting slab edges.',
   podiumTerraceSide: 'Choose which side gets the deeper terraces.',
@@ -338,13 +341,16 @@ function bindFields(container, fields, callback, live = true) {
     const courtyard = values.courtyards === 'cell' || values.courtyards === 'auto' && layered;
     if (residentialSection) residentialSection.hidden = values.use !== 'residential';
     if (commercialSection) commercialSection.hidden = values.use !== 'commercial';
-    for (const [name, update] of Object.entries(controls)) update(values[name]);
+    for (const [name, update] of Object.entries(controls)) {
+      update(name === 'podiumGroundHeight' ? podiumGroundStoreyHeight(values) : values[name]);
+    }
     for (const [name, row] of Object.entries(show)) {
       if (name === 'roofPeak') row.querySelector('input').disabled = !values.roofFlow;
       row.hidden = Object.hasOwn(courtyardFields, name) ? !courtyard
         : ['roofFlow', 'roofTwist', 'roofPeak'].includes(name) ? values.roofStyle === 'level'
           : name === 'residentialStorey' ? values.residentialType === 'general'
           : name === 'commercialStorey' ? values.commercialSlabs === 'none'
+          : name === 'podiumGroundHeight' ? !layered || values.use !== 'residential'
           : name === 'podiumBridges' ? !layered || values.podiumTiers === 1
           : name === 'occupancy' || Object.hasOwn(podiumLandscapeFields, name) || Object.hasOwn(podiumFields, name) ? !layered
           : Object.hasOwn(openingControls, name) ? !layered || name !== 'openingWidth' && values.podiumAccess !== 'manual'
@@ -901,10 +907,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const plaza = depth > 0 ? footprint(entrance.x + outwardX * depth / 2, entrance.z + outwardZ * depth / 2,
       config.frontage, depth, rotation + bearing) : [];
     const foundation = groundBase(designGround, cell, x, z, podiumOutline.length ? podiumOutline.flat() : polygon);
+    const use = placementUse(id, config);
     const datum = (config.ground === 'center' || config.ground === 'recessed' ? grade : foundation)
-      + config.baseShift + (config.ground === 'layered' ? config.podiumTiers * podiumStoreyHeight(config) : config.ground === 'recessed' ? -1.2 : 0);
+      + config.baseShift + (config.ground === 'layered' ? podiumTotalHeight({ ...config, use }) : config.ground === 'recessed' ? -1.2 : 0);
     const placementCells = new Set([id, ...(config.siteCells ?? [])]);
-    const use = config.kind === 'tower' ? 'residential' : cellUse(id);
     const platform = podiumOutline.length ? buildingPodium(cell, podiumOutline, datum, { ...config, use, x, z, grade, color: info[1],
       highestTerrain: parcelGrades.size ? undefined : measureParcelTerrain.highest,
       groundBoundary: [...placementCells].flatMap(site => cells.get(site)?.paths ?? []), forecourtOutline: plaza }, designGround,
@@ -934,7 +940,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const entranceGrade = designGround(entrance.x, entrance.z, cell.y);
     const site = buildingSite(id, config.siteCells);
     return { id, x, z, y, grade, podiums, footings, podiumOutline, terraces: platform?.terraces ?? [], groundBeds: platform?.groundBeds ?? [], passage: platform?.passage,
-      posts: platform?.posts ?? [], glazing: platform?.glazing ?? [],
+      posts: platform?.posts ?? [], glazing: platform?.glazing ?? [], slabJoins: platform?.slabJoins ?? [],
       screen:config.screen, openness:config.openness,
       entranceGrade, w, d, height, polygon, rotation, scaleVector, asset, entrance, node, plaza, pathEntry,
       fit: fits(site, polygon), podiumFits: podiums.every(tier => tier.tier !== 0 || fits(site, tier.polygon)),
@@ -1044,6 +1050,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   function cellUse(id) {
     return state.classifications[id] ?? cells.get(id).use;
+  }
+
+  function placementUse(id, config) {
+    return config.kind === 'tower' ? 'residential' : cellUse(id);
   }
 
   function programEnabled(use) {
@@ -1205,13 +1215,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       refresh(true);
     }
   }, false);
-  const showPlacement = bindFields($('placement-fields'), placementFields, (name, value) => {
+  const showPlacementFields = bindFields($('placement-fields'), placementFields, (name, value) => {
     const item = state.placed[selected];
     if (!item) return;
     item[name] = value;
     showPlacement(item);
     refresh(true);
   });
+  const showPlacement = item => showPlacementFields({ ...item, use: placementUse(selected, item) });
   $('placement-fields').lastElementChild.append($('building-connection'));
   const showGround = bindFields($('ground-fields'), groundFields, (name, value) => {
     const tier = $('ground-tier').value;
@@ -2456,7 +2467,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     return { positions, indices };
   }
 
-  function* podiumSurfaces({ terraces, groundBeds, posts, glazing, passage, grade }, trimWalk) {
+  function* podiumSurfaces({ terraces, groundBeds, posts, glazing, slabJoins = [], passage, grade }, trimWalk) {
     const surfaceAt = (rings, height, kind, spacing) => landscapeSurface(rings.map(ring => ring.map(({ x, z }) => [x, z])), height, kind, spacing);
     for (const bed of groundBeds) {
       yield [podiumGarden, surfaceAt(bed, (x, z) => designGround(x, z, grade ?? 0) + .22, 'podium ground planting', 5)];
@@ -2466,6 +2477,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       for (const bed of terrace.beds) yield [podiumPlants, surfaceAt(bed, () => terrace.y + .085, 'podium planting')];
     }
     if (posts.length) yield [podiumPaving, podiumPostSurface(posts)];
+    if (slabJoins.length) yield [podiumPaving, slabJoinMesh(slabJoins)];
     if (glazing.length) yield [podiumGlass, podiumGlazingSurface(glazing, designGround)];
     for (const walk of [passage, passage?.branch].filter(Boolean)) {
       const drape = (x, z) => designGround(x, z, walk.points[0].y) + podiumWalkLift - .075;
@@ -4083,7 +4095,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         }
         results.hidden = true;
         const field = id.replace(/^(rule|fill)-fields-/, '');
-        const slabProgram = /^residential(?:Type|Storey)$/.test(field) ? 'residential'
+        const slabProgram = field === 'podiumGroundHeight' || /^residential(?:Type|Storey)$/.test(field) ? 'residential'
           : /^commercial(?:Slabs|Storey)$/.test(field) ? 'commercial' : null;
         const courtyardSetting = field === 'courtyards' || Object.hasOwn(courtyardFields, field);
         const podiumSetting = ['podium', 'podiumBridges'].includes(field) || Object.hasOwn(podiumFields, field)
