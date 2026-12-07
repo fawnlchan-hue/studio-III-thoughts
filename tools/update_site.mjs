@@ -49,15 +49,27 @@ async function importSurface(file, z) {
 
   const positions = [];
   const remap = new Map();
+  const keys = new Map();
   function compact(index) {
     if (!remap.has(index)) {
       remap.set(index, positions.length / 3);
       const [x, y, sourceZ] = vertices[index];
-      positions.push(...[x, y, sourceZ + z].map(value => Number(value.toFixed(4))));
+      const point = [x, y, sourceZ + z].map(value => Number(value.toFixed(4)));
+      positions.push(...point);
+      keys.set(index, point.join(','));
     }
     return remap.get(index);
   }
-  return { positions, triangles: triangles.map(compact) };
+  const faces = [], seen = new Set();
+  for (let i = 0; i < triangles.length; i += 3) {
+    const face = triangles.slice(i, i + 3);
+    const indices = face.map(compact);
+    const key = face.map(index => keys.get(index)).sort().join(';');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    faces.push(...indices);
+  }
+  return { positions, triangles: faces };
 }
 
 const layers = [

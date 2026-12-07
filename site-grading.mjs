@@ -1,4 +1,3 @@
-import { ShapeUtils, Vector2 } from 'three';
 import { landscapeSampler, landscapeSidewalls, landscapeSurface, passageClearance, trailDistance, walkwayMesh } from './park-landscape.mjs';
 import { trianglesOf } from './plan-core.mjs';
 import Clipper from './vendor/clipper.mjs';
@@ -30,7 +29,6 @@ export function parcelTerrain(model) {
 
   return cell => {
     const [x0, z0, x1, z1] = cell.box;
-    const positions = [], indices = [];
     let low = Infinity, high = -Infinity;
     for (const { ring, box: [a, b, c, d], height } of terrain) {
       if (x0 >= c || z0 >= d || a >= x1 || b >= z1) continue;
@@ -40,20 +38,14 @@ export function parcelTerrain(model) {
       const tree = new Clipper.PolyTree();
       clip.Execute(Clipper.ClipType.ctIntersection, tree, Clipper.PolyFillType.pftEvenOdd, Clipper.PolyFillType.pftEvenOdd);
       for (const { outer, holes } of Clipper.JS.PolyTreeToExPolygons(tree)) {
-        const loops = [outer, ...holes].map(loop => loop.map(({ X, Y }) => new Vector2(X / scale, Y / scale)));
-        const offset = positions.length / 3;
-        const faces = ShapeUtils.triangulateShape(loops[0], loops.slice(1));
-        if (!faces.length) continue;
-        for (const { x, y: z } of loops.flat()) {
-          const y = height(x, z);
+        for (const { X, Y } of [outer, ...holes].flat()) {
+          const y = height(X / scale, Y / scale);
           low = Math.min(low, y);
           high = Math.max(high, y);
-          positions.push(x, y, z);
         }
-        for (const face of faces) for (const index of face) indices.push(offset + index);
       }
     }
-    return { surface: { positions, indices }, low: Number.isFinite(low) ? low : cell.y, high: Number.isFinite(high) ? high : cell.y };
+    return { low: Number.isFinite(low) ? low : cell.y, high: Number.isFinite(high) ? high : cell.y };
   };
 }
 

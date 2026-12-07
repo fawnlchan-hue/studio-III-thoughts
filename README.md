@@ -55,7 +55,7 @@ The **Existing buildings** layer uses a simplified, flat-shaded copy of the Maya
 
     node tools/simplify_context.mjs data/west-village.json path/to/meshopt_simplifier.js
 
-The site uses three separate OBJ layers for terrain, river, and existing buildings. The terrain and its coloured parcel overlays use flat shading to show the imported faces. The December 6 terrain and building context share the parcel coordinates. The supplied river matched the previous river in X and Y, with a +2572.027766 m displacement in Z. Refresh these layers in the site snapshot with the measured correction:
+The site uses three separate OBJ layers for terrain, river, and existing buildings. The terrain uses flat shading, with parcel colours applied directly to its faces. The December 6 terrain and building context share the parcel coordinates. The supplied river matched the previous river in X and Y, with a +2572.027766 m displacement in Z. Refresh these layers in the site snapshot with the measured correction:
 
     node tools/update_site.mjs path/to/Terrain_December_06.obj path/to/River.obj path/to/Building_Context_December_06.obj data/west-village.json -2572.027766
 

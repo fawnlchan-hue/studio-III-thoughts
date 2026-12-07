@@ -20,8 +20,9 @@ export const programs = {
   attraction: ['Attraction point', '#dbad46'],
 };
 
+export const terrainColor = '#bdbf9f';
 const fixedColors = {
-  terrain: '#bdbf9f',
+  terrain: terrainColor,
   river: '#8cadb8',
   context: '#bdb7b5',
 };
@@ -79,9 +80,10 @@ export function createViewport(stage, data, onSelect, {
     const anchor = geometry.boundingBox.getCenter(new THREE.Vector3());
     anchor.y = geometry.boundingBox.min.y;
     geometry.translate(-anchor.x, -anchor.y, -anchor.z);
-    if (object.group === 'network') {
+    if (object.group === 'network' || object.group === 'terrain') {
       const uv = [];
-      for (let i = 0; i < object.positions.length; i += 3) uv.push(object.positions[i] / 6, object.positions[i + 2] / 6);
+      const scale = object.group === 'network' ? 6 : 1;
+      for (let i = 0; i < object.positions.length; i += 3) uv.push(object.positions[i] / scale, object.positions[i + 2] / scale);
       geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     }
     const colors = [];
@@ -332,6 +334,7 @@ export function createViewport(stage, data, onSelect, {
           material.map = configured?.map ?? null;
           material.needsUpdate = true;
         }
+        material.alphaTest = configured?.alphaTest ?? 0;
         if (id === selected) material.color.lerp(selectColor, 0.42);
         material.clippingPlanes = clip;
       }
@@ -376,10 +379,17 @@ export function createViewport(stage, data, onSelect, {
       1 - (event.clientY - rect.top) / rect.height * 2,
     ), camera);
     scene.updateMatrixWorld(true);
-    const studyCells = studyObjects?.children.filter(mesh => mesh.userData.cellId) ?? [];
-    const hits = ray.intersectObjects([...pickable.filter(mesh => mesh.visible), ...studyCells], false);
-    const hit = hits.find(item => currentState.cut.axis === 'off' || clipPlane.distanceToPoint(item.point) >= 0);
-    if (hit) onSelect(hit.object.userData.cellId ?? hit.object.name, hit.point);
+    const studyGround = studyObjects?.children.filter(mesh => mesh.userData.studyGround) ?? [];
+    const hits = ray.intersectObjects([...pickable.filter(mesh => mesh.visible), ...studyGround], false);
+    const hit = hits.find(item => {
+      if (currentState.cut.axis !== 'off' && clipPlane.distanceToPoint(item.point) < 0) return false;
+      const { material } = item.object;
+      const face = Array.isArray(material) ? material[item.face?.materialIndex] : material;
+      const { map, alphaTest } = face ?? {};
+      return !alphaTest || !item.uv || !map?.userData.alphaAt ||
+        map.userData.alphaAt(map.transformUv(item.uv.clone())) >= alphaTest;
+    });
+    if (hit) onSelect(hit.object.name, hit.point);
     else onMiss?.();
   });
   renderer.domElement.addEventListener('pointercancel', () => { pointerStart = undefined; });
@@ -414,7 +424,7 @@ export function createViewport(stage, data, onSelect, {
       objects.traverse(node => {
         if (!node.isMesh) return;
         node.receiveShadow = true;
-        node.castShadow = !node.userData.cellId;
+        node.castShadow = true;
       });
       scene.add(objects);
       if (sun.castShadow) renderer.shadowMap.needsUpdate = true;

@@ -54,6 +54,71 @@ export function mobilityHue(color) {
   return '#' + tint.setHSL(h - .035, s, lightness, THREE.SRGBColorSpace).getHexString();
 }
 
+export function terrainPaint([west, north, east, south], baseColor) {
+  const border = 2;
+  const x0 = west - border, z0 = north - border;
+  const width = east - west + 2 * border, depth = south - north + 2 * border;
+  const density = 4096 / Math.max(width, depth);
+  const canvas = Object.assign(document.createElement('canvas'), {
+    width: Math.ceil(width * density), height: Math.ceil(depth * density),
+  });
+  const pen = canvas.getContext('2d', { willReadFrequently: true });
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+  map.repeat.set(1 / width, -1 / depth);
+  map.offset.set(-x0 / width, (z0 + depth) / depth);
+  map.updateMatrix();
+  map.userData.alphaAt = uv => pen.getImageData(
+    Math.min(canvas.width - 1, Math.floor(uv.x * canvas.width)),
+    Math.min(canvas.height - 1, Math.floor(uv.y * canvas.height)), 1, 1,
+  ).data[3] / 255;
+
+  function drawRings(rings) {
+    pen.beginPath();
+    for (const ring of rings) {
+      const [[x, z], ...rest] = ring;
+      pen.moveTo(x, z);
+      for (const [px, pz] of rest) pen.lineTo(px, pz);
+      pen.closePath();
+    }
+    pen.fill('evenodd');
+  }
+  function paint(showTerrain, parcels, parks, replacements) {
+    pen.resetTransform();
+    pen.clearRect(0, 0, canvas.width, canvas.height);
+    if (showTerrain) {
+      pen.fillStyle = baseColor;
+      pen.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    const sx = canvas.width / width, sz = canvas.height / depth;
+    pen.setTransform(sx, 0, 0, sz, -x0 * sx, -z0 * sz);
+    pen.globalAlpha = showTerrain ? .57 : 1;
+    for (const { rings, color } of parcels) {
+      pen.fillStyle = color;
+      drawRings(rings);
+    }
+    pen.globalAlpha = 1;
+    pen.globalCompositeOperation = 'destination-out';
+    pen.fillStyle = '#000';
+    for (const park of parks) drawRings(park.cell.rings);
+    pen.beginPath();
+    for (const { positions, indices } of replacements) for (let i = 0; i < indices.length; i += 3) {
+      const a = indices[i] * 3, b = indices[i + 1] * 3, c = indices[i + 2] * 3;
+      pen.moveTo(positions[a], positions[a + 2]);
+      // Keep a consistent winding when ground and path patches cover the same area.
+      const clockwise = (positions[b] - positions[a]) * (positions[c + 2] - positions[a + 2])
+        > (positions[c] - positions[a]) * (positions[b + 2] - positions[a + 2]);
+      for (const index of clockwise ? [b, c] : [c, b]) pen.lineTo(positions[index], positions[index + 2]);
+      pen.closePath();
+    }
+    pen.fill();
+    pen.globalCompositeOperation = 'source-over';
+    map.needsUpdate = true;
+  }
+  return { map, paint };
+}
+
 const textures3d = new Map();
 
 export function textureFor(item){
