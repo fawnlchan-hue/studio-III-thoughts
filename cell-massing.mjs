@@ -840,6 +840,10 @@ export function generateMassing(cell, config, sample, palette, connect) {
       area + areaOf([slab.polygon, ...slab.holes].map(toPath)), 0);
   }
   let lift = 0;
+  const storeySlabs = config.use === 'residential' && config.residentialType !== 'general'
+    ? { profile: config.residentialType, height: config.residentialStorey }
+    : config.use === 'commercial' && config.commercialSlabs !== 'none'
+      ? { profile: config.commercialSlabs, height: config.commercialStorey } : null;
   for (const polygon of pieces) {
     const area = areaOf(ringsOf(polygon));
     const loops = ringsOf(polygon).map(ring => ring.map(xy));
@@ -859,8 +863,7 @@ export function generateMassing(cell, config, sample, palette, connect) {
     if (!hasPodium) result.builtArea += area;
     if (followsGround) basePoints.forEach((point, i) => { point.base = elevations[i] - grade - .08; });
     result.masses.push({ x, z, y, polygon: outline, holes: loops.slice(1), roofPatches, wallRings, color, faceted: true, block: true,
-      ...(config.use === 'residential' ? { residentialType: config.residentialType, residentialStorey: config.residentialStorey } : {}),
-      podium, screen: config.screen, openness: config.openness });
+      storeySlabs, podium, screen: config.screen, openness: config.openness });
   }
   // Apply the fall after fitting the original roof so lowering one end cannot lift the entire parcel.
   const floor = Math.max(...result.masses.map(form => form.y)) + minMassingHeight + .000001 - lift;

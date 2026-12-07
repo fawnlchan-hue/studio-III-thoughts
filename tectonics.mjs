@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { fillDefaults, maxResidentialStorey, minResidentialStorey } from './plan-core.mjs';
+import { defaultSlabStorey, maxSlabStorey, minSlabStorey } from './plan-core.mjs';
 
 export const podiumKinds = { solid: 'Plain base', layered: 'Layered podium' };
 export const screenKinds = { none: 'No screen', shade: 'Shade fins', perforated: 'Perforated panels', view: 'Viewing gaps' };
@@ -10,14 +10,14 @@ const cube = [
 ];
 const faces = [0,1,2,0,2,3,4,6,5,4,7,6,0,4,5,0,5,1,1,5,6,1,6,2,2,6,7,2,7,3,3,7,4,3,4,0];
 
-const slabProfiles = { apartments: [.24, .26], row: [.19, .23], detached: [.12, .19] };
+const slabProfiles = { apartments: [.24, .26], row: [.19, .23], detached: [.12, .19], shallow: [.10, .22], projecting: [.30, .3] };
 const exposedSlabFaces = faces.slice(0, -6); // The massing wall closes the inner side of the slab edge.
 
-export function residentialSlabMesh(form) {
+export function storeySlabMesh(form) {
   const mesh = { positions: [], indices: [] };
-  if (!Object.hasOwn(slabProfiles, form.residentialType)) return mesh;
-  const [projection, depth] = slabProfiles[form.residentialType];
-  const storey = THREE.MathUtils.clamp(form.residentialStorey ?? fillDefaults.residentialStorey, minResidentialStorey, maxResidentialStorey);
+  if (!Object.hasOwn(slabProfiles, form.storeySlabs?.profile)) return mesh;
+  const [projection, depth] = slabProfiles[form.storeySlabs.profile];
+  const storey = THREE.MathUtils.clamp(form.storeySlabs.height ?? defaultSlabStorey, minSlabStorey, maxSlabStorey);
   const orientation = Math.sign(THREE.ShapeUtils.area(form.polygon.map(({ x, z }) => new THREE.Vector2(x, z))));
   for (const ring of form.wallRings) {
     const normals = ring.map((a, i) => {

@@ -123,8 +123,10 @@ export const residentialTypes = {
   detached: ['Single-detached homes', { height: 6 }],
 };
 export const residentialPreset = type => residentialTypes[type]?.[1];
-export const minResidentialStorey = 3;
-export const maxResidentialStorey = 4;
+export const commercialSlabStyles = { none: 'Plain commercial', shallow: 'Shallow slab edges', projecting: 'Projecting slab edges' };
+export const minSlabStorey = 3;
+export const maxSlabStorey = 4;
+export const defaultSlabStorey = 3.5;
 export const massingSplitKind = value => ['bands', 'staggered'].includes(value) ? 'paired' : value;
 export const podiumKind = value => ['frontage', 'columns', 'diagrid', 'plinth', 'passage'].includes(value) ? 'layered' : value;
 export const podiumStoreyHeight = values => Math.min(3.5, Math.max(3, values.podiumStorey ?? podiumDefaults.podiumStorey));
@@ -135,7 +137,8 @@ export const fillDefaults = {
   courtSize: 100, courtStretch: 180, courtTurn: 0,
   turn: 0, seam: minMassingGap, minModuleWidth: 6, seed: 1,
   height: 12, heightVariation: 16, depthProfile: 'crest', roofStyle: 'flowing', roofFlow: 60, roofTwist: 25, roofPeak: 0,
-  residentialType: 'general', residentialStorey: 3.5,
+  residentialType: 'general', residentialStorey: defaultSlabStorey,
+  commercialSlabs: 'none', commercialStorey: defaultSlabStorey,
   ...podiumDefaults, screen: 'none', openness: 55, podium: 'solid',
 };
 
