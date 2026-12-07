@@ -9,7 +9,7 @@ export function podiumPostSurface(posts, closed = false) {
   const stations = [0, .06, .13, .23, .35, .5, .65, .77, .87, .94, 1];
   const sides = 16;
   const shoulder = t => Math.max(0, 1 - t / .48) ** 2.6;
-  for (const { x, y, z, top, cap, depth = cap, angle, tier } of posts) {
+  for (const { x, y, z, top, cap, depth = cap, angle, tier, straight } of posts) {
     const first = positions.length / 3;
     const dx = Math.cos(angle), dz = Math.sin(angle);
     for (const [row, t] of stations.entries()) {
@@ -17,7 +17,7 @@ export function podiumPostSurface(posts, closed = false) {
       for (let side = 0; side < sides; side++) {
         const turn = side / sides * 2 * Math.PI;
         const star = .61 + .39 * ((1 + Math.cos(4 * turn)) / 2) ** 2;
-        const radius = .31 * (1 - spread) + star * spread;
+        const radius = straight ? 1 : .31 * (1 - spread) + star * spread;
         const u = Math.cos(turn) * cap * radius, v = Math.sin(turn) * depth * radius;
         positions.push(x + dx * u - dz * v, y + (top - y) * t, z + dz * u + dx * v);
         if (row) {
@@ -197,11 +197,13 @@ function storeySlabJoins(form, { storey, depth }) {
   const lastFloor = Math.floor((form.height - .14) / storey);
   const baseFacades = shellFacades(form.polygon, form.terraceAxis);
   const mesh = { positions: [], indices: [], flatShading: false };
+  const placements = new Map();
   for (const { shape, lower, upper, cap } of form.terraceBands ?? [{ shape: form, lower: 0, upper: form.height }]) {
     const fromFloor = Math.max(firstFloor, Math.round(lower / storey) + 1);
     const toFloor = cap ? Math.round(upper / storey) : lastFloor;
     if (fromFloor > toFloor) continue;
-    for (const facade of shape === form ? baseFacades : shellFacades(shape.polygon, form.terraceAxis)) {
+    const edges = shape === form ? baseFacades : shellFacades(shape.polygon, form.terraceAxis);
+    for (const facade of broadStarFacades(edges)) {
       const { length, dx, dz } = facade;
       const full = baseFacades.find(edge => {
         const x = facade.x - edge.x, z = facade.z - edge.z;
@@ -248,12 +250,30 @@ function storeySlabJoins(form, { storey, depth }) {
         const top = form.y + floor * storey - depth;
         // Limit the cross-terrace run while leaving the sweep along the facade free.
         const maxSetback = lower > 0 && floor === fromFloor ? (top - bottom) * .5 : Infinity;
-        appendSlabJoin(mesh, { ...facade, ...pointAt(a), half, sweep: b - a, lowerArms, upperArms, lowerEdge, upperEdge,
+        const stations = [pointAt(a), pointAt((a + b) / 2), pointAt(b)];
+        const neighbors = placements.get(floor) ?? [];
+        if (neighbors.some(join => stations.some((at, i) => Math.hypot(at.x - join[i].x, at.z - join[i].z) < 4.5))) continue;
+        const offset = mesh.positions.length;
+        appendSlabJoin(mesh, { ...facade, ...stations[0], half, sweep: b - a, lowerArms, upperArms, lowerEdge, upperEdge,
           bottom, top, maxSetback });
+        if (mesh.positions.length > offset) {
+          neighbors.push(stations);
+          placements.set(floor, neighbors);
+        }
       }
     }
   }
   return mesh;
+}
+
+function broadStarFacades(faces) {
+  const span = Math.max(4.5, (faces[0]?.length ?? 0) * .55);
+  const selected = [];
+  for (const face of faces) {
+    if (face.length < span) break;
+    if (selected.every(edge => (face.dx * edge.dx + face.dz * edge.dz) * face.orientation * edge.orientation < .9)) selected.push(face);
+  }
+  return selected;
 }
 
 function shellFacades(polygon, axis) {
