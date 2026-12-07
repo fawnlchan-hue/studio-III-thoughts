@@ -74,6 +74,13 @@
 .cell-merges li { display:flex; align-items:baseline; gap:5px; padding:4px 0; }
 .cell-merges li button:first-child { flex:1; text-align:left; }
 #model-layers { position:relative; }
+#render-preview { box-sizing:border-box; width:min(1080px,94vw); max-height:92dvh; padding:16px; border:1px solid #baa8be; border-radius:12px; background:#fffaf6; color:#241c29; }
+#render-preview::backdrop { background:#251827a0; }
+#render-preview header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+#render-preview h2 { margin:0; }
+#render-image { display:block; width:100%; max-height:72dvh; object-fit:contain; border-radius:6px; margin-top:12px; }
+#render-preview footer { display:flex; justify-content:flex-end; margin-top:10px; }
+#render-status:empty { display:none; }
 #model-layers summary { padding:7px 10px; border:1px solid #c9c1c5; border-radius:4px; font-weight:500; }
 #model-layer-options { position:absolute; z-index:5; top:calc(100% + 3px); right:0; display:grid; gap:3px; width:192px; max-height:65dvh; overflow:auto; padding:5px; border:1px solid var(--line); background:#fffdfa; box-shadow:0 5px 16px #36243520; }
 #model-layer-options button { text-align:left; }

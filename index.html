@@ -36,6 +36,7 @@
       <div class="viewbar">
         <div class="views" aria-label="View">
           <button id="plan-view" aria-pressed="true">Plan</button><button id="model-view" aria-pressed="false">3D</button>
+          <button id="quick-render" hidden disabled>Quick Render</button>
           <button id="open-sheets" aria-pressed="false" hidden>Quick sheets</button>
           <button id="open-studio" aria-pressed="false" hidden>Drawing Studio</button>
           <button id="sync-studio" hidden>Sync design</button>
@@ -111,7 +112,7 @@
             <div id="cell-park-fields" hidden>
               <label for="cell-park-density">Planting density</label><input type="range" id="cell-park-density" min="20" max="100" step="5">
             </div>
-            <div class="actions"><button id="populate" class="primary">Populate cell</button><button id="shuffle">New variation</button><button id="clear-fill">Clear massing</button></div>
+            <div class="actions"><button id="populate" class="primary">Populate cell</button><button id="generate-massing">Generate massing</button><button id="shuffle">New variation</button><button id="clear-fill">Clear massing</button></div>
             <button id="inherit-fill" class="text-button">Use site / program rules</button>
           </details>
           <details id="merge-panel" open>
@@ -279,5 +280,14 @@
     });
   }());
 </script>
+<dialog id="render-preview" aria-labelledby="render-preview-title">
+  <header>
+    <h2 id="render-preview-title">Quick Render</h2>
+    <form method="dialog"><button>Close</button></form>
+  </header>
+  <p id="render-status" role="status"></p>
+  <img id="render-image" alt="Illustrated render of the active West Village 3D view" hidden>
+  <footer><button id="render-download" class="primary" hidden>Download PNG</button></footer>
+</dialog>
 </body>
 </html>

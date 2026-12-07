@@ -103,6 +103,7 @@ export function createViewport(stage, data, onSelect, {
     geometry.computeBoundingBox();
     const mesh = new THREE.Mesh(geometry, materials);
     mesh.name = object.path;
+    mesh.userData.renderRole = object.group;
     mesh.position.copy(anchor);
     mesh.castShadow = !['parcels', 'river'].includes(object.group);
     mesh.receiveShadow = true;
@@ -442,6 +443,15 @@ export function createViewport(stage, data, onSelect, {
     png(callback) {
       render();
       renderer.domElement.toBlob(callback);
+    },
+    async illustration() {
+      const { illustrateView } = await import('./quick-render.mjs');
+      if (!available()) throw new Error('The 3D viewport is unavailable.');
+      try {
+        return illustrateView({ renderer, scene, camera, sun, ambient, outline: studyOutline });
+      } finally {
+        repaint();
+      }
     },
   };
 }

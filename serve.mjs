@@ -36,6 +36,7 @@ const files = {
   '/model.css': 'model.css',
   '/model.js': 'model.js',
   '/model-view.mjs': 'model-view.mjs',
+  '/quick-render.mjs': 'quick-render.mjs',
   '/studio.css': 'studio.css',
   '/studio.js': 'studio.js',
   '/data/west-village.json': 'data/west-village.json',

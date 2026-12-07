@@ -11,7 +11,7 @@ import { deckGroundMask, podiumWalkClipper, thickenDeck } from './network-decks.
 import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
 import { calgaryInstant, calgaryLabel, openSolarWorker, solarPosition, solarSettings } from './solar-study.mjs';
 import {
-  tiers, profiles, destinationUses, parcelUses, landmarks, fillDefaults, landmarkDefaults, meters,
+  tiers, profiles, destinationUses, parcelUses, landmarks, fillDefaults, landmarkDefaults, generateParcelRules, meters,
   massingSplits, massingSplitKind, minMassingGap, maxMassingGap, minMassingWidth, minMassingHeight,
   minPodiumHeadroom, minPodiumPassageWidth, podiumKind, podiumStoreyHeight, podiumWalkLift,
   residentialTypes, residentialPreset, commercialSlabStyles, minSlabStorey, maxSlabStorey,
@@ -128,7 +128,7 @@ const massingFieldHints = {
   roofFlow: 'Increase the difference between the high and low parts of the roof.',
   roofTwist: 'Roll the roof side to side along the length of the parcel.',
   heightVariation: 'Vary roof height gradually along the parcel.',
-  residentialType: 'Choose a starting height and slab edge profile. Typical height can override the starting height.',
+  residentialType: 'Choose a starting height and slab edge profile. A tapered façade shell connects the slabs. Typical height can override the starting height.',
   residentialStorey: 'Set the vertical distance between successive slabs above the base or podium.',
   commercialSlabs: 'Choose the projection of the slab edges along the façade.',
   commercialStorey: 'Set the vertical distance between successive slabs above the base or podium.',
@@ -1106,6 +1106,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('shuffle').disabled = !designingPark && (draft.roofStyle === 'level' || !draft.roofFlow || !draft.heightVariation);
     $('clear-fill').textContent = designingPark ? 'Clear landscaping' : 'Clear massing';
     const owner = buildingOwner(selected);
+    $('generate-massing').disabled = Boolean(owner && !state.placed[owner].keepMassing);
     const origin = owner && !state.placed[owner].keepMassing ? 'Building site' : state.excluded[selected] ? 'Kept open'
       : state.fills[selected] && hasMassing(selected) ? 'Cell override' : hasMassing(selected) ? 'Inherited massing' : 'Unpopulated';
     const gap = hasMassing(selected) && !count && !park ? ' · No footprint fits the ' + minMassingWidth + ' m minimum width' : '';
@@ -2252,6 +2253,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   async function rebuild3D() {
     if (!view3D || view !== '3d') return;
+    $('quick-render').disabled = true;
     const group = new THREE.Group();
     pendingScene = group;
     const isCurrent = () => pendingScene === group && view === '3d';
@@ -2264,6 +2266,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       retiredGeometry.clear();
       currentGroup = group;
       $('stage').hidden = false;
+      $('quick-render').disabled = false;
       $('plan-stage').hidden = true;
       update3DSelection();
       $('view-notice').hidden = true;
@@ -2341,7 +2344,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       cut: { axis: 'off', level: 0 }, edits: {}, materials,
     });
     yield;
-    function addSurface({ positions, indices, uv, glazing }, color, flatShading = false, map = null) {
+    function addSurface({ positions, indices, uv, glazing, renderRole }, color, flatShading = false, map = null) {
       if (!indices.length) return;
       const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
       if (uv) geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
@@ -2350,7 +2353,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       const material = new THREE.MeshLambertMaterial({ color, map, side: THREE.DoubleSide, flatShading,
         ...(glazing ? { transparent: true, opacity: .62, depthWrite: false } : {}) });
       const mesh = new THREE.Mesh(geometry, material);
-      mesh.userData = { studyGeometry: true, studyMaterial: true, glazing };
+      mesh.userData = { studyGeometry: true, studyMaterial: true, glazing, renderRole };
       scene.add(mesh);
       return mesh;
     }
@@ -2362,6 +2365,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       const edge = new THREE.MeshLambertMaterial({ color: new THREE.Color(style.color).lerp(new THREE.Color('#3d4355'), .28), side: THREE.DoubleSide });
       const mesh = new THREE.Mesh(geometry, [cap, edge]);
       mesh.userData.studyMaterial = true;
+      mesh.userData.renderRole = 'network';
       scene.add(mesh);
       yield;
     }
@@ -2383,6 +2387,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
       for (const part of land.values()) {
         const surface = addSurface(part, part.tone, true);
+        if (surface) surface.userData.renderRole = 'terrain';
         if (surface && part.top) surface.userData.studyGround = true;
       }
     }
@@ -2396,7 +2401,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       for (const position of part.positions) mesh.positions.push(position);
       for (const index of part.indices) mesh.indices.push(index + offset);
     }
-    const addSoftMass = (form, parent = scene, style) => {
+    const addSoftMass = (form, parent = scene, style, renderRole = 'unassigned') => {
       const { x, y, z, color, faceted = false } = form;
       const geometry = organicGeometry(form);
       if (!geometry) return;
@@ -2404,49 +2409,51 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         side: THREE.DoubleSide, flatShading: faceted });
       const mesh = new THREE.Mesh(geometry, material);
       mesh.position.set(x, y, z);
-      mesh.userData = { studyGeometry: true, studyMaterial: true };
+      mesh.userData = { studyGeometry: true, studyMaterial: true, renderRole };
       parent.add(mesh);
     };
     const plants = [];
     const surfaceMeshes = new Map();
-    function batchSurface(color, { positions, indices, uv, glazing = false }, map = null, x = 0, y = 0, z = 0) {
+    function batchSurface(color, { positions, indices, uv, glazing = false, renderRole = 'detail' }, map = null, x = 0, y = 0, z = 0) {
       if (!indices.length) return;
-      const key = color + (map?.uuid ?? '') + (glazing ? '/glass' : '');
-      if (!surfaceMeshes.has(key)) surfaceMeshes.set(key, { color, map, glazing, positions: [], indices: [], uv: map ? [] : undefined });
+      const key = color + (map?.uuid ?? '') + '/' + renderRole;
+      if (!surfaceMeshes.has(key)) surfaceMeshes.set(key, { color, map, glazing, renderRole, positions: [], indices: [], uv: map ? [] : undefined });
       const buffer = surfaceMeshes.get(key);
       const offset = buffer.positions.length / 3;
       for (let i = 0; i < positions.length; i += 3) buffer.positions.push(positions[i] + x, positions[i + 1] + y, positions[i + 2] + z);
       for (const index of indices) buffer.indices.push(index + offset);
       if (buffer.uv && uv) for (const coord of uv) buffer.uv.push(coord);
     }
-    const addPodiumSlabs = (slabs, style, matchMassing = false) => {
+    const addPodiumSlabs = (slabs, style, program) => {
       for (const slab of slabs) {
         const geometry = organicGeometry(slab);
         if (!geometry) continue;
-        const mesh = { positions: geometry.getAttribute('position').array, indices: geometry.index.array, uv: geometry.getAttribute('uv').array };
-        const color = matchMassing ? style.color : slab.band ? podiumPaving : podiumTone(style.color, slab.tier);
+        const mesh = { positions: geometry.getAttribute('position').array, indices: geometry.index.array,
+          uv: geometry.getAttribute('uv').array, renderRole: program ?? 'detail' };
+        const color = program ? style.color : slab.band ? podiumPaving : podiumTone(style.color, slab.tier);
         batchSurface(color, mesh,
           slab.band ? null : textureFor(style), slab.x, slab.y, slab.z);
         geometry.dispose();
       }
     };
     let trimWalk;
-    const addPodium = (platform, style) => {
+    const addPodium = (platform, style, program) => {
       addPodiumSlabs(platform.podiums, style);
-      if (platform.bridges?.length) addPodiumSlabs(platform.bridges, style, true);
+      if (platform.bridges?.length) addPodiumSlabs(platform.bridges, style, program);
       if (platform.passage) trimWalk ??= trimPodiumWalks(shownDecks, visible('network') && !decks.length,
         studyPaths.map(({ strip }) => strip).filter(Boolean));
       for (const [color, surface] of podiumSurfaces(platform, trimWalk)) {
-        batchSurface(color, surface);
-        if (color === podiumPlants || color === podiumGarden) plants.push(...plantingPoints(surface, color === podiumGarden));
+        const planting = color === podiumPlants || color === podiumGarden;
+        batchSurface(color, { ...surface, renderRole: surface.glazing ? 'glazing' : planting ? 'planting' : 'detail' });
+        if (planting) plants.push(...plantingPoints(surface, color === podiumGarden));
       }
     };
     if (state.context3D.generated) {
       for (const [id, forms] of displayed) {
-        const style = state.appearance.programs[cellUse(id)];
-        addPodium(massingCache.get(id), style);
+        const program = cellUse(id), style = state.appearance.programs[program];
+        addPodium(massingCache.get(id), style, program);
         for (const form of forms) {
-          addSoftMass(form, scene, style);
+          addSoftMass(form, scene, style, program);
           addStructure(form, style.color);
           if (form.storeySlabs) {
             const color = '#' + new THREE.Color(style.color).lerp(new THREE.Color('#eee0ce'), .55).getHexString();
@@ -2455,31 +2462,38 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         }
         yield;
       }
-      for (const span of spans) if (!span.error) addSoftMass(span, scene, state.appearance.programs[cellUse(span.config.a)]);
+      for (const span of spans) if (!span.error) {
+        const program = cellUse(span.config.a);
+        addSoftMass(span, scene, state.appearance.programs[program], program);
+      }
       addParkObjects(scene, displayedParks.values());
       yield;
     }
     for (const [id, config] of state.context3D.generated ? Object.entries(state.placed) : []) {
       const item = placementFor(id, config);
-      const style = state.appearance.programs[cellUse(id)];
+      const program = cellUse(id), style = state.appearance.programs[program];
       const pivot = new THREE.Group();
       pivot.rotation.y = item.rotation;
       pivot.position.set(item.x, item.y, item.z);
       if (item.asset) {
         const geometry = item.asset.source.clone(true);
         const material = new THREE.MeshLambertMaterial({ color: style.color, map: textureFor(style), side: THREE.DoubleSide });
-        geometry.traverse(node => { if (node.isMesh) node.material = material; });
+        geometry.traverse(node => {
+          if (!node.isMesh) return;
+          node.material = material;
+          node.userData.renderRole = program;
+        });
         geometry.userData.studyMaterial = true;
         geometry.material = material;
         geometry.scale.set(...item.scaleVector);
         pivot.add(geometry);
       } else {
         const polygon = ovalFootprint(item.w, item.d).map(point => ({ ...point, roof: item.height }));
-        addSoftMass({ x: 0, y: 0, z: 0, color: item.color, polygon, holes: [] }, pivot, style);
+        addSoftMass({ x: 0, y: 0, z: 0, color: item.color, polygon, holes: [] }, pivot, style, program);
       }
       scene.add(pivot);
       addStructure(item, style.color);
-      addPodium(item, style);
+      addPodium(item, style, program);
       addPodiumSlabs(item.footings, style);
       if (item.plaza.length) {
         const vertices = item.plaza.flatMap(point => [point.x, designGround(point.x, point.z, item.grade) + .18, point.z]);
@@ -2507,7 +2521,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         matrix.setPosition(x, y + size * (atGrade ? 2.2 : .67), z);
         shrubs.setMatrixAt(i, matrix);
       }
-      shrubs.userData = { studyGeometry: true, studyMaterial: true };
+      shrubs.userData = { studyGeometry: true, studyMaterial: true, renderRole: 'planting' };
       scene.add(shrubs);
       const treePositions = plants.filter(plant => plant.atGrade);
       if (treePositions.length) {
@@ -2663,6 +2677,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   }
 
   function show3DUnavailable(error) {
+    $('quick-render').disabled = true;
     setView('plan');
     $('view-notice').textContent = '3D is unavailable. You can keep working in Plan or choose 3D to retry.';
     $('view-notice').hidden = false;
@@ -2677,6 +2692,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('plan-stage').hidden = view === '3d' ? Boolean(currentGroup) : mode === 'drawing' && drawingTab !== 'diagram';
     $('stage').hidden = view !== '3d' || !currentGroup;
     $('model-layers').hidden = view !== '3d';
+    $('quick-render').hidden = view !== '3d';
+    $('quick-render').disabled = !currentGroup || view !== '3d';
     $('plan-view').setAttribute('aria-pressed', view === 'plan');
     $('model-view').setAttribute('aria-pressed', view === '3d');
     $('zoom-in').disabled = $('zoom-out').disabled = view === '3d';
@@ -2719,6 +2736,40 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       show3DUnavailable(error);
     }
   }
+
+  let renderUrl, renderBlob, renderRequest = 0;
+  const preview = $('render-preview');
+  $('quick-render').addEventListener('click', async () => {
+    if (view !== '3d' || !currentGroup || !view3D?.available()) return;
+    const request = ++renderRequest;
+    $('render-status').textContent = 'Rendering the current view…';
+    $('render-image').hidden = $('render-download').hidden = true;
+    preview.showModal();
+    try {
+      await yieldToBrowser();
+      const canvas = await view3D.illustration();
+      const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+      if (!preview.open || request !== renderRequest) return;
+      if (!png) throw new Error('Image unavailable');
+      renderBlob = png;
+      renderUrl = URL.createObjectURL(png);
+      $('render-image').src = renderUrl;
+      $('render-image').hidden = $('render-download').hidden = false;
+      $('render-status').textContent = '';
+    } catch (error) {
+      console.error(error);
+      if (preview.open && request === renderRequest) $('render-status').textContent = 'The view could not be rendered. Close this preview and try again.';
+    }
+  });
+  $('render-download').addEventListener('click', () => {
+    if (renderBlob) download(renderBlob, 'image/png', 'west-village-quick-render.png');
+  });
+  preview.addEventListener('close', () => {
+    renderRequest++;
+    if (renderUrl) URL.revokeObjectURL(renderUrl);
+    $('render-image').removeAttribute('src');
+    renderUrl = renderBlob = undefined;
+  });
 
   function drawingSnapshot(spec) {
     const result = [];
@@ -2975,6 +3026,21 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     state.fills[selected] = { ...fillDraft };
     delete state.excluded[selected];
     refresh(true);
+  });
+  $('generate-massing').addEventListener('click', () => {
+    if (!selected || $('generate-massing').disabled) return;
+    const cell = cells.get(selected), current = effectiveRules(selected, fillDraft);
+    let variant;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      variant = generateParcelRules(cell, current);
+      if (attempt === 3) Object.assign(variant, { podium: 'solid', split: 'continuous', courtyards: 'none' });
+      if (!parcelMassing(selected, { ...current, ...variant }).masses.length) continue;
+      fillDraft = { ...fillDraft, ...variant };
+      showFill(effectiveRules(selected, fillDraft));
+      $('populate').click();
+      return;
+    }
+    $('status').textContent = `No massing fits the ${minMassingWidth} m minimum width on this parcel.`;
   });
   $('shuffle').addEventListener('click', () => {
     if (!selected) return;
@@ -3605,6 +3671,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     ['grading-rise', 'Maximum grade rise', 'Site rules', 'rules', 'terrain terraces hills elevation height ground level'],
     ['grading-reach', 'Terrace reach', 'Site rules', 'rules', 'terrain slope grade plateau landform'],
     ['rule-scope', 'Program rules', 'Site rules', 'rules', 'use category scope overrides residential commercial public amenities'],
+    ['generate-massing', 'Generate massing', 'Selected parcel', 'parcels', 'randomize reroll explore alternatives roof subdivision courtyard podium'],
     ['cell-grade', 'Parcel ground', 'Selected parcel', 'parcels', 'lower upper walkway terrain levels terrace grade base slope'],
     ['river-gradient', 'River height gradient', 'Site rules', 'rules', 'north south lower river waterfront height'],
     ['cell-use', 'Parcel program', 'Selected parcel', 'parcels', 'land use colour color'],

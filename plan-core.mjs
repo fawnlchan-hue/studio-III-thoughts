@@ -148,6 +148,36 @@ export const landmarkDefaults = {
   x:0, z:0, ground:'terrain', baseShift:0, access:'auto', entrance:0, forecourt:7, frontage:14, connection:'',
   ...podiumDefaults, screen:'none', openness:55,
 };
+
+export function generateParcelRules(cell, current, random = Math.random) {
+  const pick = values => values[Math.floor(random() * values.length)];
+  const number = (min, max) => min + Math.floor(random() * (max - min + 1));
+  const residentialType = current.use === 'residential' ? pick(Object.keys(residentialTypes)) : 'general';
+  const typical = residentialPreset(residentialType)?.height ?? current.height;
+  const roomy = cell.area >= 350;
+  const podium = roomy ? pick(['solid', 'solid', 'layered']) : 'solid';
+  const maxPieces = Math.max(1, Math.min(9, Math.floor(cell.area / 95)));
+  const roofStyle = pick(['flowing', 'flowing', 'canopy', 'saddle', 'level']);
+  return {
+    layout: 'massing', seed: number(1, 2147483647),
+    split: maxPieces > 1 ? pick(Object.keys(massingSplits)) : 'continuous', density: number(1, maxPieces),
+    seam: number(6, roomy ? 20 : 11) / 4, minModuleWidth: number(minMassingWidth, roomy ? 9 : 5), turn: number(-9, 9) * 5,
+    occupancy: number(70, 100), courtyards: roomy ? pick(['none', 'auto', 'cell']) : 'none',
+    courtSize: number(12, 34) * 5, courtStretch: number(26, 72) * 5, courtTurn: number(-70, 70), courtDepth: number(5, 17),
+    height: Math.min(70, Math.max(minMassingHeight, Math.round(typical * (number(65, 140) / 100)))),
+    heightVariation: number(0, 13) * 5, depthProfile: pick(['flat', 'crest', 'terrace']),
+    roofStyle, roofFlow: number(6, 20) * 5, roofTwist: number(-14, 14) * 5, roofPeak: number(-18, 18) * 5,
+    residentialType, residentialStorey: number(30, 40) / 10,
+    commercialSlabs: current.use === 'commercial' ? pick(Object.keys(commercialSlabStyles)) : 'none', commercialStorey: number(30, 40) / 10,
+    podium, podiumTiers: number(1, 4), podiumStorey: number(60, 70) / 20, podiumSpread: number(6, 26) / 4,
+    podiumTerraceSide: pick(['approach', 'north', 'south', 'east', 'west']), podiumBridges: pick(['selected', 'open']),
+    podiumLandscape: pick(['planted', 'planted', 'paved']), podiumGround: pick(['planted', 'planted', 'off']),
+    podiumGlazing: pick(['none', 'blue']), podiumAccess: pick(['network', 'network', 'manual']),
+    openingWidth: number(8, 16) / 2, openingTurn: number(-45, 45), openingShift: number(-4, 4) / 2,
+    podiumClearance: number(12, 20) / 4, screen: pick(['none', 'none', 'shade', 'perforated', 'view']), openness: number(4, 15) * 5,
+  };
+}
+
 export const meters = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
 export function trianglesOf(object) {

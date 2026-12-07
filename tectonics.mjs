@@ -45,13 +45,13 @@ export function podiumGlazingSurface(bases, ground) {
   return { positions, indices, glazing: true };
 }
 
-const slabProfiles = { apartments: [.24, .26], row: [.19, .23], detached: [.12, .19], shallow: [.10, .22], projecting: [.30, .3] };
+const slabProfiles = { apartments: [.24, .26, true], row: [.19, .23, true], detached: [.12, .19, true], shallow: [.10, .22], projecting: [.30, .3] };
 const exposedSlabFaces = faces.slice(0, -6); // The massing wall closes the inner side of the slab edge.
 
 export function storeySlabMesh(form) {
   const mesh = { positions: [], indices: [] };
   if (!Object.hasOwn(slabProfiles, form.storeySlabs?.profile)) return mesh;
-  const [projection, depth] = slabProfiles[form.storeySlabs.profile];
+  const [projection, depth, shell] = slabProfiles[form.storeySlabs.profile];
   const storey = THREE.MathUtils.clamp(form.storeySlabs.height ?? defaultSlabStorey, minSlabStorey, maxSlabStorey);
   const orientation = Math.sign(THREE.ShapeUtils.area(form.polygon.map(({ x, z }) => new THREE.Vector2(x, z))));
   for (const ring of form.wallRings) {
@@ -85,6 +85,7 @@ export function storeySlabMesh(form) {
       }
     }
   }
+  if (shell) connectSlabEdges(mesh, form, storey, projection, depth, orientation);
   return mesh;
 
   function facingInterval(a, b) {
@@ -96,6 +97,47 @@ export function storeySlabMesh(form) {
 
   function interpolate(a, b, t) {
     return { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t };
+  }
+}
+
+function connectSlabEdges(mesh, form, storey, projection, depth, orientation) {
+  let facade;
+  for (const [i, a] of form.polygon.entries()) {
+    const b = form.polygon[(i + 1) % form.polygon.length];
+    const length = Math.hypot(b.x - a.x, b.z - a.z);
+    if (length < 2 || length <= (facade?.length ?? 0)) continue;
+    const dx = (b.x - a.x) / length, dz = (b.z - a.z) / length;
+    const half = Math.min(1.8, length * .26);
+    const point = (along, out = 0) => ({ x: a.x + along * dx + orientation * dz * out, z: a.z + along * dz - orientation * dx * out });
+    const center = length * .5, width = half * 1.32;
+    const roof = [point(center - width), point(center + width), ...form.wallRings[0].filter(({ x, z }) => {
+      const along = (x - a.x) * dx + (z - a.z) * dz;
+      return Math.abs(along - center) < width && Math.abs((x - a.x) * dz - (z - a.z) * dx) < .002;
+    })];
+    facade = { length, half, point, center, limit: Math.min(...roof.map(form.roofAt)) - .14 };
+  }
+  if (!facade) return;
+  const { half, point, center, limit } = facade;
+  const profile = [[0, .86], [.16, .48], [.40, .27], [.64, .34], [.84, .59], [1, 1]];
+  for (let floor = 1; floor * storey <= limit; floor++) {
+    const start = mesh.positions.length / 3;
+    const lower = (floor - 1) * storey, upper = floor * storey - depth;
+    const sweep = floor % 2 ? half * .31 : -half * .31;
+    for (const [i, [t, width]] of profile.entries()) {
+      const y = form.y + lower + (upper - lower) * t;
+      const centerline = center + sweep * (2 * t - 1);
+      const left = centerline - half * width, right = centerline + half * width;
+      const face = projection - .012 + .08 * Math.sin(Math.PI * t);
+      for (const [s, out] of [[left, .008], [left, face], [centerline, face + .06 * Math.sin(Math.PI * t)], [right, face], [right, .008]]) {
+        const { x, z } = point(s, out);
+        mesh.positions.push(x, y, z);
+      }
+      if (!i) continue;
+      for (let column = 0; column < 4; column++) {
+        const a = start + (i - 1) * 5 + column, b = a + 5;
+        mesh.indices.push(a, b, a + 1, a + 1, b, b + 1);
+      }
+    }
   }
 }
 
