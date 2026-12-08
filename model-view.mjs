@@ -448,8 +448,9 @@ export function createViewport(stage, data, onSelect, {
       render();
       renderer.domElement.toBlob(callback);
     },
-    async illustration({ useSolarLighting = false, cameraView = camera, width, height, subject, isolateCast = false, showRiver = false } = {}) {
-      const { illustrateView } = await import('./quick-render.mjs');
+    async illustration({ useSolarLighting = false, cameraView = camera, width, height, subject, isolateCast = false, showRiver = false, architecture } = {}) {
+      const renderImage = architecture ? (await import('./journey-render.mjs')).architecturalJourney
+        : (await import('./quick-render.mjs')).illustrateView;
       if (!available()) throw new Error('The 3D viewport is unavailable.');
       const faunaVisible = fauna?.group.visible;
       const peopleVisible = people?.group.visible;
@@ -461,10 +462,11 @@ export function createViewport(stage, data, onSelect, {
         }
         if (isolateCast && people) people.group.visible = false;
         for (const { mesh } of hiddenRiver) mesh.visible = true;
-        return illustrateView({ renderer, scene, camera: cameraView, sun, ambient, outline: studyOutline, useSolarLighting, width, height });
+        return renderImage({ renderer, scene, camera: cameraView, sun, ambient, outline: studyOutline, useSolarLighting, width, height, architecture });
       } finally {
         if (subject) {
           scene.remove(subject);
+          if (architecture) subject.traverse(node => { if (node.isInstancedMesh) node.dispose(); });
           if (fauna) fauna.group.visible = faunaVisible;
         }
         if (isolateCast && people) people.group.visible = peopleVisible;

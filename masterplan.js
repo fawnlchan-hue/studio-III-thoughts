@@ -2391,7 +2391,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           const image = await perspectiveMoment(viewport, moment, person, setting);
           if (request !== journeyRenderRequest) return;
           image.setAttribute('role', 'img');
-          image.setAttribute('data-style', 'quick-render');
+          image.setAttribute('data-style', 'architectural-render');
           image.setAttribute('aria-label', moment.activity + ' in ' + focus.name);
           result.push({ image, moment });
           containers[i].image.append(image);

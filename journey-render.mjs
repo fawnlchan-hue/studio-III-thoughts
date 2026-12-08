@@ -1,0 +1,254 @@
+import * as THREE from 'three';
+
+const sceneLight = {
+  stroll: ['#ffe1b6', 2.75, .55, -1.00, '#c6d7df'],
+  retrieve: ['#ffe4bd', 2.45, .65, -1.24, '#c8d5db'],
+  playground: ['#ffe5c0', 2.9, .67, .97, '#cad9df'],
+  newspaper: ['#ffe0ae', 2.65, .65, -1.06, '#d3ded9'],
+  'duck-pond': ['#ffdb9f', 2.6, .53, 1.36, '#cddbd7'],
+  'garden-walk': ['#fff0c6', 2.72, .72, 1.31, '#d0ddd7'],
+  directions: ['#ffe4bc', 2.65, .67, -.98, '#d0dadd'],
+  'podium-shops': ['#ffe0a8', 2.75, .55, -.89, '#c5d5de'],
+  'river-selfie': ['#ffd5a1', 3.0, .38, 1.78, '#c0d2dc'],
+};
+
+const finishes = {
+  terrain: ['#9da483', 1, .10, 1.65, .19], parcels: ['#89926f', .96, .07, 4.5, .25], river: ['#3b7892', .26, .22, 4, .14],
+  context: ['#c3c1b9', .85, .12, 1.3, .14],
+  network: ['#c5c2b4', .80, .10, 7.0, .15], deckEdge: ['#9ca8ad', .60, .10, 4.8, .13],
+  residential: ['#bfada1', .70, .10, 4.3, .10], commercial: ['#929ba1', .43, .24, 4.6, .11],
+  amenities: ['#c7b7a2', .69, .09, 4.3, .12], public: ['#9da789', .98, 0, 2.7, .19],
+  detail: ['#cfbfab', .65, .10, 5.7, .13], planting: ['#718651', .93, 0, 9, .24],
+  glazing: ['#94afb6', .22, .30, 1.9, .04],
+  amenityLibrary: ['#b4b7a9', .72, .12, 4, .10], amenityMuseum: ['#beaa95', .76, .09, 5, .11],
+  amenityTrim: ['#93978c', .54, .23, 6, .11], amenityCanopy: ['#79999f', .46, .28, 8, .12],
+  poolWater: ['#67adbf', .22, .18, 4, .14], poolLane: ['#dce7df', .65, .05, 6, .08],
+  paving: [null, .75, .06, 8, .18], timber: [null, .62, .07, 11, .22],
+  foliage: [null, .84, .05, 12, .23], water: [null, .19, .24, 7, .18],
+  fabric: [null, .86, 0, 25, .12], skin: [null, .63, .03, 8, .04], default: [null, .75, .08, 8, .11],
+};
+
+let skyTexture;
+function studioSky() {
+  if (skyTexture) return skyTexture;
+  const sheet = Object.assign(document.createElement('canvas'), { width: 512, height: 256 });
+  const ctx = sheet.getContext('2d');
+  const gradient = ctx.createLinearGradient(0, 0, 0, sheet.height);
+  gradient.addColorStop(0, '#7199b5');
+  gradient.addColorStop(.32, '#bfd8e7');
+  gradient.addColorStop(.50, '#e7e8e0');
+  gradient.addColorStop(.55, '#c3bdac');
+  gradient.addColorStop(1, '#787866');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, sheet.width, sheet.height);
+  for (const [x, y, w, h] of [[95,86,122,16],[185,99,146,13],[314,75,96,10],[393,89,124,13],[464,105,112,12]]) {
+    ctx.save(); ctx.translate(x, y); ctx.scale(w, h);
+    const cloud = ctx.createRadialGradient(0, 0, .12, 0, 0, 1);
+    cloud.addColorStop(0, 'rgba(255,249,232,.74)');
+    cloud.addColorStop(1, 'rgba(255,249,232,0)');
+    ctx.fillStyle = cloud; ctx.fillRect(-1, -1, 2, 2); ctx.restore();
+  }
+  skyTexture = new THREE.CanvasTexture(sheet);
+  skyTexture.mapping = THREE.EquirectangularReflectionMapping;
+  skyTexture.colorSpace = THREE.SRGBColorSpace;
+  return skyTexture;
+}
+
+function detailMaterial(source, finish) {
+  const role = Object.hasOwn(finishes, finish) ? finish : 'default';
+  const [tone, roughness, metalness, frequency, amount] = finishes[role];
+  const color = source.color.clone();
+  if (tone) color.lerp(new THREE.Color(tone), ['terrain', 'parcels', 'river', 'context', 'network', 'deckEdge'].includes(role) ? .82 : .63);
+  const material = new THREE.MeshStandardMaterial({
+    color, roughness, metalness, map: source.map, transparent: source.transparent,
+    opacity: source.opacity, depthWrite: source.depthWrite, alphaTest: source.alphaTest,
+    side: source.side, vertexColors: source.vertexColors, clippingPlanes: source.clippingPlanes,
+    flatShading: source.flatShading, envMapIntensity: ['glazing', 'water', 'river'].includes(role) ? .93 : .46,
+  });
+  material.onBeforeCompile = shader => {
+    shader.uniforms.finishFrequency = { value: frequency };
+    shader.uniforms.finishStrength = { value: amount };
+    shader.uniforms.finishEffect = { value: role === 'network' || role === 'paving' ? 1
+      : ['river', 'water', 'poolWater'].includes(role) ? 2 : role === 'timber' ? 3 : 0 };
+    shader.vertexShader = `varying vec3 finishAt;\n${shader.vertexShader}`.replace('#include <project_vertex>', `
+      #include <project_vertex>
+      vec4 finishPosition = vec4(transformed, 1.0);
+      #ifdef USE_INSTANCING
+        finishPosition = instanceMatrix * finishPosition;
+      #endif
+      finishAt = (modelMatrix * finishPosition).xyz;
+    `);
+    shader.fragmentShader = `varying vec3 finishAt;
+      uniform float finishFrequency;
+      uniform float finishStrength;
+      uniform int finishEffect;
+      float grainAt(vec3 cell) { return fract(sin(dot(cell, vec3(12.9898, 78.233, 43.552))) * 43758.5453); }
+      float surfaceGrain(vec3 p) {
+        vec3 i = floor(p), f = fract(p);
+        f = f*f*(3.0-2.0*f);
+        vec2 a = mix(vec2(grainAt(i), grainAt(i+vec3(0,0,1))), vec2(grainAt(i+vec3(1,0,0)), grainAt(i+vec3(1,0,1))),f.x);
+        vec2 b = mix(vec2(grainAt(i+vec3(0,1,0)), grainAt(i+vec3(0,1,1))), vec2(grainAt(i+vec3(1,1,0)), grainAt(i+vec3(1,1,1))),f.x);
+        return mix(mix(a.x,b.x,f.y),mix(a.y,b.y,f.y),f.z);
+      }
+      ${shader.fragmentShader}`.replace('#include <color_fragment>', `
+      #include <color_fragment>
+      float wear = surfaceGrain(finishAt * finishFrequency) * 0.58 + surfaceGrain(finishAt * 0.71) * 0.42;
+      diffuseColor.rgb *= 1.0 + (wear - 0.49) * finishStrength;
+      if (finishEffect == 1) {
+        vec2 tiles = vec2(finishAt.x * 0.9, finishAt.z * 1.58);
+        tiles.x += mod(floor(tiles.y),2.0) * 0.50;
+        vec2 seam = min(fract(tiles), 1.0 - fract(tiles));
+        vec2 aa = max(fwidth(tiles), vec2(0.004));
+        float joint = min(smoothstep(0.007,0.017+aa.x,seam.x),smoothstep(0.008,0.022+aa.y,seam.y));
+        diffuseColor.rgb *= mix(0.87, 1.0, mix(joint, 1.0, clamp(max(aa.x,aa.y)*2.3,0.0,1.0)));
+      } else if (finishEffect == 2) {
+        float ripple = sin(finishAt.x * 7.9 + finishAt.z * 13.2 + sin(finishAt.x * 2.3)*1.25);
+        diffuseColor.rgb *= 0.96 + .065 * ripple * (1.0-clamp(fwidth(ripple),0.0,1.0));
+      } else if (finishEffect == 3) {
+        diffuseColor.rgb *= 0.93 + .11 * surfaceGrain(finishAt * vec3(3.0,19.0,28.0));
+      }
+    `);
+  };
+  material.customProgramCacheKey = () => 'journey-material';
+  return material;
+}
+
+function applyFinishes(scene, materials, restored) {
+  scene.traverseVisible(node => {
+    if (!node.isMesh || node.material === undefined) return;
+    const finish = node.userData.journeyFinish ?? node.userData.renderRole;
+    const replace = (source, i) => {
+      if (!source.color || source.isShaderMaterial || source.isMeshBasicMaterial) return source;
+      const role = finish === 'network' && i > 0 ? 'deckEdge' : finish ?? (source.transparent ? 'glazing' : 'default');
+      if (!materials.has(source)) materials.set(source, new Map());
+      const variants = materials.get(source);
+      if (!variants.has(role)) variants.set(role, detailMaterial(source, role));
+      return variants.get(role);
+    };
+    restored.set(node, node.material);
+    node.material = Array.isArray(node.material) ? node.material.map(replace) : replace(node.material, 0);
+  });
+}
+
+function depthPreview(renderer, scene, camera, canvas) {
+  const width = Math.ceil(canvas.width / 3), height = Math.ceil(canvas.height / 3);
+  const map = new THREE.WebGLRenderTarget(width, height);
+  const material = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
+  const pixels = new Uint8Array(width * height * 4);
+  try {
+    scene.background = null;
+    scene.overrideMaterial = material;
+    renderer.shadowMap.enabled = false;
+    renderer.setClearColor('#ffffff', 1);
+    renderer.setRenderTarget(map);
+    renderer.render(scene, camera);
+    renderer.readRenderTargetPixels(map, 0, 0, width, height, pixels);
+    return { width, height, pixels };
+  } finally {
+    renderer.setRenderTarget(null);
+    map.dispose(); material.dispose();
+  }
+}
+
+export function architecturalJourney({ renderer, scene, camera, sun, ambient, outline, width, height, architecture }) {
+  const canvas = Object.assign(document.createElement('canvas'), { width, height });
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  const oldSize = renderer.getSize(new THREE.Vector2());
+  const oldRatio = renderer.getPixelRatio();
+  const state = {
+    background: scene.background, environment: scene.environment, fog: scene.fog, override: scene.overrideMaterial,
+    intensity: scene.environmentIntensity, tone: renderer.toneMapping, exposure: renderer.toneMappingExposure,
+    color: renderer.getClearColor(new THREE.Color()), alpha: renderer.getClearAlpha(), shadows: renderer.shadowMap.enabled,
+    shadowUpdate: renderer.shadowMap.needsUpdate, sun: sun.visible, ambient: ambient.visible, outline: outline?.visible,
+  };
+  const [warmth, intensity, elevation, bearing, haze] = sceneLight[architecture.staging] ?? sceneLight.stroll;
+  const target = architecture.target;
+  const front = camera.position.clone().sub(target).setY(0).normalize();
+  front.applyAxisAngle(new THREE.Vector3(0, 1, 0), bearing);
+  const key = new THREE.DirectionalLight(warmth, intensity);
+  key.position.copy(target).addScaledVector(front, 36).add(new THREE.Vector3(0, elevation * 36, 0));
+  key.target.position.copy(target);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1536, 1536);
+  Object.assign(key.shadow.camera, { left: -26, right: 26, top: 25, bottom: -25, near: .8, far: 130 });
+  key.shadow.camera.updateProjectionMatrix();
+  key.shadow.bias = -.00024;
+  key.shadow.normalBias = .039;
+  key.shadow.radius = 2;
+  const bounce = new THREE.HemisphereLight('#cfdfed', '#ad9f86', 1.44);
+  const fill = new THREE.DirectionalLight('#d5e6f4', architecture.staging === 'podium-shops' ? 1.05 : .57);
+  fill.position.copy(camera.position).add(new THREE.Vector3(0, 4, 0));
+  fill.target.position.copy(target);
+  const originals = new Map(), materials = new Map();
+  let depth;
+  try {
+    if (outline) outline.visible = false;
+    sun.visible = ambient.visible = false;
+    scene.add(key, key.target, bounce, fill, fill.target);
+    scene.background = studioSky();
+    scene.environment = studioSky();
+    scene.environmentIntensity = .73;
+    scene.fog = new THREE.FogExp2(haze, architecture.staging === 'river-selfie' ? .0065 : .010);
+    applyFinishes(scene, materials, originals);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.09;
+    renderer.shadowMap.enabled = renderer.shadowMap.needsUpdate = true;
+    renderer.setPixelRatio(1);
+    renderer.setSize(width, height, false);
+    renderer.render(scene, camera);
+    context.drawImage(renderer.domElement, 0, 0);
+    depth = depthPreview(renderer, scene, camera, canvas);
+  } finally {
+    scene.remove(key, key.target, bounce, fill, fill.target);
+    key.shadow.dispose();
+    for (const [node, material] of originals) node.material = material;
+    for (const variants of materials.values()) for (const material of variants.values()) material.dispose();
+    scene.background = state.background;
+    scene.environment = state.environment;
+    scene.environmentIntensity = state.intensity;
+    scene.fog = state.fog;
+    scene.overrideMaterial = state.override;
+    renderer.toneMapping = state.tone;
+    renderer.toneMappingExposure = state.exposure;
+    renderer.setClearColor(state.color, state.alpha);
+    renderer.shadowMap.enabled = state.shadows;
+    renderer.shadowMap.needsUpdate = state.shadows || state.shadowUpdate;
+    renderer.setPixelRatio(oldRatio);
+    renderer.setSize(oldSize.x, oldSize.y, false);
+    ambient.visible = state.ambient;
+    sun.visible = state.sun;
+    if (outline) outline.visible = state.outline;
+  }
+  finishFrame(canvas, context, depth, camera);
+  return canvas;
+}
+
+function finishFrame(canvas, context, depth, camera) {
+  const { width, height } = canvas;
+  const blur = Object.assign(document.createElement('canvas'), { width, height });
+  const soft = blur.getContext('2d', { willReadFrequently: true });
+  soft.filter = `blur(${Math.max(2, width / 370).toFixed(1)}px)`;
+  soft.drawImage(canvas, 0, 0);
+  const smooth = soft.getImageData(0, 0, width, height).data;
+  const frame = context.getImageData(0, 0, width, height);
+  const pixels = frame.data;
+  for (let y = 0; y < height; y++) {
+    const depthRow = (depth.height - 1 - Math.floor(y * depth.height / height)) * depth.width;
+    const py = (y / height - .51) * 2;
+    for (let x = 0; x < width; x++) {
+      const p = y * width + x, i = p * 4;
+      const d = (depthRow + Math.floor(x * depth.width / width)) * 4;
+      const fraction = (depth.pixels[d] + depth.pixels[d+1] / 256 + depth.pixels[d+2] / 65536) / 256;
+      const distance = camera.near * camera.far / (camera.far - fraction * (camera.far - camera.near));
+      const defocus = .64 * Math.min(1, Math.max(0, (distance - 12) / 37));
+      const px = (x / width - .5) * 2;
+      const shade = 1 - .039 * (px * px + py * py) ** 1.38;
+      const bloom = Math.max(0, (Math.min(smooth[i], smooth[i+1], smooth[i+2]) - 198) / 57) * 5;
+      const grain = ((Math.imul(p ^ (p >>> 11), 0x45d9f3b) >>> 24) / 255 - .5) * 1.6;
+      for (let channel = 0; channel < 3; channel++) {
+        pixels[i + channel] = (pixels[i + channel] * (1 - defocus) + smooth[i + channel] * defocus) * shade + bloom + grain;
+      }
+    }
+  }
+  context.putImageData(frame, 0, 0);
+}

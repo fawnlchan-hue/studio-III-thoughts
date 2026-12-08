@@ -83,7 +83,7 @@ const compositions = {
   'garden-walk': { lens: 57, eye: [-4.92, 1.52, -1.26], focus: [2.28, 1.20, .09], footprint: [-5.4, 5.4, -3.12, 3.12] },
   directions: { lens: 49, eye: [-.12, 1.40, 3.90], focus: [.08, 1.08, -.40], footprint: [-3.2, 3.25, -3.9, 4.1] },
   'podium-shops': { lens: 61, eye: [-4.45, 1.67, 3.60], focus: [.18, 2.03, -.96], footprint: [-5.45, 5.45, -4.2, 3.7] },
-  'river-selfie': { lens: 42, eye: [2.40, 1.82, 1.16], focus: [-.25, 1.40, -.56] },
+  'river-selfie': { lens: 44, eye: [2.50, 2.04, 1.20], focus: [-.25, 1.44, -.68] },
 };
 
 export function riverViewpoint(point, ring, triangles, water, ground) {
@@ -97,7 +97,7 @@ export function riverViewpoint(point, ring, triangles, water, ground) {
     for (const side of [-1, 1]) {
       const nx = -side * dz / length, nz = side * dx / length;
       if (![4, 13, 25].every(step => Number.isFinite(water(x - nx * step, z - nz * step)))) continue;
-      for (const offset of [3.4, 5.2, 7.6]) {
+      for (const offset of [2.8, 3.4, 5.2, 7.6]) {
         const stand = { x: x + nx * offset, z: z + nz * offset };
         if (Number.isFinite(water(stand.x, stand.z))) continue;
         const y = ground(stand.x, stand.z);
@@ -162,7 +162,8 @@ function stagedPerspective(moment, person, environment, width, height) {
   camera.position.copy(world(composition.eye));
   const cameraGrade = ground(camera.position.x, camera.position.z, anchor.y);
   if (Number.isFinite(cameraGrade) && cameraGrade < anchor.y + 1.9) camera.position.y = Math.max(camera.position.y, cameraGrade + .42);
-  camera.lookAt(world(composition.focus));
+  const target = world(composition.focus);
+  camera.lookAt(target);
   const level = (x, z) => {
     const at = onStage(x, z), height = ground(at.x, at.z, anchor.y);
     return Number.isFinite(height) && Math.abs(height - anchor.y) < .9 ? height - anchor.y : 0;
@@ -172,13 +173,13 @@ function stagedPerspective(moment, person, environment, width, height) {
       : visitorJourneyScene(staging, staging === 'podium-shops' ? () => .06 : level, fieldScale);
   subject.position.copy(anchor);
   subject.rotation.y = -angle;
-  return { camera, subject };
+  return { camera, subject, architecture: { staging, target } };
 }
 
-export function perspectiveMoment(viewport, moment, person, environment, width = 880, height = 495) {
+export function perspectiveMoment(viewport, moment, person, environment, width = 1280, height = 720) {
   if (Object.hasOwn(compositions, moment.staging)) {
-    const { camera, subject } = stagedPerspective(moment, person, environment, width, height);
-    return viewport.illustration({ cameraView: camera, width, height, subject, isolateCast: true, showRiver: moment.staging === 'river-selfie' });
+    const { camera, subject, architecture } = stagedPerspective(moment, person, environment, width, height);
+    return viewport.illustration({ cameraView: camera, width, height, subject, architecture, isolateCast: true, showRiver: moment.staging === 'river-selfie' });
   }
   const camera = new THREE.PerspectiveCamera(58, width / height, .24, 4600);
   const { point, angle } = moment;
@@ -190,7 +191,7 @@ export function perspectiveMoment(viewport, moment, person, environment, width =
   const figure = journeyFigure(person);
   figure.position.copy(target);
   figure.rotation.y = -angle;
-  return viewport.illustration({ cameraView: camera, width, height, subject: figure });
+  return viewport.illustration({ cameraView: camera, width, height, subject: figure, architecture: { target } });
 }
 
 function fitText(ctx, text, width) {
