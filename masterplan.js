@@ -8,7 +8,8 @@ import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
 import { podiumGlazingSurface, podiumKinds, podiumPostSurface, storeySlabMesh } from './tectonics.mjs';
 import { deckGroundMask, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
-import { inJourneyArea, journeyAreaRing, journeyAreaRoutes, journeyPeople, journeyPosition, journeySettings, mapJourneys, studyJourney } from './journeys.mjs';
+import { inJourneyArea, journeyAreaRing, journeyAreaRoutes, journeyPathLabels, journeyPeople, journeyPosition, journeySettings, mapJourneys, nearestJourneyNode, studyJourney } from './journeys.mjs';
+import { circulationAngle, circulationBounds, drawCirculation, journeyBoard, journeyMoments, perspectiveMoment } from './journey-presentation.mjs';
 import { journeyFigure } from './people.mjs';
 import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
 import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
@@ -2175,6 +2176,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   const journeyFields = ['journey-start', 'journey-stop', 'journey-end'];
   let journeyNetwork, journeyCache = '', journeyRoutes = {}, journeyMarker, journeyFrame = 0;
   let circlingJourney = false, journeyDraft = null, focusRoutes = {};
+  let journeyFrames = new WeakMap(), journeyRenderRequest = 0;
   const areaNodes = new WeakMap();
   const journeysActive = () => mode === 'development' && tool === 'journeys';
   const activeJourneyArea = () => state.journeys.areas.find(area => area.id === state.journeys.focus);
@@ -2239,20 +2241,25 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const byDistance = (test, point, minimum = 0) => targets.filter(target => test(target) && meters(point, target) >= minimum)
       .sort((a, b) => meters(point, a) - meters(point, b))[0];
     if (person === 'solo') {
-      const place = targets.find(target => target.kind === 'casino') ?? byDistance(p => p.use === 'commercial', { x: -210, z: 80 });
+      const place = targets.find(target => target.kind === 'casino') ?? byDistance(p => ['amenities', 'commercial'].includes(p.use), { x: -210, z: 80 });
       const entry = targets.find(target => target.id === 'entry:East');
-      const quiet = place && byDistance(p => p.green, place, 30);
-      return [entry ?? place, place, quiet];
+      if (!place) return [entry];
+      const nearby = targets.filter(p => ['amenities', 'commercial'].includes(p.use) && meters(place, p) >= 45
+        && !(place.id === 'casino:concept' && casino.cells.includes(p.id))).sort((a, b) => meters(place, a) - meters(place, b));
+      const secondary = nearby.filter(p => meters(place, p) <= 175
+        && journeyNetwork[nearestJourneyNode(journeyNetwork, p.approach?.[0] ?? p)]?.tier === 'moderate');
+      const discovery = secondary.find(p => p.use === 'amenities') ?? secondary[0] ?? nearby[0];
+      return [entry ?? place, place, discovery];
     }
     const home = byDistance(p => p.use === 'residential', person === 'family' ? { x: -365, z: 85 } : { x: -245, z: 20 });
-    const park = home && byDistance(p => p.green, home, 45);
-    const destination = person === 'elder' ? home : park && byDistance(p => p.use === 'amenities', park, 40);
-    return [home, park, destination];
+    const park = home && byDistance(p => p.green, home, person === 'elder' ? 20 : 45);
+    const errand = home && byDistance(p => p.use === 'commercial', park ?? home, 25);
+    return [home, park, person === 'elder' ? home : errand ?? home];
   }
 
   function updateJourneys() {
     if (!journeysActive()) return;
-    journeyNetwork ??= mapJourneys(decks, (partition.roamingTracks ?? []).map(track => track.map(([x, z]) => [x, samplePath(x, z, 0), z])));
+    journeyNetwork ??= mapJourneys(decks, (partition.roamingTracks ?? []).map(track => track.map(([x, z]) => [x, samplePath(x, z, 0), z])), sample);
     const targets = journeyTargets(), byId = new Map(targets.map(target => [target.id, target]));
     const statePerson = state.journeys.person;
     const chosen = Object.fromEntries(Object.keys(journeyPeople).map(person => {
@@ -2264,6 +2271,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       journeyCache = key;
       journeyRoutes = Object.fromEntries(Object.entries(chosen).map(([person, stops]) => [person, studyJourney(journeyNetwork, stops, person)]));
     }
+    const profile = journeyPeople[statePerson];
     for (const item of $('journey-people').children) item.setAttribute('aria-pressed', item.dataset.person === statePerson);
     const labels = targets.map(({ id, label }) => [id, label]);
     for (const [i, id] of journeyFields.entries()) {
@@ -2271,19 +2279,104 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       $(id).value = chosen[statePerson][i]?.id ?? '';
     }
     $('journey-compare').checked = state.journeys.compare;
-    $('journey-description').textContent = journeyPeople[statePerson].description;
+    $('journey-convergence').textContent = profile.convergence;
+    $('journey-description').textContent = profile.description;
+    $('journey-preference').textContent = profile.preference;
     const route = journeyRoutes[statePerson];
     $('journey-summary').textContent = route ? `${Math.round(route.distance)} m · ${route.minutes.toFixed(1)} min estimated · ${Math.round(route.climb)} m ascent · ${Math.round(route.steep)} m on steeper segments`
       : 'These stops do not connect on the mapped network. Choose a different stop.';
+    const mapped = Object.values(route?.pathDistances ?? {}).reduce((sum, length) => sum + length, 0);
+    $('journey-path-use').hidden = !mapped;
+    if (mapped) {
+      const shares = Object.entries(journeyPathLabels).map(([tier, label]) => `${label} ${Math.round(route.pathDistances[tier] / mapped * 100)}%`);
+      if (route.surveyed && profile.groundCost) shares.push(`${Math.round(route.nearGround / route.surveyed * 100)}% within 1 m of terrain where surveyed`);
+      $('journey-path-use').textContent = ['Mapped path mix', ...shares].join(' · ');
+    }
     $('journey-legs').replaceChildren(...(route?.legs ?? []).map(leg => Object.assign(document.createElement('li'), {
       textContent: `${leg.from} → ${leg.to} · ${Math.round(leg.length)} m`,
     })));
     $('journey-play').disabled = $('journey-frame').disabled = $('journey-progress').disabled = !route;
     updateFocusArea();
     updateJourneyScene();
+    updateJourneyPresentation();
   }
 
   const shownJourneys = () => Object.entries(journeyRoutes).filter(([person, route]) => route && (state.journeys.compare || person === state.journeys.person));
+
+  function updateJourneyPresentation(ready = view === '3d' && Boolean(currentGroup) && !pendingScene) {
+    const request = ++journeyRenderRequest;
+    const active = journeysActive();
+    $('journey-diagram-bar').hidden = $('journey-presentation').hidden = !active;
+    if (!active) return;
+    $('journey-diagram-heading').textContent = view === '3d' ? 'Circulation axonometric' : 'Circulation plan';
+    const person = state.journeys.person, profile = journeyPeople[person], route = journeyRoutes[person];
+    const routes = shownJourneys(), moments = journeyMoments(route, person);
+    const legend = routes.map(([id]) => {
+      const item = document.createElement('li'), swatch = document.createElement('i');
+      swatch.style.setProperty('--route-color', journeyPeople[id].color);
+      item.append(swatch, `${journeyPeople[id].label} · ${journeyPeople[id].convergence.toLowerCase()}`);
+      return item;
+    });
+    $('journey-diagram-legend').replaceChildren(...legend);
+    $('journey-axon').disabled = !routes.length;
+    $('journey-moments-person').textContent = `${profile.label} · ${profile.convergence.toLowerCase()}`;
+    const frames = journeyFrames.get(route);
+    const containers = moments.map((moment, i) => {
+      const button = document.createElement('button'), image = document.createElement('span'), caption = document.createElement('span');
+      const badge = document.createElement('b'), heading = document.createElement('strong'), place = document.createElement('small');
+      button.type = 'button';
+      button.dataset.progress = String(moment.fraction * 100);
+      button.style.setProperty('--route-color', profile.color);
+      image.className = 'journey-moment-image';
+      if (frames) image.append(frames[i].image);
+      caption.className = 'journey-moment-caption';
+      badge.textContent = String(i + 1);
+      heading.textContent = moment.title;
+      place.textContent = moment.location;
+      caption.append(badge, heading, place);
+      button.append(image, caption);
+      button.addEventListener('click', () => {
+        stopJourney();
+        state.journeys.progress = moment.fraction * 100;
+        placeJourneyMarker();
+        stash();
+      });
+      return { button, image };
+    });
+    $('journey-moments').replaceChildren(...containers.map(({ button }) => button));
+    placeJourneyMarker();
+    $('journey-board').disabled = !frames || !routes.length;
+    const status = $('journey-render-status');
+    status.textContent = frames || !route ? '' : view === '3d' ? 'Rendering perspectives…' : 'Frame the axonometric to render these views.';
+    if (!frames && route && ready) void renderMoments();
+
+    async function renderMoments() {
+      const result = [], scene = currentGroup;
+      try {
+        for (const [i, moment] of moments.entries()) {
+          await yieldToBrowser();
+          if (request !== journeyRenderRequest || scene !== currentGroup || pendingScene || view !== '3d') return;
+          const image = perspectiveMoment(view3D, moment, person);
+          image.setAttribute('role', 'img');
+          image.setAttribute('aria-label', `Perspective at ${moment.location}`);
+          result.push({ image, moment });
+          containers[i].image.append(image);
+        }
+        journeyFrames.set(route, result);
+        $('journey-board').disabled = false;
+        status.textContent = '';
+      } catch (error) {
+        console.error(error);
+        if (request === journeyRenderRequest) status.textContent = 'The perspectives could not be rendered. Frame the axonometric to retry.';
+      }
+    }
+  }
+
+  function frameJourneyAxon() {
+    const box = circulationBounds(shownJourneys());
+    if (view3D && box) view3D.setView('axo', frame3D, box, circulationAngle);
+  }
+
   function drawJourneys() {
     const layer = svg('g', { 'data-layer': 'journeys', 'pointer-events': 'none' });
     const focus = activeJourneyArea();
@@ -2385,21 +2478,21 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     journeyMarker = null;
     if (!view3D) return;
     const group = journeysActive() ? new THREE.Group() : null;
-    if (group) for (const [person, route] of shownJourneys()) {
-      const color = journeyPeople[person].color;
-      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(route.points.map(point => new THREE.Vector3(point.x, point.y + .32, point.z))),
-        new THREE.LineBasicMaterial({ color, depthTest: false }));
-      line.renderOrder = 5;
-      group.add(line);
-      if (person !== state.journeys.person) continue;
-      journeyMarker = journeyFigure(person);
-      const ring = new THREE.Mesh(new THREE.RingGeometry(1.16, 1.38, 24),
-        new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, depthTest: false }));
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.y = .07;
-      ring.renderOrder = 6;
-      journeyMarker.add(ring);
-      group.add(journeyMarker);
+    if (group) {
+      const person = state.journeys.person, route = journeyRoutes[person];
+      drawCirculation(group, shownJourneys(), journeyMoments(route, person), person);
+      if (route) {
+        const color = journeyPeople[person].color;
+        journeyMarker = journeyFigure(person);
+        journeyMarker.name = 'journey-playhead';
+        const ring = new THREE.Mesh(new THREE.RingGeometry(1.16, 1.38, 24),
+          new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, depthTest: false }));
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = .07;
+        ring.renderOrder = 6;
+        journeyMarker.add(ring);
+        group.add(journeyMarker);
+      }
     }
     view3D.setJourneyObjects(group);
     placeJourneyMarker();
@@ -2409,8 +2502,16 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const progress = state.journeys.progress;
     $('journey-progress').value = String(Math.round(progress));
     const route = journeyRoutes[state.journeys.person];
+    const activity = $('journey-activity');
+    activity.hidden = !route || progress === 0;
     if (!route) return;
     const point = journeyPosition(route, progress / 100);
+    const phase = progress >= 100 ? 'Journey complete' : point.activity;
+    if (activity.textContent !== phase) activity.textContent = phase;
+    for (const card of $('journey-moments').children) {
+      const highlighted = String(Math.abs(progress - Number(card.dataset.progress)) < .5);
+      if (highlighted !== card.getAttribute('aria-pressed')) card.setAttribute('aria-pressed', highlighted);
+    }
     const marker = $('journey-map-marker');
     if (marker) {
       marker.setAttribute('cx', point.x);
@@ -2456,8 +2557,29 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   $('journey-compare').addEventListener('change', event => {
     state.journeys.compare = event.target.checked;
     updateJourneyScene();
+    updateJourneyPresentation();
     draw();
     stash();
+  });
+  $('journey-axon').addEventListener('click', () => {
+    if (view !== '3d' || !currentGroup) setView('3d');
+    else { frameJourneyAxon(); updateJourneyPresentation(); }
+  });
+  $('journey-board').addEventListener('click', async () => {
+    const person = state.journeys.person, frames = journeyFrames.get(journeyRoutes[person]);
+    const routes = shownJourneys(), bounds = circulationBounds(routes);
+    if (!frames || !bounds || !view3D?.available()) return;
+    const button = $('journey-board');
+    button.disabled = true;
+    try {
+      const canvas = journeyBoard(view3D, routes, person, frames, bounds);
+      const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+      if (!png) throw new Error('Presentation image unavailable');
+      download(png, 'image/png', `west-village-journey-${person}.png`);
+    } catch (error) {
+      console.error(error);
+      $('journey-render-status').textContent = 'The presentation image could not be saved. Try again.';
+    } finally { button.disabled = !journeyFrames.has(journeyRoutes[state.journeys.person]); }
   });
   $('journey-circle').addEventListener('click', () => {
     const enabled = !circlingJourney;
@@ -2519,7 +2641,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (!route) return;
     if (state.journeys.progress >= 100) state.journeys.progress = 0;
     const initial = state.journeys.progress, started = performance.now();
-    const duration = Math.max(3800, Math.min(28000, route.minutes * 3300));
+    const longest = Math.max(...Object.values(journeyRoutes).map(journey => journey?.seconds ?? 0));
+    const duration = Math.max(1200, route.seconds * Math.min(100, 45000 / longest));
     $('journey-play').textContent = 'Pause journey';
     function step(now) {
       if (!journeysActive()) { stopJourney(); return; }
@@ -2773,6 +2896,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     } finally {
       if (currentGroup !== group) disposeStudyScene(group);
       if (pendingScene === group) pendingScene = null;
+      if (currentGroup === group && journeysActive()) {
+        journeyFrames = new WeakMap();
+        updateJourneyPresentation();
+      }
     }
   }
 
@@ -3207,6 +3334,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     } else {
       pendingScene = null;
     }
+    if (journeysActive()) updateJourneyPresentation(false);
     saveWorkspace();
   }
 
@@ -3230,7 +3358,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         });
       }
       if (!view3D.available()) { show3DUnavailable(); return; }
-      if (!view3D.restoreCamera(savedCamera)) view3D.setView('axo', frame3D);
+      if (journeysActive()) frameJourneyAxon();
+      else if (!view3D.restoreCamera(savedCamera)) view3D.setView('axo', frame3D);
       if (solarActive()) updateSolar();
       if (journeysActive()) updateJourneyScene();
       update3DSelection();
@@ -3901,8 +4030,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (tool === 'network') { compareWalks(); updateTransfers(); }
     if (tool === 'network') setView('plan');
     if (wasSolar || solarActive()) { updateSolar(); draw(); }
-    if (journeysActive()) { updateJourneys(); draw(); }
-    else if (wasJourney) { setJourneyCircle(false); stopJourney(); updateJourneyScene(); draw(); }
+    if (journeysActive()) {
+      updateJourneys();
+      if (!wasJourney) setView('3d');
+      draw();
+    } else if (wasJourney) { setJourneyCircle(false); stopJourney(); updateJourneyScene(); updateJourneyPresentation(); draw(); }
     setTracing(false);
     saveWorkspace();
   });
@@ -3934,8 +4066,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     setView(mode === 'building' ? '3d' : 'plan');
     showDrawingTab(drawingTab);
     if (wasSolar || solarActive()) { updateSolar(); draw(); }
-    if (journeysActive()) { updateJourneys(); draw(); }
-    else if (wasJourney) { setJourneyCircle(false); stopJourney(); updateJourneyScene(); draw(); }
+    if (journeysActive()) { updateJourneys(); setView('3d'); draw(); }
+    else if (wasJourney) { setJourneyCircle(false); stopJourney(); updateJourneyScene(); updateJourneyPresentation(); draw(); }
     setTracing(false);
   });
   $('plan-view').addEventListener('click', () => {

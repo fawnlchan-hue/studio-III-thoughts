@@ -33,6 +33,23 @@
 #journey-focus-status:empty { display:none; }
 #map[data-journey-circle] { cursor:crosshair; }
 #map[data-journey-circle] [data-cell]:hover { cursor:crosshair; filter:none; }
+#journey-diagram-bar, #journey-presentation header { display:flex; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+#journey-diagram-bar, #journey-presentation { padding:14px 16px; background:#fbf8f3; border-top:1px solid var(--line); }
+#journey-diagram-bar h2, #journey-presentation h2 { margin:0; font-size:1.02rem; }
+#journey-diagram-legend { display:flex; flex-wrap:wrap; gap:6px 16px; margin:6px 0 0; padding:0; list-style:none; font-size:.8rem; }
+#journey-diagram-legend li { display:flex; align-items:center; gap:6px; }
+#journey-diagram-legend i { width:18px; height:4px; border-radius:2px; background:var(--route-color); }
+#journey-moments-person { margin:4px 0 0; color:var(--muted); font-size:.83rem; }
+#journey-moments { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); gap:12px; margin-top:12px; }
+#journey-moments button { display:flex; flex-direction:column; justify-content:flex-start; text-align:left; padding:0; overflow:hidden; background:#fffdfa; }
+#journey-moments button[aria-pressed=true] { outline:2px solid var(--route-color); outline-offset:1px; }
+.journey-moment-image { width:100%; aspect-ratio:16 / 9; display:grid; place-items:center; color:var(--muted); background:#e9e5df; }
+.journey-moment-image canvas { display:block; width:100%; height:auto; }
+.journey-moment-caption { display:grid; grid-template-columns:23px 1fr; align-items:start; gap:3px 7px; padding:9px; }
+.journey-moment-caption b { display:grid; place-items:center; width:21px; height:21px; border-radius:50%; color:#fff; background:var(--route-color); font-size:.78rem; }
+.journey-moment-caption small { grid-column:2; color:var(--muted); }
+#journey-render-status { margin:8px 0 0; font-size:.82rem; color:var(--muted); }
+#journey-render-status:empty { display:none; }
 .plan-tools .range-field:has(.field-hint) { row-gap: 3px; }
 .plan-tools .range-field:has(.field-hint) input { margin-bottom: 0; }
 @media (max-width: 740px) { .plan-workspace { grid-template-columns: 1fr; } .map-panel { border-right: 0; border-bottom: 1px solid var(--line); } #map,#plan-stage { min-height: 340px; height: 55vh; } }
