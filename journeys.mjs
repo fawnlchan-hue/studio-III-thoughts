@@ -1,9 +1,12 @@
 export const journeyPeople = {
   family: { label: 'Family outing', convergence: 'Moderate convergence', color: '#c66a39',
-    description: 'A family with children moves between recreation and errands. They walk slowly, pause to regroup, and chat along the way.',
+    description: 'Two parents stroll with two children, one walking and one in a stroller. A dropped toy briefly interrupts the walk before they spend time at a playground.',
     preference: 'Secondary and tertiary paths', speed: .88, slopeCost: 9, tiers: { high: 2.5, moderate: .98, low: .8 },
-    walking: ['Walk together', 'Continue at a family pace'],
-    pauses: [{ at: .33, seconds: 25, activity: 'Pause to regroup' }, { at: .68, seconds: 60, activity: 'Family activity or a brief chat' }] },
+    moments: [
+      { at: .19, seconds: 0, staging: 'stroll', activity: 'A family stroll', description: 'Two parents walk with one child and push the other in a stroller.' },
+      { at: .48, seconds: 25, staging: 'retrieve', activity: 'The dropped toy', description: 'The family doubles back to retrieve the stroller child’s toy.' },
+      { at: .77, seconds: 60, staging: 'playground', activity: 'At the playground', description: 'The older child plays while both parents stay nearby.' },
+    ] },
   elder: { label: 'Older resident', convergence: 'Low convergence', color: '#318c78',
     description: 'An older resident follows a familiar walk at a relaxed pace, using quieter spaces for a brief rest and occasional conversation.',
     preference: 'Ground-level tertiary and secondary paths', speed: .69, slopeCost: 20, groundCost: 1.1,
@@ -294,9 +297,12 @@ function studyTrace(points, profile) {
   }).filter(segment => segment.length > .001);
   const distance = segments.reduce((sum, segment) => sum + segment.length, 0);
   if (distance < .25) return null;
-  const pauses = distance < 22 ? [{ ...profile.pauses.at(-1), at: .52 }] : profile.pauses;
-  const walking = (pauses.length === 1 ? [.23, .80] : [.16]).map((at, i) => ({ at, seconds: 0, activity: profile.walking[i] }));
-  const events = [...pauses, ...walking].sort((a, b) => a.at - b.at);
+  let events = profile.moments;
+  if (!events) {
+    const pauses = distance < 22 ? [{ ...profile.pauses.at(-1), at: .52 }] : profile.pauses;
+    const walking = (pauses.length === 1 ? [.23, .80] : [.16]).map((at, i) => ({ at, seconds: 0, activity: profile.walking[i] }));
+    events = [...pauses, ...walking].sort((a, b) => a.at - b.at);
+  }
   const moments = [], pathDistances = { high: 0, moderate: 0, low: 0 };
   let walked = 0, walkSeconds = 0, dwell = 0, nearGround = 0, surveyed = 0, next = 0;
   for (const { a, b, length } of segments) {
@@ -312,10 +318,10 @@ function studyTrace(points, profile) {
       if (offset <= 1) nearGround += length;
     }
     while (events[next] && distance * events[next].at <= walked + length) {
-      const { at, seconds, activity } = events[next++];
+      const { at, ...moment } = events[next++];
       const fraction = Math.max(0, Math.min(1, (distance * at - walked) / length));
-      moments.push({ point: interpolate(a, b, fraction), seconds, activity, angle });
-      dwell += seconds;
+      moments.push({ ...moment, point: interpolate(a, b, fraction), angle });
+      dwell += moment.seconds;
     }
     walked += length;
     walkSeconds += length / speed;

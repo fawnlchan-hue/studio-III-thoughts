@@ -156,8 +156,117 @@ function sculpt(kind,index){
 }
 
 export function journeyFigure(person) {
-  const group = sculpt(person === 'family' ? 'family' : person === 'elder' ? 'older' : 'visitor', 5).group;
+  const group = sculpt(person === 'elder' ? 'older' : 'visitor', 5).group;
   group.traverse(node => { if (node.isMesh) node.userData.retainGeometry = true; });
+  return group;
+}
+
+function retrievingParent() {
+  const group = new THREE.Group();
+  const coat = '#d17645', skin = '#e4b48c', pants = '#414459';
+  part(group, sphere, [.22, .80, 0], [.18, .29, .19], coat).rotation.z = -.70;
+  part(group, sphere, [.45, .99, 0], [.114, .125, .108], skin);
+  part(group, sphere, [.40, 1.06, 0], [.118, .072, .112], '#573740');
+  for (const side of [-1, 1]) {
+    const z = side * .111;
+    const knee = [side === 1 ? .40 : -.18, .26, z];
+    const foot = [side === 1 ? .13 : -.39, .065, z];
+    stick(group, [0, .65, z], knee, .072, pants);
+    stick(group, knee, foot, .055, pants);
+    part(group, box, [foot[0] + .035, .045, z], [.20, .09, .12], '#332836');
+    const elbow = side === 1 ? [.54, .53, .20] : [.35, .59, -.23];
+    const hand = side === 1 ? [.87, .23, .22] : [.23, .40, -.17];
+    stick(group, [.28, .92, side * .18], elbow, .055, coat);
+    stick(group, elbow, hand, .048, coat);
+    part(group, sphere, hand, [.047, .062, .042], skin);
+  }
+  return group;
+}
+
+function teddyBear() {
+  const group = new THREE.Group();
+  const fur = '#e0a540';
+  part(group, sphere, [0, .115, 0], [.095, .101, .074], fur);
+  part(group, sphere, [.018, .234, 0], [.085, .081, .077], fur);
+  part(group, sphere, [.086, .208, 0], [.042, .034, .044], '#f9d296');
+  for (const side of [-1, 1]) {
+    part(group, sphere, [0, .295, side * .052], [.033, .034, .032], '#c2783e');
+    part(group, sphere, [.02, .060, side * .069], [.053, .043, .041], fur);
+    part(group, sphere, [.01, .132, side * .086], [.053, .038, .033], fur);
+  }
+  part(group, sphere, [.125, .219, 0], [.015, .015, .018], '#654138');
+  part(group, box, [.056, .169, 0], [.070, .029, .126], '#bb4b51');
+  return group;
+}
+
+function playgroundScene(group) {
+  const frame = '#778d8c', slide = '#ca6256', step = '#edae59';
+  part(group, cylinder, [0, .018, -.55], [3.9, .065, 2.9], '#b89277');
+  part(group, box, [1.11, 1.20, -.58], [.95, .115, .80], step);
+  for (const x of [.74, 1.50]) for (const z of [-.94, -.22]) {
+    stick(group, [x, .03, z], [x, 1.50, z], .048, frame);
+  }
+  for (const z of [-.94, -.22]) {
+    stick(group, [.74, 1.48, z], [1.50, 1.48, z], .038, slide);
+    stick(group, [.10, .04, z], [.78, 1.20, z], .035, frame);
+  }
+  for (let i = 1; i <= 4; i++) {
+    const x = .10 + i * .145, y = i * .25;
+    stick(group, [x, y, -.94], [x, y, -.22], .038, step);
+  }
+  const deck = part(group, box, [2.26, .68, -.58], [1.82, .078, .69], slide);
+  deck.rotation.z = -.57;
+  for (const z of [-.90, -.26]) stick(group, [1.5, 1.28, z], [3.02, .30, z], .038, '#b65049');
+  part(group, box, [3.13, .22, -.58], [.38, .075, .69], slide);
+  for (const x of [-2.62, -.64]) {
+    stick(group, [x, .04, -2.65], [x, 2.12, -1.97], .052, frame);
+    stick(group, [x, .04, -1.30], [x, 2.12, -1.97], .052, frame);
+  }
+  stick(group, [-2.76, 2.11, -1.97], [-.50, 2.11, -1.97], .062, slide);
+  for (const x of [-2.07, -1.17]) {
+    for (const edge of [-.15, .15]) stick(group, [x + edge, 2.10, -1.97], [x + edge, .54, -1.88], .016, '#6b5755');
+    part(group, box, [x, .51, -1.88], [.37, .068, .29], step);
+  }
+}
+
+export function familyJourneyScene(staging, level) {
+  const group = new THREE.Group();
+  const pusher = sculpt('stroller', 5);
+  part(pusher.group, sphere, [.94, .65, 0], [.13, .12, .12], '#d17f68');
+  part(pusher.group, sphere, [.98, .80, 0], [.068, .072, .067], '#f2c8a9');
+  part(pusher.group, sphere, [.97, .842, 0], [.072, .048, .07], '#d49d4d');
+  for (const side of [-1, 1]) {
+    stick(pusher.group, [.94, .625, side * .06], [1.10, .585, side * .07], .033, '#685c83');
+    part(pusher.group, box, [1.12, .581, side * .07], [.10, .052, .061], '#fff1d4');
+  }
+  const parent = sculpt('walk', 0), child = sculpt('walk', 6);
+  pusher.group.scale.setScalar(1.04);
+  parent.group.scale.setScalar(1.12);
+  child.group.scale.setScalar(.63);
+  function at(figure, x, z, direction = 0, lift = 0) {
+    figure.position.set(x, level(x, z) + lift, z);
+    figure.rotation.y = -direction;
+    group.add(figure);
+  }
+  if (staging === 'stroll') {
+    for (const [i, actor] of [pusher, parent, child].entries()) {
+      actor.legs.forEach((leg, side) => { leg.rotation.z = (side ? 1 : -1) * (i === 1 ? -.18 : .15); });
+    }
+    at(pusher.group, .24, -.57, .02);
+    at(parent.group, -.60, .70, .10);
+    at(child.group, .38, 1.14, -.10);
+  } else if (staging === 'retrieve') {
+    at(pusher.group, 1.78, -.67, Math.PI - .34);
+    at(child.group, 1.27, .83, Math.PI + .24);
+    at(retrievingParent(), -.74, .16, .11);
+    at(teddyBear(), .25, .49, -.12);
+  } else {
+    playgroundScene(group);
+    at(pusher.group, -1.02, 1.45, .62);
+    at(parent.group, .74, .87, -1.38);
+    at(child.group, 1.08, -.63, .12, 1.28);
+  }
+  group.traverse(node => { if (node.isMesh) { node.castShadow = true; node.receiveShadow = true; } });
   return group;
 }
 

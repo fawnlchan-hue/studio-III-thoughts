@@ -448,21 +448,24 @@ export function createViewport(stage, data, onSelect, {
       render();
       renderer.domElement.toBlob(callback);
     },
-    async illustration({ useSolarLighting = false, cameraView = camera, width, height, subject } = {}) {
+    async illustration({ useSolarLighting = false, cameraView = camera, width, height, subject, isolateCast = false } = {}) {
       const { illustrateView } = await import('./quick-render.mjs');
       if (!available()) throw new Error('The 3D viewport is unavailable.');
       const faunaVisible = fauna?.group.visible;
+      const peopleVisible = people?.group.visible;
       try {
         if (subject) {
           if (fauna) fauna.group.visible = false;
           scene.add(subject);
         }
+        if (isolateCast && people) people.group.visible = false;
         return illustrateView({ renderer, scene, camera: cameraView, sun, ambient, outline: studyOutline, useSolarLighting, width, height });
       } finally {
         if (subject) {
           scene.remove(subject);
           if (fauna) fauna.group.visible = faunaVisible;
         }
+        if (isolateCast && people) people.group.visible = peopleVisible;
         repaint();
       }
     },

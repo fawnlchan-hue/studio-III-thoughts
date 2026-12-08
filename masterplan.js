@@ -2286,7 +2286,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       caption.className = 'journey-moment-caption';
       badge.textContent = String(i + 1);
       title.textContent = moment.activity;
-      duration.textContent = moment.seconds ? moment.seconds + ' s pause' : 'Walking moment';
+      duration.textContent = moment.description ?? (moment.seconds ? moment.seconds + ' s pause' : 'Walking moment');
       caption.append(badge, title, duration);
       button.append(image, caption);
       button.addEventListener('click', () => {
@@ -2308,10 +2308,25 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       try {
         const viewport = await prepareJourneyViewport();
         if (!viewport) throw new Error('The 3D viewport is unavailable.');
+        const familySetting = person === 'family' ? {
+          ring: focus.ring,
+          ground(x, z, y) {
+            const grade = designGround(x, z, y), deck = deckGrade(x, z);
+            return deck !== undefined && Math.abs(deck - y) < Math.abs(grade - y) ? deck : grade;
+          },
+          openGround(x, z) {
+            if (onPath(x, z)) return null;
+            const hit = localCells(x, z).find(([id, cell]) => cell.inCell(x, z) && !buildingOwner(id)
+              && !(casinoVisible() && casino.cells.includes(id)) && !displayed.get(id)?.length);
+            if (!hit) return null;
+            const [id, cell] = hit;
+            return { y: designGround(x, z, cell.y), green: displayedParks.has(id) || cellUse(id) === 'public' };
+          },
+        } : undefined;
         for (const [i, moment] of route.moments.entries()) {
           await yieldToBrowser();
           if (request !== journeyRenderRequest) return;
-          const image = await perspectiveMoment(viewport, moment, person);
+          const image = await perspectiveMoment(viewport, moment, person, familySetting);
           if (request !== journeyRenderRequest) return;
           image.setAttribute('role', 'img');
           image.setAttribute('data-style', 'quick-render');

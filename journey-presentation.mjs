@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { journeyPeople } from './journeys.mjs';
+import { inJourneyArea, journeyPeople } from './journeys.mjs';
 import { organicLoop } from './park-landscape.mjs';
-import { journeyFigure } from './people.mjs';
+import { familyJourneyScene, journeyFigure } from './people.mjs';
 
 const ns = 'http://www.w3.org/2000/svg';
 const vector = ({ x, y, z }) => new THREE.Vector3(x, y, z);
@@ -74,9 +74,57 @@ export function areaCirculation(area, routes, selected, highlight) {
   return layer;
 }
 
-export function perspectiveMoment(viewport, pause, person, width = 880, height = 495) {
+function familyPerspective(moment, environment, width, height) {
+  const { point, angle, staging } = moment;
+  const ground = environment?.ground ?? (() => undefined);
+  const anchor = vector(point), heading = new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle));
+  const side = new THREE.Vector3(-heading.z, 0, heading.x);
+  const onStage = (x, z) => anchor.clone().addScaledVector(heading, x).addScaledVector(side, z);
+  if (staging === 'playground' && environment) {
+    // Find a level patch within the focus area for the temporary scene props.
+    let choice, best = Infinity;
+    const offsets = [0, 4, -4, 8, -8, 12, -12, 17, -17, 22, -22, 28, -28];
+    for (const forward of offsets) for (const across of offsets) {
+      const center = onStage(forward, across);
+      const probes = [[0, 0], [-3.5, -3], [3.7, -3], [3.7, 2.3], [-3.5, 2.3]].map(([x, z]) => onStage(forward + x, across + z));
+      if (!probes.every(probe => inJourneyArea(probe, environment.ring))) continue;
+      const open = probes.map(({ x, z }) => environment.openGround(x, z));
+      if (!open.every(Boolean)) continue;
+      const heights = open.map(item => item.y);
+      const relief = Math.max(...heights) - Math.min(...heights);
+      if (relief > .85) continue;
+      const cost = Math.hypot(forward, across) + relief * 5 + Math.abs(heights[0] - point.y) * 2 - (open[0].green ? 12 : 0);
+      if (cost < best) { choice = center.setY(Math.max(...heights)); best = cost; }
+    }
+    if (choice) anchor.copy(choice);
+  }
+  const world = ([x, y, z]) => onStage(x, z).add(new THREE.Vector3(0, y, 0));
+  const composition = {
+    stroll: { lens: 48, eye: [-2.15, 1.36, 4.85], focus: [.38, .95, .08] },
+    retrieve: { lens: 47, eye: [-1.09, .49, 3.28], focus: [.62, .71, -.10] },
+    playground: { lens: 50, eye: [-3.6, 1.43, 5.4], focus: [.46, 1.08, -.80] },
+  }[staging];
+  const camera = new THREE.PerspectiveCamera(composition.lens, width / height, .10, 4600);
+  camera.position.copy(world(composition.eye));
+  const cameraGrade = ground(camera.position.x, camera.position.z, anchor.y);
+  if (Number.isFinite(cameraGrade) && cameraGrade < anchor.y + 1.9) camera.position.y = Math.max(camera.position.y, cameraGrade + .42);
+  camera.lookAt(world(composition.focus));
+  const subject = familyJourneyScene(staging, (x, z) => {
+    const at = onStage(x, z), height = ground(at.x, at.z, anchor.y);
+    return staging !== 'playground' && Number.isFinite(height) && Math.abs(height - anchor.y) < .9 ? height - anchor.y : 0;
+  });
+  subject.position.copy(anchor);
+  subject.rotation.y = -angle;
+  return { camera, subject };
+}
+
+export function perspectiveMoment(viewport, moment, person, environment, width = 880, height = 495) {
+  if (person === 'family') {
+    const { camera, subject } = familyPerspective(moment, environment, width, height);
+    return viewport.illustration({ cameraView: camera, width, height, subject, isolateCast: true });
+  }
   const camera = new THREE.PerspectiveCamera(58, width / height, .24, 4600);
-  const { point, angle } = pause;
+  const { point, angle } = moment;
   const direction = new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle));
   const side = new THREE.Vector3(-direction.z, 0, direction.x);
   const target = vector(point);
@@ -170,7 +218,7 @@ export async function journeyBoard(plan, area, person, routes, frames) {
     ctx.fillStyle = '#30252c'; ctx.font = '600 28px system-ui';
     const after = wrappedText(ctx, moment.activity, 235, right, y + 136, 32);
     ctx.font = '20px system-ui'; ctx.fillStyle = '#645565';
-    ctx.fillText(moment.seconds ? moment.seconds + ' s pause' : 'Walking moment', right, after + 34);
+    wrappedText(ctx, moment.description ?? (moment.seconds ? moment.seconds + ' s pause' : 'Walking moment'), 235, right, after + 34, 24);
   }
   return canvas;
 }
