@@ -6,12 +6,12 @@ const palette = {
   detail: '#e4f6ef', planting: '#478760', glazing: '#91d9f5',
 };
 
-export function illustrateView({ renderer, scene, camera, sun, ambient, outline, useSolarLighting }) {
+export function illustrateView({ renderer, scene, camera, sun, ambient, outline, useSolarLighting, width, height }) {
   const size = renderer.getSize(new THREE.Vector2());
   const ratio = renderer.getPixelRatio();
   const scale = 1950 / Math.max(size.x, size.y);
   const canvas = Object.assign(document.createElement('canvas'), {
-    width: Math.max(1, Math.round(size.x * scale)), height: Math.max(1, Math.round(size.y * scale)),
+    width: width ?? Math.max(1, Math.round(size.x * scale)), height: height ?? Math.max(1, Math.round(size.y * scale)),
   });
   const pixels = canvas.getContext('2d', { willReadFrequently: true });
   const colors = new Map();

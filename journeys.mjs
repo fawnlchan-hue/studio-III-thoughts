@@ -1,17 +1,20 @@
 export const journeyPeople = {
   family: { label: 'Family outing', convergence: 'Moderate convergence', color: '#c66a39',
-    description: 'Recreation, errands, and family time. A slow walk with interruptions and selective social encounters.',
-    preference: 'Secondary and tertiary paths', speed: .88, slopeCost: 9, tiers: { high: 2.5, moderate: .83, low: .98 },
-    interruption: { seconds: 25, activity: 'Pause to regroup' }, stop: { seconds: 60, activity: 'Family activity or a brief chat' } },
+    description: 'A family with children moves between recreation and errands. They walk slowly, pause to regroup, and chat along the way.',
+    preference: 'Secondary and tertiary paths', speed: .88, slopeCost: 9, tiers: { high: 2.5, moderate: .98, low: .8 },
+    walking: ['Walk together', 'Continue at a family pace'],
+    pauses: [{ at: .33, seconds: 25, activity: 'Pause to regroup' }, { at: .68, seconds: 60, activity: 'Family activity or a brief chat' }] },
   elder: { label: 'Older resident', convergence: 'Low convergence', color: '#318c78',
-    description: 'A familiar outing and return. A relaxed, slow pace through intimate spaces with few social encounters.',
+    description: 'An older resident follows a familiar walk at a relaxed pace, using quieter spaces for a brief rest and occasional conversation.',
     preference: 'Ground-level tertiary and secondary paths', speed: .69, slopeCost: 20, groundCost: 1.1,
-    tiers: { high: 3.25, moderate: 1.05, low: .76 }, stop: { seconds: 35, activity: 'Rest along the familiar route' } },
+    tiers: { high: 3.25, moderate: 1.05, low: .76 }, walking: ['Follow the quiet path', 'Continue the routine'],
+    pauses: [{ at: .56, seconds: 35, activity: 'Rest along the familiar route' }] },
   solo: { label: 'Solo visitor', convergence: 'High convergence', color: '#9063c7',
-    description: 'Explore unfamiliar places and seek out stimulating experiences. The pace varies, with frequent opportunities for social interaction.',
+    description: 'A solo visitor explores unfamiliar places and seeks out lively experiences. Their pace varies as they look around and meet people.',
     preference: 'Primary and secondary paths', speed: 1.1, speeds: { high: 1.42, moderate: .95, low: .85 },
     slopeCost: 2.5, tiers: { high: 1.12, moderate: .46, low: 3.4 },
-    stop: { seconds: 50, activity: 'Explore and meet people' } },
+    walking: ['Explore the network', 'Look for the next discovery'],
+    pauses: [{ at: .38, seconds: 40, activity: 'Pause to explore' }, { at: .72, seconds: 50, activity: 'Meet other visitors' }] },
 };
 
 export const journeyPathLabels = { high: 'Primary', moderate: 'Secondary', low: 'Tertiary' };
@@ -26,10 +29,7 @@ export function journeySettings(value) {
   }
   return {
     person: Object.hasOwn(journeyPeople, value?.person) ? value.person : 'family',
-    progress: Number.isFinite(value?.progress) ? Math.max(0, Math.min(100, value.progress)) : 0,
-    compare: value?.compare !== false,
-    stops: Object.fromEntries(Object.keys(journeyPeople).map(person => [person,
-      Array.from({ length: 3 }, (_, i) => typeof value?.stops?.[person]?.[i] === 'string' ? value.stops[person][i].slice(0, 240) : '')])),
+    compare: value?.compare === true,
     areas, focus: areas.some(area => area.id === value?.focus) ? value.focus : '',
   };
 }
@@ -64,34 +64,25 @@ export function inJourneyArea({ x, z }, ring) {
   return inside;
 }
 
-export function journeyAreaRoutes(route, ring) {
-  const tracks = [];
-  let distance = 0, track;
-  if (!route) return { tracks, distance };
-  for (let i = 1; i < route.points.length; i++) {
-    const a = route.points[i - 1], b = route.points[i];
-    const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
-    const limits = [0, 1];
-    for (const [j, p] of ring.entries()) {
-      const q = ring[(j + 1) % ring.length];
-      const ex = q.x - p.x, ez = q.z - p.z, sx = p.x - a.x, sz = p.z - a.z;
-      const determinant = dx * ez - dz * ex;
-      if (Math.abs(determinant) < 1e-9) continue;
-      const t = (sx * ez - sz * ex) / determinant, u = (sx * dz - sz * dx) / determinant;
-      if (t > 0 && t < 1 && u >= 0 && u <= 1) limits.push(t);
-    }
-    limits.sort((left, right) => left - right);
-    const at = t => ({ x: a.x + dx * t, y: a.y + dy * t, z: a.z + dz * t });
-    for (let j = 1; j < limits.length; j++) {
-      const begin = limits[j - 1], end = limits[j];
-      if (end - begin < 1e-8) continue;
-      if (!inJourneyArea(at((begin + end) / 2), ring)) { track = null; continue; }
-      if (!track) tracks.push(track = [at(begin)]);
-      track.push(at(end));
-      distance += (end - begin) * Math.hypot(dx, dy, dz);
-    }
+function interpolate(a, b, t) {
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t };
+}
+
+function insideIntervals(a, b, ring) {
+  const dx = b.x - a.x, dz = b.z - a.z, cuts = [0, 1];
+  for (const [i, p] of ring.entries()) {
+    const q = ring[(i + 1) % ring.length];
+    const ex = q.x - p.x, ez = q.z - p.z, sx = p.x - a.x, sz = p.z - a.z;
+    const determinant = dx * ez - dz * ex;
+    if (Math.abs(determinant) < 1e-9) continue;
+    const t = (sx * ez - sz * ex) / determinant, u = (sx * dz - sz * dx) / determinant;
+    if (t > 0 && t < 1 && u >= 0 && u <= 1) cuts.push(t);
   }
-  return { tracks, distance };
+  cuts.sort((left, right) => left - right);
+  return cuts.slice(1).flatMap((end, i) => {
+    const begin = cuts[i];
+    return end - begin > 1e-8 && inJourneyArea(interpolate(a, b, (begin + end) / 2), ring) ? [[begin, end]] : [];
+  });
 }
 
 export function mapJourneys(layers, tracks = [], terrain) {
@@ -153,20 +144,6 @@ export function mapJourneys(layers, tracks = [], terrain) {
     }
     for (const { end } of transfers.values()) link(i, end);
   }
-  const visited = new Uint8Array(nodes.length);
-  let largest = [];
-  for (const [i] of nodes.entries()) {
-    if (visited[i]) continue;
-    const group = [i];
-    visited[i] = 1;
-    for (const id of group) for (const next of nodes[id].edges.keys()) {
-      if (visited[next]) continue;
-      visited[next] = 1;
-      group.push(next);
-    }
-    if (group.length > largest.length) largest = group;
-  }
-  for (const index of largest) nodes[index].main = true;
   return nodes;
 }
 
@@ -201,115 +178,152 @@ class Frontier {
   }
 }
 
-export function nearestJourneyNode(nodes, point) {
-  let closest = -1, best = Infinity;
-  for (const [i, node] of nodes.entries()) {
-    if (!node.main || !node.edges.size) continue;
-    const rise = Number.isFinite(point.y) ? (node.y - point.y) ** 2 * 8 : 0;
-    const distance = (node.x - point.x) ** 2 + (node.z - point.z) ** 2 + rise;
-    if (distance < best) { best = distance; closest = i; }
-  }
-  return closest;
-}
-
-export function studyJourney(nodes, stops, person) {
-  const profile = journeyPeople[person];
-  if (stops.length < 2 || !nodes.length) return null;
-  const anchors = stops.map(stop => nearestJourneyNode(nodes, stop.approach?.[0] ?? stop));
-  const points = [], legs = [], timeline = [];
-  const pathDistances = { high: 0, moderate: 0, low: 0 };
-  let distance = 0, climb = 0, steep = 0, transfers = 0, nearGround = 0, surveyed = 0, seconds = 0, angle = 0;
-  const addPhase = (a, b, time, activity) => {
-    if (a !== b) angle = Math.atan2(b.z - a.z, b.x - a.x);
-    timeline.push({ a, b, start: seconds, end: seconds + time, activity, angle });
-    seconds += time;
-  };
-  for (let i = 1; i < stops.length; i++) {
-    const start = stops[i - 1], end = stops[i];
-    const segment = findPath(anchors[i - 1], anchors[i]);
-    if (!segment) return null;
-    const nodesOnLeg = segment.map(index => nodes[index]);
-    transfers += segment.slice(1).filter((index, i) => nodesOnLeg[i].edges.get(index).transfer).length;
-    const route = [...(start.approach ?? []).slice().reverse(), ...nodesOnLeg, ...(end.approach ?? [])];
-    const segments = route.slice(1).map((b, j) => {
-      const a = route[j];
-      const run = Math.hypot(a.x - b.x, a.z - b.z);
-      const rise = b.y - a.y;
-      return { a, b, rise, run, travel: Math.hypot(run, rise) };
-    });
-    const length = segments.reduce((sum, segment) => sum + segment.travel, 0);
-    let walked = 0;
-    for (const [j, { a, b, rise, run, travel }] of segments.entries()) {
-      climb += Math.max(0, rise);
-      if (Math.abs(rise) > .09 * Math.max(.08, run)) steep += travel;
-      if (a.tier && b.tier) {
-        pathDistances[a.tier] += travel / 2;
-        pathDistances[b.tier] += travel / 2;
-        const offset = groundOffset(a, b);
-        if (offset !== null) {
-          surveyed += travel;
-          if (offset <= 1) nearGround += travel;
-        }
-      }
-      if (travel <= .001) continue;
-      const speed = profile.speeds?.[a.tier] ?? profile.speed;
-      const activity = profile.speeds ? (a.tier === 'high' ? 'Walk toward the next destination' : 'Slow down to explore') : 'Walking';
-      addPhase(a, b, travel / speed, activity);
-      if (profile.interruption && walked < length / 2 && walked + travel >= length / 2 && j < segments.length - 1) {
-        const { seconds, activity } = profile.interruption;
-        addPhase(b, b, seconds, activity);
-      }
-      walked += travel;
-    }
-    if (i < stops.length - 1 && length > .001) addPhase(route.at(-1), route.at(-1), profile.stop.seconds, profile.stop.activity);
-    legs.push({ from: stops[i - 1].label, to: stops[i].label, length });
-    distance += length;
-    for (const point of route) {
-      const previous = points.at(-1);
-      if (!previous || Math.hypot(previous.x - point.x, previous.y - point.y, previous.z - point.z) > .001) points.push(point);
-    }
-  }
-  if (points.length < 2 || !timeline.length) return null;
-  return { points, distance, climb, steep, transfers, pathDistances, nearGround, surveyed, seconds, minutes: seconds / 60, legs, timeline };
-
-  function findPath(from, to) {
-    if (from < 0 || to < 0) return null;
-    const score = new Float64Array(nodes.length).fill(Infinity), previous = new Int32Array(nodes.length).fill(-1);
-    const queue = new Frontier();
-    score[from] = 0;
-    queue.push({ i: from, cost: 0 });
-    while (queue.items.length) {
-      const { i, cost } = queue.take();
-      if (cost > score[i]) continue;
-      if (i === to) {
-        const path = [];
-        for (let point = to; point !== -1; point = previous[point]) path.push(point);
-        return path.reverse();
-      }
-      for (const [end, edge] of nodes[i].edges) {
-        const a = nodes[i], b = nodes[end];
-        const offset = groundOffset(a, b);
-        const aboveGrade = Math.min(10, Math.max(0, (offset ?? 1) - 1));
-        const weight = ((profile.tiers[a.tier] ?? 1) + (profile.tiers[b.tier] ?? 1)) / 2
-          + profile.slopeCost * edge.slope ** 1.4 + (profile.groundCost ?? 0) * aboveGrade;
-        const candidate = cost + edge.length * weight + (edge.transfer ? 1.8 : 0);
-        if (candidate >= score[end]) continue;
-        score[end] = candidate;
-        previous[end] = i;
-        queue.push({ i: end, cost: candidate });
-      }
-    }
-    return null;
-  }
-}
+const planarDistance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
 function groundOffset(a, b) {
   return Number.isFinite(a.groundOffset) && Number.isFinite(b.groundOffset) ? (a.groundOffset + b.groundOffset) / 2 : null;
 }
 
-export function journeyPosition(route, fraction) {
-  const time = route.seconds * Math.max(0, Math.min(1, fraction));
-  const { a, b, start, end, angle, activity } = route.timeline.find(phase => phase.end > time) ?? route.timeline.at(-1);
-  const t = Math.min(1, (time - start) / (end - start));
-  return { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y), z: a.z + t * (b.z - a.z), angle, activity };
+function localGraph(network, ring) {
+  const xs = ring.map(p => p.x), zs = ring.map(p => p.z);
+  const bounds = [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)];
+  const [left, top, right, bottom] = bounds;
+  const nodes = [], original = new Map();
+  function insert(point, tier, offset, boundary) {
+    const id = nodes.length;
+    nodes.push({ ...point, tier, groundOffset: offset, boundary, edges: new Map() });
+    return id;
+  }
+  function existing(id) {
+    if (!original.has(id)) {
+      const node = network[id];
+      original.set(id, insert(node, node.tier, node.groundOffset, false));
+    }
+    return original.get(id);
+  }
+  for (const [i, a] of network.entries()) for (const [j, edge] of a.edges) {
+    if (j <= i) continue;
+    const b = network[j];
+    if (Math.max(a.x, b.x) < left || Math.min(a.x, b.x) > right || Math.max(a.z, b.z) < top || Math.min(a.z, b.z) > bottom) continue;
+    for (const [t, u] of insideIntervals(a, b, ring)) {
+      const from = t < 1e-8 ? existing(i) : insert(interpolate(a, b, t), a.tier, groundOffset(a, b), true);
+      const to = u > 1 - 1e-8 ? existing(j) : insert(interpolate(a, b, u), b.tier, groundOffset(a, b), true);
+      const part = { ...edge, length: edge.length * (u - t) };
+      nodes[from].edges.set(to, part);
+      nodes[to].edges.set(from, part);
+    }
+  }
+
+  const visited = new Uint8Array(nodes.length), components = [];
+  for (const [i, node] of nodes.entries()) {
+    if (visited[i] || !node.edges.size) continue;
+    const ids = [i];
+    visited[i] = 1;
+    for (const id of ids) for (const next of nodes[id].edges.keys()) {
+      if (visited[next]) continue;
+      visited[next] = 1;
+      ids.push(next);
+    }
+    const min = { x: Infinity, z: Infinity }, max = { x: -Infinity, z: -Infinity };
+    for (const id of ids) {
+      const { x, z } = nodes[id];
+      min.x = Math.min(min.x, x); min.z = Math.min(min.z, z);
+      max.x = Math.max(max.x, x); max.z = Math.max(max.z, z);
+    }
+    const span = planarDistance(min, max);
+    if (span > .25) components.push({ ids, span, center: interpolate({ ...min, y: 0 }, { ...max, y: 0 }, .5) });
+  }
+  return { nodes, components };
+}
+
+function walkingResistance(node, profile) {
+  const offGround = Math.max(0, (node.groundOffset ?? 1) - 1);
+  return (profile.tiers[node.tier] ?? 1) + (profile.groundCost ?? 0) * Math.min(10, offGround);
+}
+
+function localTrace({ nodes, components }, profile) {
+  let chosen, best = -Infinity;
+  const resistance = nodes.map(node => walkingResistance(node, profile));
+  for (const component of components) {
+    const average = component.ids.reduce((sum, id) => sum + resistance[id], 0) / component.ids.length;
+    const score = component.span / (.7 + .64 * average);
+    if (score > best) { best = score; chosen = component; }
+  }
+  if (!chosen) return null;
+  const boundary = chosen.ids.filter(id => nodes[id].boundary);
+  const candidates = boundary.length > 1 ? boundary : chosen.ids;
+  function farFrom(point, pool) {
+    let far = -Infinity, pick = -1;
+    for (const id of pool) {
+      const score = planarDistance(point, nodes[id]) / (.72 + .46 * resistance[id]);
+      if (score > far) { far = score; pick = id; }
+    }
+    return pick;
+  }
+  const first = farFrom(chosen.center, candidates);
+  let second = farFrom(nodes[first], candidates);
+  if (planarDistance(nodes[first], nodes[second]) < .25) second = farFrom(nodes[first], chosen.ids);
+  const cost = new Float64Array(nodes.length).fill(Infinity), previous = new Int32Array(nodes.length).fill(-1), queue = new Frontier();
+  cost[first] = 0;
+  queue.push({ i: first, cost: 0 });
+  while (queue.items.length) {
+    const { i, cost: distance } = queue.take();
+    if (distance > cost[i]) continue;
+    if (i === second) {
+      const points = [];
+      for (let at = i; at !== -1; at = previous[at]) points.push(nodes[at]);
+      return points.reverse();
+    }
+    for (const [end, edge] of nodes[i].edges) {
+      const weight = (resistance[i] + resistance[end]) / 2 + profile.slopeCost * edge.slope ** 1.4;
+      const candidate = distance + edge.length * weight + (edge.transfer ? 1.8 : 0);
+      if (candidate >= cost[end]) continue;
+      cost[end] = candidate;
+      previous[end] = i;
+      queue.push({ i: end, cost: candidate });
+    }
+  }
+  return null;
+}
+
+function studyTrace(points, profile) {
+  if (!points || points.length < 2) return null;
+  const segments = points.slice(1).map((b, i) => {
+    const a = points[i];
+    return { a, b, length: Math.hypot(planarDistance(a, b), b.y - a.y) };
+  }).filter(segment => segment.length > .001);
+  const distance = segments.reduce((sum, segment) => sum + segment.length, 0);
+  if (distance < .25) return null;
+  const pauses = distance < 22 ? [{ ...profile.pauses.at(-1), at: .52 }] : profile.pauses;
+  const walking = (pauses.length === 1 ? [.23, .80] : [.16]).map((at, i) => ({ at, seconds: 0, activity: profile.walking[i] }));
+  const events = [...pauses, ...walking].sort((a, b) => a.at - b.at);
+  const moments = [], pathDistances = { high: 0, moderate: 0, low: 0 };
+  let walked = 0, walkSeconds = 0, dwell = 0, nearGround = 0, surveyed = 0, next = 0;
+  for (const { a, b, length } of segments) {
+    const speed = profile.speeds?.[a.tier] ?? profile.speed;
+    const angle = Math.atan2(b.z - a.z, b.x - a.x);
+    if (Object.hasOwn(pathDistances, a.tier) && Object.hasOwn(pathDistances, b.tier)) {
+      pathDistances[a.tier] += length / 2;
+      pathDistances[b.tier] += length / 2;
+    }
+    const offset = groundOffset(a, b);
+    if (offset !== null) {
+      surveyed += length;
+      if (offset <= 1) nearGround += length;
+    }
+    while (events[next] && distance * events[next].at <= walked + length) {
+      const { at, seconds, activity } = events[next++];
+      const fraction = Math.max(0, Math.min(1, (distance * at - walked) / length));
+      moments.push({ point: interpolate(a, b, fraction), seconds, activity, angle });
+      dwell += seconds;
+    }
+    walked += length;
+    walkSeconds += length / speed;
+  }
+  return { points, moments, distance, pathDistances, nearGround, surveyed, walkSeconds, dwell };
+}
+
+export function journeysInArea(network, ring) {
+  const local = localGraph(network, ring);
+  return Object.fromEntries(Object.entries(journeyPeople).map(([id, profile]) => [id, studyTrace(localTrace(local, profile), profile)]));
 }

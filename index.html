@@ -31,7 +31,52 @@
   <div id="studio-recovery" class="studio-notice" hidden role="alert">
     <span>Studio couldn’t finish loading.</span> <button type="button" id="restart-studio">Reload Studio</button>
   </div>
-  <div class="plan-workspace">
+  <section id="journey-page" hidden aria-labelledby="journey-title">
+    <div class="journey-toolbar">
+      <button id="journey-back" type="button">Back to masterplan</button>
+      <div id="journey-people" class="views" role="group" aria-label="Journey profile"></div>
+      <label class="check"><input type="checkbox" id="journey-compare"> Compare all three</label>
+      <details id="journeys-panel" class="journey-edit">
+        <summary>Focus area</summary>
+        <div class="journey-edit-body">
+          <label for="journey-focus">Show area</label><select id="journey-focus"><option value="">Choose a focus area</option></select>
+          <div class="actions"><button id="journey-circle" type="button" aria-pressed="false">Circle area</button><button id="journey-frame-area" type="button" disabled>Frame area</button></div>
+          <form id="journey-label-area" hidden>
+            <label for="journey-area-name">Area name</label><input type="text" id="journey-area-name" maxlength="64" required>
+            <div class="actions"><button class="primary" type="submit">Save area</button><button id="journey-cancel-area" type="button">Cancel</button></div>
+          </form>
+          <p id="journey-focus-status" role="status"></p>
+          <div id="journey-area-actions" hidden>
+            <ul id="journey-area-routes" aria-label="Distance walked inside the focus area"></ul>
+            <button id="journey-remove-area" type="button">Remove area</button>
+          </div>
+        </div>
+      </details>
+      <button id="journey-fullscreen" type="button">Present fullscreen</button>
+      <button id="journey-board" type="button" disabled>Download presentation PNG</button>
+    </div>
+    <section id="journey-sheet" aria-labelledby="journey-title">
+      <header class="journey-sheet-intro">
+        <p class="journey-kicker">Journeys</p>
+        <h2 id="journey-title"></h2>
+        <p class="journey-subtitle"><strong id="journey-convergence"></strong><span id="journey-focus-name"></span></p>
+        <p id="journey-description"></p>
+        <p id="journey-preference"></p>
+      </header>
+      <div id="journey-map-slot"></div>
+      <div id="journey-diagram-bar" aria-label="Circulation diagram">
+        <ul id="journey-diagram-legend" aria-label="Route colours and pause areas"></ul>
+        <p id="journey-summary" role="status"></p>
+        <p id="journey-path-use" hidden></p>
+      </div>
+      <section id="journey-presentation" hidden aria-labelledby="journey-moments-heading">
+        <h3 id="journey-moments-heading">Perspective moments</h3>
+        <div id="journey-moments"></div>
+        <p id="journey-render-status" role="status"></p>
+      </section>
+    </section>
+  </section>
+  <div class="plan-workspace" id="plan-workspace">
     <section class="map-panel" aria-label="Masterplan viewport">
       <div class="viewbar">
         <div class="views" aria-label="View">
@@ -50,10 +95,6 @@
           <div id="model-layer-options" aria-label="3D scene layers"></div>
         </details>
       </div>
-      <section id="journey-diagram-bar" hidden aria-label="Circulation diagram">
-        <div><h2 id="journey-diagram-heading">Circulation axonometric</h2><ul id="journey-diagram-legend" aria-label="Route colours"></ul></div>
-        <button id="journey-axon" type="button">Frame axonometric</button>
-      </section>
       <p id="view-notice" class="studio-notice" role="status" hidden></p>
       <div id="plan-stage"><svg id="map" xmlns="http://www.w3.org/2000/svg" aria-label="Interactive West Village plan"></svg></div>
       <div id="sheet-stage" hidden aria-label="Architectural drawing sheet"></div>
@@ -68,44 +109,9 @@
       <div id="map-footer" class="viewport-foot">
         <span id="instruction">Click or select a parcel to start.</span><span id="readout"></span>
       </div>
-      <section id="journey-presentation" hidden aria-labelledby="journey-moments-heading">
-        <header><div><h2 id="journey-moments-heading">Perspective moments</h2><p id="journey-moments-person"></p></div>
-          <button id="journey-board" type="button" disabled>Download presentation PNG</button></header>
-        <div id="journey-moments"></div>
-        <p id="journey-render-status" role="status"></p>
-      </section>
     </section>
     <aside id="dev-tools" class="plan-tools" aria-label="Development tools">
       <div id="design-tools" class="views tool-switch" aria-label="Design panels"><button data-tool="parcels" aria-pressed="true">Parcels</button><button data-tool="rules" aria-pressed="false">Site rules</button><button data-tool="network" aria-pressed="false">Network</button><button data-tool="journeys" aria-pressed="false">Journeys</button><button data-tool="appearance" aria-pressed="false">Appearance</button><button data-tool="sun" aria-pressed="false">Sun study</button></div>
-      <section id="journeys-panel" hidden aria-labelledby="journeys-heading">
-        <h2 id="journeys-heading">Journey studies</h2>
-        <div id="journey-people" class="views" role="group" aria-label="Person to follow"></div>
-        <p class="hint"><strong id="journey-convergence"></strong><br><span id="journey-description"></span><br><span id="journey-preference"></span></p>
-        <details open class="journey-focus">
-          <summary>Focus areas</summary>
-          <label for="journey-focus">Show area</label><select id="journey-focus"><option value="">Whole network</option></select>
-          <div class="actions"><button id="journey-circle" type="button" aria-pressed="false">Circle area</button><button id="journey-frame-area" type="button" disabled>Frame area</button></div>
-          <form id="journey-label-area" hidden>
-            <label for="journey-area-name">Area name</label><input type="text" id="journey-area-name" maxlength="64" required>
-            <div class="actions"><button class="primary" type="submit">Save area</button><button id="journey-cancel-area" type="button">Cancel</button></div>
-          </form>
-          <p id="journey-focus-status" class="hint" role="status"></p>
-          <div id="journey-area-actions" hidden>
-            <ul id="journey-area-routes" aria-label="Distance walked inside the focus area"></ul>
-            <div class="actions"><button id="journey-area-stop" type="button">Set as stop for all three</button><button id="journey-remove-area" type="button">Remove area</button></div>
-          </div>
-        </details>
-        <label for="journey-start">Start</label><select id="journey-start"></select>
-        <label for="journey-stop">Stop along the way</label><select id="journey-stop"></select>
-        <label for="journey-end">Destination</label><select id="journey-end"></select>
-        <label class="check"><input type="checkbox" id="journey-compare" checked> <span id="journey-compare-label">Show all three routes</span></label>
-        <p class="hint" id="journey-summary" role="status"></p>
-        <p class="hint" id="journey-path-use" hidden></p>
-        <ol id="journey-legs"></ol>
-        <label for="journey-progress">Journey timeline</label><input id="journey-progress" type="range" min="0" max="100" step="1" value="0" aria-describedby="journey-activity">
-        <p class="hint" id="journey-activity" hidden></p>
-        <div class="actions"><button id="journey-play" class="primary">Play journey</button><button id="journey-frame">Frame journey</button></div>
-      </section>
       <div id="sun-panel" hidden>
         <h2>Sun study</h2>
         <p class="hint">West Village, Calgary · 51.046° N, 114.100° W</p>

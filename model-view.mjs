@@ -32,7 +32,7 @@ export function meshLabel(path) {
   return path.split('|').at(-2).replaceAll('_', ' ');
 }
 
-export function fitOrthographic(camera, box, direction, aspect) {
+function fitOrthographic(camera, box, direction, aspect) {
   const center = box.getCenter(new THREE.Vector3());
   camera.position.copy(center).addScaledVector(direction.clone().normalize(), 3300);
   camera.lookAt(center);
@@ -149,7 +149,7 @@ export function createViewport(stage, data, onSelect, {
   sun.shadow.bias = -shadowTexel * .8 / frustum.far;
   sun.shadow.radius = .7;
 
-  let studyObjects, studyOutline, journeyObjects;
+  let studyObjects, studyOutline;
   let view = 'axo';
   let frame = 'project';
   let size = 100;
@@ -418,52 +418,9 @@ export function createViewport(stage, data, onSelect, {
     return new Blob([lines.join('\n'), '\n'], { type: 'text/plain' });
   }
 
-  function captureJourney(cameraView, width, height, { diagram = false, subject } = {}) {
-    if (!available()) throw new Error('The 3D viewport is unavailable.');
-    const target = new THREE.WebGLRenderTarget(width, height, { samples: 2, colorSpace: THREE.SRGBColorSpace });
-    const previousTarget = renderer.getRenderTarget();
-    const background = renderer.getClearColor(new THREE.Color()), alpha = renderer.getClearAlpha();
-    const colors = new Map();
-    const temporarilyHidden = [studyOutline, diagram ? people?.group : journeyObjects, fauna?.group,
-      diagram ? journeyObjects?.getObjectByName('journey-playhead') : null].filter(object => object?.visible);
-    try {
-      for (const object of temporarilyHidden) object.visible = false;
-      if (subject) scene.add(subject);
-      if (diagram) {
-        const paper = new THREE.Color('#ede9e3');
-        scene.traverseVisible(node => {
-          if (!node.isMesh || node.userData.journeyInk) return;
-          for (const material of [].concat(node.material ?? [])) {
-            if (!material.color || colors.has(material)) continue;
-            colors.set(material, material.color.clone());
-            material.color.lerp(paper, .62);
-          }
-        });
-        renderer.setClearColor('#f3f0eb', 1);
-      } else renderer.setClearColor('#e6ebed', 1);
-      renderer.setRenderTarget(target);
-      renderer.render(scene, cameraView);
-      const pixels = new Uint8Array(width * height * 4);
-      renderer.readRenderTargetPixels(target, 0, 0, width, height, pixels);
-      const canvas = Object.assign(document.createElement('canvas'), { width, height });
-      const ctx = canvas.getContext('2d');
-      const bitmap = ctx.createImageData(width, height);
-      const stride = width * 4;
-      for (let y = 0; y < height; y++) bitmap.data.set(pixels.subarray(y * stride, (y + 1) * stride), (height - y - 1) * stride);
-      ctx.putImageData(bitmap, 0, 0);
-      return canvas;
-    } finally {
-      if (subject) scene.remove(subject);
-      for (const object of temporarilyHidden) object.visible = true;
-      for (const [material, color] of colors) material.color.copy(color);
-      renderer.setClearColor(background, alpha);
-      renderer.setRenderTarget(previousTarget);
-      target.dispose();
-    }
-  }
 
   return {
-    meshes, bounds, apply, select, setView, exportObj, showFauna, showPeople, setStudyPaths, cameraState, restoreCamera, available, setSolar, captureJourney,
+    meshes, bounds, apply, select, setView, exportObj, showFauna, showPeople, setStudyPaths, cameraState, restoreCamera, available, setSolar,
     setStudyObjects(objects) {
       studyObjects?.removeFromParent();
       studyObjects = objects;
@@ -486,31 +443,26 @@ export function createViewport(stage, data, onSelect, {
       if (studyOutline) scene.add(studyOutline);
       repaint();
     },
-    setJourneyObjects(objects) {
-      if (journeyObjects) {
-        journeyObjects.removeFromParent();
-        journeyObjects.traverse(node => {
-          if (node.userData.retainGeometry) return;
-          node.geometry?.dispose();
-          node.material?.map?.dispose();
-          node.material?.dispose();
-        });
-      }
-      journeyObjects = objects;
-      if (objects) scene.add(objects);
-      repaint();
-    },
     requestRender: repaint,
     png(callback) {
       render();
       renderer.domElement.toBlob(callback);
     },
-    async illustration({ useSolarLighting = false } = {}) {
+    async illustration({ useSolarLighting = false, cameraView = camera, width, height, subject } = {}) {
       const { illustrateView } = await import('./quick-render.mjs');
       if (!available()) throw new Error('The 3D viewport is unavailable.');
+      const faunaVisible = fauna?.group.visible;
       try {
-        return illustrateView({ renderer, scene, camera, sun, ambient, outline: studyOutline, useSolarLighting });
+        if (subject) {
+          if (fauna) fauna.group.visible = false;
+          scene.add(subject);
+        }
+        return illustrateView({ renderer, scene, camera: cameraView, sun, ambient, outline: studyOutline, useSolarLighting, width, height });
       } finally {
+        if (subject) {
+          scene.remove(subject);
+          if (fauna) fauna.group.visible = faunaVisible;
+        }
         repaint();
       }
     },

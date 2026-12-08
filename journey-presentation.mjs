@@ -1,127 +1,91 @@
 import * as THREE from 'three';
-import { fitOrthographic } from './model-view.mjs';
-import { journeyPeople, journeyPosition } from './journeys.mjs';
+import { journeyPeople } from './journeys.mjs';
+import { organicLoop } from './park-landscape.mjs';
 import { journeyFigure } from './people.mjs';
 
-export const circulationAngle = new THREE.Vector3(-1, .86, 1);
+const ns = 'http://www.w3.org/2000/svg';
 const vector = ({ x, y, z }) => new THREE.Vector3(x, y, z);
+const outline = points => points.map(({ x, z }) => x.toFixed(4) + ',' + z.toFixed(4)).join(' ');
 
-export function circulationBounds(routes) {
-  const points = routes.flatMap(([, route]) => route.points.map(vector));
-  return points.length ? new THREE.Box3().setFromPoints(points).expandByVector(new THREE.Vector3(38, 24, 38)) : null;
+function svg(tag, attributes, text) {
+  const node = document.createElementNS(ns, tag);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  if (text) node.textContent = text;
+  return node;
 }
 
-function stroke(group, points, radius, color, order) {
-  const paint = new THREE.MeshBasicMaterial({ color, depthTest: false, depthWrite: false });
-  const spans = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 6, 1, true), paint, points.length - 1);
-  const joins = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 7, 5), paint.clone(), points.length);
-  const matrix = new THREE.Matrix4(), rotation = new THREE.Quaternion();
-  const scale = new THREE.Vector3(), delta = new THREE.Vector3(), midpoint = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-  for (const [i, a] of points.entries()) {
-    joins.setMatrixAt(i, matrix.makeScale(radius, radius, radius).setPosition(a));
-    if (i === points.length - 1) continue;
-    const b = points[i + 1], length = delta.subVectors(b, a).length();
-    rotation.setFromUnitVectors(up, delta.multiplyScalar(1 / length));
-    midpoint.copy(a).lerp(b, .5);
-    spans.setMatrixAt(i, matrix.compose(midpoint, rotation, scale.set(radius, length, radius)));
-  }
-  for (const mesh of [spans, joins]) {
-    mesh.userData.journeyInk = true;
-    mesh.renderOrder = order;
-    group.add(mesh);
-  }
+export function focusPlanBounds(ring) {
+  const xs = ring.map(point => point.x), zs = ring.map(point => point.z);
+  const x = (Math.min(...xs) + Math.max(...xs)) / 2, z = (Math.min(...zs) + Math.max(...zs)) / 2;
+  const outer = Math.max(...ring.map(point => Math.hypot(point.x - x, point.z - z)));
+  const radius = outer + Math.max(3, outer * .09);
+  return [x - radius, z - radius, 2 * radius, 2 * radius];
 }
 
-export function drawCirculation(group, routes, moments, person) {
-  const bounds = circulationBounds(routes);
-  if (!bounds) return;
-  const { x, z } = bounds.getSize(new THREE.Vector3());
-  const unit = Math.max(.9, Math.min(11, Math.hypot(x, z) / 100));
-  const draw = routes.map(([id, route]) => ({
-    points: route.points.map(point => vector(point).add(new THREE.Vector3(0, .45, 0))),
-    color: journeyPeople[id].color, width: unit * (routes.length === 1 ? .68 : { family: .67, elder: .47, solo: .26 }[id]),
-  }));
-  for (const { points, width } of draw) stroke(group, points, width + unit * .15, '#fff9ec', 5);
-  for (const [i, { points, color, width }] of draw.entries()) stroke(group, points, width, color, 6 + i);
+export function areaCirculation(area, routes, selected, highlight) {
+  const layer = svg('g', { 'data-layer': 'journeys', 'pointer-events': 'none' });
+  if (!area) return layer;
+  const shape = outline(area.ring), clip = svg('clipPath', { id: 'journey-focus-clip' });
+  clip.append(svg('polygon', { points: shape, 'clip-rule': 'evenodd' }));
+  const defs = svg('defs', {});
+  defs.append(clip);
+  const shown = svg('g', { 'clip-path': 'url(#journey-focus-clip)' });
+  layer.append(defs, shown);
+  layer.append(svg('polygon', { points: shape, 'stroke-width': 1.3, fill: 'none', stroke: '#9b8f9e',
+    'stroke-dasharray': '3 4', 'vector-effect': 'non-scaling-stroke', 'data-journey-area': area.id }));
 
-  const eye = circulationAngle.clone().normalize();
-  const right = new THREE.Vector3(0, 1, 0).cross(eye).normalize();
-  const up = new THREE.Vector3().crossVectors(eye, right);
-  const positioned = [];
-  for (const [i, { point }] of moments.entries()) {
-    const canvas = Object.assign(document.createElement('canvas'), { width: 64, height: 64 });
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#fff9ec';
-    ctx.beginPath(); ctx.arc(32, 32, 30, 0, 2 * Math.PI); ctx.fill();
-    ctx.fillStyle = journeyPeople[person].color;
-    ctx.beginPath(); ctx.arc(32, 32, 25, 0, 2 * Math.PI); ctx.fill();
-    ctx.fillStyle = '#fff'; ctx.font = 'bold 28px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(String(i + 1), 32, 32);
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    const pin = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false, depthWrite: false }));
-    pin.renderOrder = 12;
-    const origin = vector(point);
-    const center = origin.clone().addScaledVector(up, unit * 1.8);
-    const offset = [0, -1, 1, -2, 2].find(step => positioned.every(previous => {
-      const delta = center.clone().addScaledVector(right, step * unit * 3.45).sub(previous);
-      return Math.hypot(delta.dot(right), delta.dot(up)) >= unit * 3.25;
-    })) ?? 0;
-    pin.position.copy(center).addScaledVector(right, offset * unit * 3.45);
-    positioned.push(pin.position);
-    if (offset) {
-      const leader = new THREE.Line(new THREE.BufferGeometry().setFromPoints([origin, pin.position]),
-        new THREE.LineBasicMaterial({ color: '#fff9ec', depthTest: false, depthWrite: false }));
-      leader.renderOrder = 10;
-      group.add(leader);
+  const [, , w, h] = focusPlanBounds(area.ring);
+  const symbolUnit = Math.max(.35, Math.min(w, h) / 75);
+  const pauseLayer = svg('g', { 'data-journey-pauses': '' }), lines = svg('g', { 'data-journey-lines': '' });
+  shown.append(pauseLayer, lines);
+  for (const [id, route] of routes) for (const [index, pause] of route.moments.entries()) {
+    if (!pause.seconds) continue;
+    const active = id === selected && index === highlight;
+    const { point, seconds, angle } = pause;
+    const radius = symbolUnit * (2.6 + Math.sqrt(seconds) * .34);
+    const blob = organicLoop(point.x, point.z, radius, 1.36, angle, .16)
+      .map(([x, z]) => x.toFixed(4) + ',' + z.toFixed(4)).join(' ');
+    pauseLayer.append(svg('polygon', {
+      points: blob, fill: journeyPeople[id].color, 'fill-opacity': active ? .43 : .25,
+      stroke: active ? journeyPeople[id].color : 'none', 'stroke-width': 1.15, 'vector-effect': 'non-scaling-stroke',
+      'data-journey-stop': id, 'data-stop-index': index,
+    }));
+  }
+  const widths = { family: 10, elder: 7, solo: 4 };
+  function addLine(points, stroke, width, attributes = {}) {
+    lines.append(svg('polyline', { points, fill: 'none', stroke, 'stroke-width': width,
+      'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke', ...attributes }));
+  }
+  for (const [id, route] of routes) addLine(outline(route.points), '#fff', (routes.length === 1 ? 6 : widths[id]) + 1.7);
+  for (const [id, route] of routes) addLine(outline(route.points), journeyPeople[id].color, routes.length === 1 ? 6 : widths[id],
+    { 'data-journey-focus-route': id });
+  for (const [id, route] of routes) if (id === selected) {
+    for (const [i, moment] of route.moments.entries()) {
+      const { x, z } = moment.point;
+      const size = symbolUnit * 1.55;
+      if (!moment.seconds && highlight === i) shown.append(svg('circle', { cx: x, cy: z, r: size, fill: '#fff',
+        stroke: journeyPeople[id].color, 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke' }));
+      shown.append(svg('text', { x: x - Math.sin(moment.angle) * size * 1.5, y: z + Math.cos(moment.angle) * size * 1.5,
+        fill: journeyPeople[id].color, stroke: '#fff', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke',
+        'paint-order': 'stroke', 'text-anchor': 'middle', 'dominant-baseline': 'central', 'font-family': 'system-ui',
+        'font-weight': 750, 'font-size': size, 'data-journey-moment-pin': i }, String(i + 1)));
     }
-    pin.scale.setScalar(unit * 3);
-    group.add(pin);
   }
+  return layer;
 }
 
-const stopsByPerson = {
-  family: ['Leave home', 'Recreation and family time', 'Finish an errand'],
-  elder: ['Begin the familiar walk', 'Rest along the way', 'Return home'],
-  solo: ['Arrive on the network', 'Pause to explore', 'Discover the next venue'],
-};
-
-export function journeyMoments(route, person) {
-  if (!route) return [];
-  const first = route.legs[0], last = route.legs.at(-1);
-  const pause = route.timeline.find(phase => phase.activity === journeyPeople[person].stop.activity);
-  const stops = [
-    [0, first.from],
-    ...(pause ? [[(pause.start + pause.end) / 2 / route.seconds, first.to]] : []),
-    [1, last.to],
-  ];
-  return stops.map(([fraction, location]) => {
-    const point = journeyPosition(route, fraction);
-    const beforeTime = fraction === 0 || fraction === 1 ? fraction * route.seconds : pause.start;
-    const ahead = fraction === 0 ? journeyPosition(route, Math.min(1, 14 / route.seconds)) : point;
-    const before = journeyPosition(route, Math.max(0, (beforeTime - 14) / route.seconds));
-    const heading = Math.hypot(ahead.x - before.x, ahead.z - before.z) > 2
-      ? Math.atan2(ahead.z - before.z, ahead.x - before.x) : point.angle;
-    const title = stopsByPerson[person][fraction === 0 ? 0 : fraction === 1 ? 2 : 1];
-    return { point, heading, title, location, fraction };
-  });
-}
-
-export function perspectiveMoment(viewport, moment, person, width = 880, height = 495) {
-  const indoors = /\binterior\b/i.test(moment.location);
-  const camera = new THREE.PerspectiveCamera(indoors ? 64 : 58, width / height, .24, 4600);
-  const { point, heading, fraction } = moment;
-  const direction = new THREE.Vector3(Math.cos(heading), 0, Math.sin(heading));
+export function perspectiveMoment(viewport, pause, person, width = 880, height = 495) {
+  const camera = new THREE.PerspectiveCamera(58, width / height, .24, 4600);
+  const { point, angle } = pause;
+  const direction = new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle));
   const side = new THREE.Vector3(-direction.z, 0, direction.x);
   const target = vector(point);
-  camera.position.copy(target).addScaledVector(direction, indoors ? -5.2 : -6.6).addScaledVector(side, fraction === 1 ? 1.45 : -1.25);
-  camera.position.y += 1.7;
-  camera.lookAt(target.clone().addScaledVector(direction, 9).addScaledVector(side, fraction === 1 ? -2 : 1.4)
-    .add(new THREE.Vector3(0, indoors ? 2.4 : -.8, 0)));
+  camera.position.copy(target).addScaledVector(direction, -5.1).addScaledVector(side, -1.15).y += 1.62;
+  camera.lookAt(target.clone().addScaledVector(direction, 8).addScaledVector(side, .9).add(new THREE.Vector3(0, .18, 0)));
   const figure = journeyFigure(person);
   figure.position.copy(target);
-  figure.rotation.y = -heading;
-  return viewport.captureJourney(camera, width, height, { subject: figure });
+  figure.rotation.y = -angle;
+  return viewport.illustration({ cameraView: camera, width, height, subject: figure });
 }
 
 function fitText(ctx, text, width) {
@@ -130,46 +94,82 @@ function fitText(ctx, text, width) {
   return text + '…';
 }
 
-export function journeyBoard(viewport, routes, person, frames, bounds) {
-  const canvas = Object.assign(document.createElement('canvas'), { width: 1800, height: 1370 });
-  const ctx = canvas.getContext('2d');
-  const profile = journeyPeople[person];
-  const left = 52, width = canvas.width - 2 * left, axonY = 169, axonHeight = 704;
-  ctx.fillStyle = '#f8f5f0'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = '#633b59'; ctx.font = '600 22px system-ui';
-  ctx.fillText('WEST VILLAGE  /  CIRCULATION STUDY', left, 55);
-  ctx.font = '600 54px Georgia'; ctx.fillStyle = '#30252c'; ctx.fillText(profile.label, left, 121);
-  ctx.font = '600 23px system-ui'; ctx.fillText(profile.convergence, 1210, 88);
-  ctx.font = '20px system-ui'; ctx.fillText(profile.preference, 1210, 121);
+async function planImage(plan, area, width, height) {
+  const copy = svg('svg', { width, height, viewBox: focusPlanBounds(area.ring).join(' '), 'font-family': 'system-ui' });
+  copy.append(...[...plan.children].filter(node => !node.hasAttribute('data-journey-area-draft')).map(node => node.cloneNode(true)));
+  const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(copy)], { type: 'image/svg+xml' }));
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    return image;
+  } finally { URL.revokeObjectURL(url); }
+}
 
-  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, .01, 12000);
-  fitOrthographic(camera, bounds, circulationAngle, width / axonHeight);
-  ctx.drawImage(viewport.captureJourney(camera, width, axonHeight, { diagram: true }), left, axonY);
-  ctx.font = '600 22px system-ui';
+function wrappedText(ctx, text, width, x, y, leading) {
+  let line = '';
+  for (const word of text.split(' ')) {
+    const next = line ? line + ' ' + word : word;
+    if (line && ctx.measureText(next).width > width) {
+      ctx.fillText(line, x, y);
+      line = word;
+      y += leading;
+    } else line = next;
+  }
+  if (line) ctx.fillText(line, x, y);
+  return y;
+}
+
+export async function journeyBoard(plan, area, person, routes, frames) {
+  const canvas = Object.assign(document.createElement('canvas'), { width: 1920, height: 1080 });
+  const ctx = canvas.getContext('2d'), profile = journeyPeople[person];
+  const left = 78, right = 1030, mapSize = 705, mapX = 146, mapY = 289;
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#705873'; ctx.font = '700 22px system-ui'; ctx.fillText('JOURNEYS', left, 74);
+  ctx.font = '600 75px Georgia'; ctx.fillStyle = '#2e2530'; ctx.fillText(profile.label, left, 153);
+  ctx.font = '600 26px system-ui'; ctx.fillStyle = '#624d66';
+  ctx.fillText(fitText(ctx, profile.convergence + ' · ' + area.name, 860), left, 196);
+  ctx.font = '22px system-ui'; ctx.fillStyle = '#2e2530';
+  wrappedText(ctx, profile.description, 825, left, 231, 29);
+
+  const local = await planImage(plan, area, mapSize, mapSize);
+  ctx.save();
+  ctx.beginPath(); ctx.arc(mapX + mapSize / 2, mapY + mapSize / 2, mapSize / 2, 0, 2 * Math.PI); ctx.clip();
+  ctx.drawImage(local, mapX, mapY);
+  ctx.restore();
+  ctx.beginPath(); ctx.arc(mapX + mapSize / 2, mapY + mapSize / 2, mapSize / 2, 0, 2 * Math.PI);
+  ctx.strokeStyle = '#bbb1c0'; ctx.lineWidth = 1.7; ctx.stroke();
+
+  ctx.font = '600 19px system-ui';
   let x = left;
   for (const [id] of routes) {
-    const { color, label, convergence } = journeyPeople[id];
-    ctx.fillStyle = color; ctx.fillRect(x, 904, 35, 6);
-    ctx.fillStyle = '#30252c';
-    const text = `${label} · ${convergence.toLowerCase()}`;
-    ctx.fillText(text, x + 49, 915);
-    x += ctx.measureText(text).width + 100;
+    const { color, label } = journeyPeople[id];
+    ctx.fillStyle = color; ctx.fillRect(x, 1026, 29, 5);
+    ctx.fillStyle = '#30252c'; ctx.fillText(label, x + 38, 1036);
+    x += ctx.measureText(label).width + 73;
   }
+  ctx.globalAlpha = .25; ctx.fillStyle = profile.color;
+  ctx.beginPath(); ctx.ellipse(x + 14, 1029, 14, 8, 0, 0, 2 * Math.PI); ctx.fill();
+  ctx.globalAlpha = 1; ctx.fillStyle = '#30252c'; ctx.fillText('Pause area', x + 36, 1036);
+  if (!frames.length) return canvas;
 
-  const gap = 20, cardWidth = (width - (frames.length - 1) * gap) / frames.length;
-  const imageHeight = 297, imageY = 952;
+  ctx.strokeStyle = '#e5dfe5'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(987, 56); ctx.lineTo(987, 1025); ctx.stroke();
+  ctx.fillStyle = '#624d66'; ctx.font = '600 29px system-ui';
+  ctx.fillText('Perspective moments', right, 78);
+  const imageX = 1303, imageW = 554, imageH = 271;
   for (const [i, { image, moment }] of frames.entries()) {
-    x = left + i * (cardWidth + gap);
-    const crop = Math.min(image.height, image.width / cardWidth * imageHeight);
-    const cropWidth = crop / imageHeight * cardWidth;
-    ctx.drawImage(image, (image.width - cropWidth) / 2, (image.height - crop) / 2, cropWidth, crop, x, imageY, cardWidth, imageHeight);
+    const y = 111 + 306 * i;
+    const crop = Math.min(image.height, image.width / imageW * imageH), cropWidth = crop / imageH * imageW;
+    ctx.drawImage(image, (image.width - cropWidth) / 2, (image.height - crop) / 2, cropWidth, crop, imageX, y, imageW, imageH);
     ctx.fillStyle = profile.color;
-    ctx.beginPath(); ctx.arc(x + 15, 1281, 15, 0, 2 * Math.PI); ctx.fill();
-    ctx.fillStyle = '#fff'; ctx.font = '600 17px system-ui'; ctx.textAlign = 'center'; ctx.fillText(String(i + 1), x + 15, 1287); ctx.textAlign = 'left';
-    ctx.fillStyle = '#30252c'; ctx.font = '600 27px system-ui';
-    ctx.fillText(fitText(ctx, moment.title, cardWidth - 41), x + 39, 1290);
-    ctx.font = '20px system-ui'; ctx.fillStyle = '#544752';
-    ctx.fillText(fitText(ctx, moment.location, cardWidth), x, 1330);
+    ctx.beginPath(); ctx.arc(right + 16, y + 89, 16, 0, 2 * Math.PI); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = '600 19px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText(String(i + 1), right + 16, y + 96); ctx.textAlign = 'left';
+    ctx.fillStyle = '#30252c'; ctx.font = '600 28px system-ui';
+    const after = wrappedText(ctx, moment.activity, 235, right, y + 136, 32);
+    ctx.font = '20px system-ui'; ctx.fillStyle = '#645565';
+    ctx.fillText(moment.seconds ? moment.seconds + ' s pause' : 'Walking moment', right, after + 34);
   }
   return canvas;
 }

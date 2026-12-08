@@ -8,9 +8,8 @@ import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
 import { podiumGlazingSurface, podiumKinds, podiumPostSurface, storeySlabMesh } from './tectonics.mjs';
 import { deckGroundMask, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
-import { inJourneyArea, journeyAreaRing, journeyAreaRoutes, journeyPathLabels, journeyPeople, journeyPosition, journeySettings, mapJourneys, nearestJourneyNode, studyJourney } from './journeys.mjs';
-import { circulationAngle, circulationBounds, drawCirculation, journeyBoard, journeyMoments, perspectiveMoment } from './journey-presentation.mjs';
-import { journeyFigure } from './people.mjs';
+import { journeyAreaRing, journeyPathLabels, journeyPeople, journeySettings, journeysInArea, mapJourneys } from './journeys.mjs';
+import { areaCirculation, focusPlanBounds, journeyBoard, perspectiveMoment } from './journey-presentation.mjs';
 import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
 import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
 import { physicalDimensions, physicalSettings, physicalStl, preparePhysicalModel } from './physical-model.mjs';
@@ -1946,6 +1945,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   }
 
   function draw() {
+    if (journeysActive()) { drawJourneys(); return; }
+    map.removeAttribute('data-drawing');
     const svgGroup = (name, attrs) => {
       if (!drawingLayer(name)) return null;
       const node = svg('g', { 'data-layer': name, ...attrs });
@@ -2170,283 +2171,204 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     if (mode === 'building') drawBuildingSite();
     if (physicalActive()) drawPhysicalCrop();
-    if (journeysActive()) drawJourneys();
   }
 
-  const journeyFields = ['journey-start', 'journey-stop', 'journey-end'];
-  let journeyNetwork, journeyCache = '', journeyRoutes = {}, journeyMarker, journeyFrame = 0;
-  let circlingJourney = false, journeyDraft = null, focusRoutes = {};
-  let journeyFrames = new WeakMap(), journeyRenderRequest = 0;
-  const areaNodes = new WeakMap();
+  let journeyNetwork, studyArea, journeyRoutes = {}, journeyContext;
+  let circlingJourney = false, journeyDraft = null, activeJourneyPause = null;
+  let journeyFrames = new WeakMap(), unavailableJourneyRenders = new WeakSet(), journeyRenderRequest = 0, journeySceneJob;
   const journeysActive = () => mode === 'development' && tool === 'journeys';
   const activeJourneyArea = () => state.journeys.areas.find(area => area.id === state.journeys.focus);
-
-  function journeyAreaNode(area) {
-    if (areaNodes.has(area)) return areaNodes.get(area);
-    const xs = area.ring.map(point => point.x), zs = area.ring.map(point => point.z);
-    const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...zs), bottom = Math.max(...zs);
-    const x = (left + right) / 2, z = (top + bottom) / 2;
-    let anchor = null, best = Infinity;
-    for (const node of journeyNetwork) {
-      if (!node.main || !node.edges.size || node.x < left || node.x > right || node.z < top || node.z > bottom) continue;
-      const distance = (node.x - x) ** 2 + (node.z - z) ** 2;
-      if (distance >= best || !inJourneyArea(node, area.ring)) continue;
-      best = distance;
-      anchor = { x: node.x, y: node.y, z: node.z, id: area.id, label: area.name };
-    }
-    // A focus area can cross the middle of a network segment without enclosing a junction.
-    if (!anchor) for (const [index, node] of journeyNetwork.entries()) {
-      if (!node.main) continue;
-      for (const end of node.edges.keys()) {
-        if (end <= index) continue;
-        const other = journeyNetwork[end];
-        if (Math.max(node.x, other.x) < left || Math.min(node.x, other.x) > right
-          || Math.max(node.z, other.z) < top || Math.min(node.z, other.z) > bottom) continue;
-        for (const [a, b] of journeyAreaRoutes({ points: [node, other] }, area.ring).tracks) {
-          const point = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 };
-          const distance = (point.x - x) ** 2 + (point.z - z) ** 2;
-          if (distance >= best) continue;
-          best = distance;
-          const approach = Math.hypot(point.x - node.x, point.z - node.z) <= Math.hypot(point.x - other.x, point.z - other.z) ? node : other;
-          anchor = { ...point, id: area.id, label: area.name, approach: [{ x: approach.x, y: approach.y, z: approach.z }, point] };
-        }
-      }
-    }
-    areaNodes.set(area, anchor);
-    return anchor;
-  }
-
-  function journeyTargets() {
-    const targets = [...cells.values()].map(cell => ({ id: cell.id, ...cell.center, use: cellUse(cell.id),
-      label: cell.label + ' · ' + (displayedParks.has(cell.id) ? 'Landscaping' : parcelUses[cellUse(cell.id)][0]),
-      green: displayedParks.has(cell.id) || cellUse(cell.id) === 'public' }));
-    for (const [id, config] of Object.entries(state.placed)) {
-      const building = placementFor(id, config);
-      targets.unshift({ id: 'building:' + id, ...building.entrance, kind: config.kind, use: 'amenities', label: building.label,
-        approach: landmarkApproach(building) });
-    }
-    if (casinoVisible()) targets.unshift({ id: 'casino:concept', ...casino.lower.at(-1), kind: 'casino', use: 'amenities',
-      label: 'Casino and cultural centre · Interior', approach: casino.approach });
-    const active = journeyNetwork.filter(node => node.main && node.tier === 'high');
-    const edge = (side, compare) => {
-      const node = active.reduce((best, item) => !best || compare(item, best) ? item : best, null);
-      if (node) targets.unshift({ ...node, id: `entry:${side}`, label: `${side} network entrance` });
-    };
-    edge('West', (a, b) => a.x < b.x);
-    edge('East', (a, b) => a.x > b.x);
-    return [...state.journeys.areas.map(journeyAreaNode).filter(Boolean), ...targets];
-  }
-
-  function suggestedStops(person, targets) {
-    const byDistance = (test, point, minimum = 0) => targets.filter(target => test(target) && meters(point, target) >= minimum)
-      .sort((a, b) => meters(point, a) - meters(point, b))[0];
-    if (person === 'solo') {
-      const place = targets.find(target => target.kind === 'casino') ?? byDistance(p => ['amenities', 'commercial'].includes(p.use), { x: -210, z: 80 });
-      const entry = targets.find(target => target.id === 'entry:East');
-      if (!place) return [entry];
-      const nearby = targets.filter(p => ['amenities', 'commercial'].includes(p.use) && meters(place, p) >= 45
-        && !(place.id === 'casino:concept' && casino.cells.includes(p.id))).sort((a, b) => meters(place, a) - meters(place, b));
-      const secondary = nearby.filter(p => meters(place, p) <= 175
-        && journeyNetwork[nearestJourneyNode(journeyNetwork, p.approach?.[0] ?? p)]?.tier === 'moderate');
-      const discovery = secondary.find(p => p.use === 'amenities') ?? secondary[0] ?? nearby[0];
-      return [entry ?? place, place, discovery];
-    }
-    const home = byDistance(p => p.use === 'residential', person === 'family' ? { x: -365, z: 85 } : { x: -245, z: 20 });
-    const park = home && byDistance(p => p.green, home, person === 'elder' ? 20 : 45);
-    const errand = home && byDistance(p => p.use === 'commercial', park ?? home, 25);
-    return [home, park, person === 'elder' ? home : errand ?? home];
-  }
+  const drawingJourneyArea = () => circlingJourney || Boolean(journeyDraft);
+  const shownJourneys = () => Object.entries(journeyRoutes).filter(([person, route]) => route && (state.journeys.compare || person === state.journeys.person));
 
   function updateJourneys() {
     if (!journeysActive()) return;
-    journeyNetwork ??= mapJourneys(decks, (partition.roamingTracks ?? []).map(track => track.map(([x, z]) => [x, samplePath(x, z, 0), z])), sample);
-    const targets = journeyTargets(), byId = new Map(targets.map(target => [target.id, target]));
-    const statePerson = state.journeys.person;
-    const chosen = Object.fromEntries(Object.keys(journeyPeople).map(person => {
-      const suggested = suggestedStops(person, targets);
-      return [person, suggested.map((stop, i) => byId.get(state.journeys.stops[person][i]) ?? stop).filter(Boolean)];
-    }));
-    const key = JSON.stringify(Object.values(chosen).map(stops => stops.map(({ id, x, z, approach }) => [id, x, z, approach])));
-    if (key !== journeyCache) {
-      journeyCache = key;
-      journeyRoutes = Object.fromEntries(Object.entries(chosen).map(([person, stops]) => [person, studyJourney(journeyNetwork, stops, person)]));
+    const focus = activeJourneyArea();
+    if (focus !== studyArea) {
+      studyArea = focus;
+      activeJourneyPause = null;
+      if (focus) {
+        journeyNetwork ??= mapJourneys(decks, (partition.roamingTracks ?? []).map(track => track.map(([x, z]) => [x, samplePath(x, z, 0), z])), sample);
+        journeyRoutes = journeysInArea(journeyNetwork, focus.ring);
+      } else journeyRoutes = {};
     }
-    const profile = journeyPeople[statePerson];
-    for (const item of $('journey-people').children) item.setAttribute('aria-pressed', item.dataset.person === statePerson);
-    const labels = targets.map(({ id, label }) => [id, label]);
-    for (const [i, id] of journeyFields.entries()) {
-      options($(id), labels, 'Suggested stop');
-      $(id).value = chosen[statePerson][i]?.id ?? '';
-    }
+
+    const person = state.journeys.person, profile = journeyPeople[person], route = journeyRoutes[person];
+    for (const item of $('journey-people').children) item.setAttribute('aria-pressed', item.dataset.person === person);
     $('journey-compare').checked = state.journeys.compare;
+    $('journey-title').textContent = profile.label;
     $('journey-convergence').textContent = profile.convergence;
     $('journey-description').textContent = profile.description;
     $('journey-preference').textContent = profile.preference;
-    const route = journeyRoutes[statePerson];
-    $('journey-summary').textContent = route ? `${Math.round(route.distance)} m · ${route.minutes.toFixed(1)} min estimated · ${Math.round(route.climb)} m ascent · ${Math.round(route.steep)} m on steeper segments`
-      : 'These stops do not connect on the mapped network. Choose a different stop.';
+    $('journey-summary').textContent = route
+      ? [Math.round(route.distance) + ' m of walking', (route.walkSeconds / 60).toFixed(1) + ' min walking', route.dwell + ' s pausing'].join(' · ')
+      : focus ? 'No walkable network crosses this focus area.' : '';
     const mapped = Object.values(route?.pathDistances ?? {}).reduce((sum, length) => sum + length, 0);
     $('journey-path-use').hidden = !mapped;
     if (mapped) {
-      const shares = Object.entries(journeyPathLabels).map(([tier, label]) => `${label} ${Math.round(route.pathDistances[tier] / mapped * 100)}%`);
-      if (route.surveyed && profile.groundCost) shares.push(`${Math.round(route.nearGround / route.surveyed * 100)}% within 1 m of terrain where surveyed`);
+      const shares = Object.entries(journeyPathLabels).map(([tier, label]) => label + ' ' + Math.round(route.pathDistances[tier] / mapped * 100) + '%');
+      if (route.surveyed && profile.groundCost) shares.push(Math.round(route.nearGround / route.surveyed * 100) + '% within 1 m of terrain where surveyed');
       $('journey-path-use').textContent = ['Mapped path mix', ...shares].join(' · ');
     }
-    $('journey-legs').replaceChildren(...(route?.legs ?? []).map(leg => Object.assign(document.createElement('li'), {
-      textContent: `${leg.from} → ${leg.to} · ${Math.round(leg.length)} m`,
-    })));
-    $('journey-play').disabled = $('journey-frame').disabled = $('journey-progress').disabled = !route;
-    updateFocusArea();
-    updateJourneyScene();
+    options($('journey-focus'), state.journeys.areas.map(area => [area.id, area.name]), 'Choose a focus area');
+    $('journey-focus').value = focus?.id ?? '';
+    $('journey-area-actions').hidden = !focus;
+    $('journey-area-routes').replaceChildren(...Object.entries(journeyPeople).map(([id, style]) => {
+      const item = document.createElement('li'), line = document.createElement('i');
+      line.style.setProperty('--route-color', style.color);
+      line.setAttribute('aria-hidden', 'true');
+      const name = Object.assign(document.createElement('span'), { textContent: style.label });
+      const length = Object.assign(document.createElement('span'), { textContent: Math.round(journeyRoutes[id]?.distance ?? 0) + ' m' });
+      item.append(line, name, length);
+      return item;
+    }));
+    updateJourneyFocusControls();
     updateJourneyPresentation();
   }
 
-  const shownJourneys = () => Object.entries(journeyRoutes).filter(([person, route]) => route && (state.journeys.compare || person === state.journeys.person));
+  function updateJourneyFocusControls() {
+    const focus = activeJourneyArea();
+    $('journey-frame-area').disabled = !focus;
+    $('journey-focus-status').textContent = circlingJourney ? 'Drag a loop around the mapped paths.' : journeyDraft ? 'Name the outlined area to save it.'
+      : !focus ? 'Circle part of the network to study.' : '';
+    const selecting = drawingJourneyArea() || !focus;
+    const route = journeyRoutes[state.journeys.person];
+    $('journey-sheet').toggleAttribute('data-selecting', selecting);
+    $('journey-fullscreen').disabled = selecting;
+    $('journey-board').disabled = selecting || !(journeyFrames.has(route) || unavailableJourneyRenders.has(route));
+  }
 
-  function updateJourneyPresentation(ready = view === '3d' && Boolean(currentGroup) && !pendingScene) {
+  function layoutJourneys() {
+    const active = journeysActive(), stage = $('plan-stage');
+    $('journey-page').hidden = !active;
+    $('plan-workspace').hidden = active;
+    document.body.classList.toggle('journey-layout', active);
+    if (active && stage.parentNode !== $('journey-map-slot')) $('journey-map-slot').append(stage);
+    if (!active && stage.parentNode === $('journey-map-slot')) $('view-notice').after(stage);
+  }
+
+  function updateJourneyPresentation() {
     const request = ++journeyRenderRequest;
     const active = journeysActive();
-    $('journey-diagram-bar').hidden = $('journey-presentation').hidden = !active;
-    if (!active) return;
-    $('journey-diagram-heading').textContent = view === '3d' ? 'Circulation axonometric' : 'Circulation plan';
+    $('journey-diagram-bar').hidden = !active;
+    $('readout').hidden = active;
+    $('model-view').hidden = active || mode === 'drawing';
+    const focus = activeJourneyArea();
+    $('journey-presentation').hidden = !active || !focus;
+    if (!active || !focus) {
+      $('journey-focus-name').textContent = '';
+      $('journey-diagram-legend').replaceChildren();
+      $('journey-moments').replaceChildren();
+      $('journey-board').disabled = true;
+      return;
+    }
     const person = state.journeys.person, profile = journeyPeople[person], route = journeyRoutes[person];
-    const routes = shownJourneys(), moments = journeyMoments(route, person);
-    const legend = routes.map(([id]) => {
+    const routes = shownJourneys();
+    const legendItem = (label, color, pause = false) => {
       const item = document.createElement('li'), swatch = document.createElement('i');
-      swatch.style.setProperty('--route-color', journeyPeople[id].color);
-      item.append(swatch, `${journeyPeople[id].label} · ${journeyPeople[id].convergence.toLowerCase()}`);
+      swatch.style.setProperty('--route-color', color);
+      if (pause) swatch.className = 'journey-pause-swatch';
+      item.append(swatch, label);
       return item;
-    });
-    $('journey-diagram-legend').replaceChildren(...legend);
-    $('journey-axon').disabled = !routes.length;
-    $('journey-moments-person').textContent = `${profile.label} · ${profile.convergence.toLowerCase()}`;
+    };
+    $('journey-focus-name').textContent = focus.name;
+    $('journey-diagram-legend').replaceChildren(...routes.map(([id]) => legendItem(journeyPeople[id].label, journeyPeople[id].color)));
+    if (routes.length) $('journey-diagram-legend').append(legendItem('Pause area', profile.color, true));
     const frames = journeyFrames.get(route);
-    const containers = moments.map((moment, i) => {
+    const containers = (route?.moments ?? []).map((moment, i) => {
       const button = document.createElement('button'), image = document.createElement('span'), caption = document.createElement('span');
-      const badge = document.createElement('b'), heading = document.createElement('strong'), place = document.createElement('small');
+      const badge = document.createElement('b'), title = document.createElement('strong'), duration = document.createElement('small');
       button.type = 'button';
-      button.dataset.progress = String(moment.fraction * 100);
+      button.setAttribute('aria-pressed', String(i === activeJourneyPause));
       button.style.setProperty('--route-color', profile.color);
       image.className = 'journey-moment-image';
       if (frames) image.append(frames[i].image);
       caption.className = 'journey-moment-caption';
       badge.textContent = String(i + 1);
-      heading.textContent = moment.title;
-      place.textContent = moment.location;
-      caption.append(badge, heading, place);
+      title.textContent = moment.activity;
+      duration.textContent = moment.seconds ? moment.seconds + ' s pause' : 'Walking moment';
+      caption.append(badge, title, duration);
       button.append(image, caption);
       button.addEventListener('click', () => {
-        stopJourney();
-        state.journeys.progress = moment.fraction * 100;
-        placeJourneyMarker();
-        stash();
+        activeJourneyPause = activeJourneyPause === i ? null : i;
+        for (const [index, card] of [...$('journey-moments').children].entries()) card.setAttribute('aria-pressed', String(index === activeJourneyPause));
+        map.querySelector('[data-layer="journeys"]')?.replaceWith(areaCirculation(focus, shownJourneys(), person, activeJourneyPause));
       });
       return { button, image };
     });
     $('journey-moments').replaceChildren(...containers.map(({ button }) => button));
-    placeJourneyMarker();
-    $('journey-board').disabled = !frames || !routes.length;
     const status = $('journey-render-status');
-    status.textContent = frames || !route ? '' : view === '3d' ? 'Rendering perspectives…' : 'Frame the axonometric to render these views.';
-    if (!frames && route && ready) void renderMoments();
+    status.textContent = frames ? '' : route ? 'Rendering local perspectives…' : 'Circle an area that crosses the mapped paths to see perspectives.';
+    if (!frames && route) void renderMoments();
 
     async function renderMoments() {
-      const result = [], scene = currentGroup;
+      const result = [];
+      await yieldToBrowser();
+      if (request !== journeyRenderRequest) return;
       try {
-        for (const [i, moment] of moments.entries()) {
+        const viewport = await prepareJourneyViewport();
+        if (!viewport) throw new Error('The 3D viewport is unavailable.');
+        for (const [i, moment] of route.moments.entries()) {
           await yieldToBrowser();
-          if (request !== journeyRenderRequest || scene !== currentGroup || pendingScene || view !== '3d') return;
-          const image = perspectiveMoment(view3D, moment, person);
+          if (request !== journeyRenderRequest) return;
+          const image = await perspectiveMoment(viewport, moment, person);
+          if (request !== journeyRenderRequest) return;
           image.setAttribute('role', 'img');
-          image.setAttribute('aria-label', `Perspective at ${moment.location}`);
+          image.setAttribute('data-style', 'quick-render');
+          image.setAttribute('aria-label', moment.activity + ' in ' + focus.name);
           result.push({ image, moment });
           containers[i].image.append(image);
         }
         journeyFrames.set(route, result);
-        $('journey-board').disabled = false;
+        updateJourneyFocusControls();
         status.textContent = '';
       } catch (error) {
         console.error(error);
-        if (request === journeyRenderRequest) status.textContent = 'The perspectives could not be rendered. Frame the axonometric to retry.';
+        if (request !== journeyRenderRequest) return;
+        status.textContent = 'The perspectives could not be rendered. You can still download the plan.';
+        unavailableJourneyRenders.add(route);
+        updateJourneyFocusControls();
       }
     }
-  }
-
-  function frameJourneyAxon() {
-    const box = circulationBounds(shownJourneys());
-    if (view3D && box) view3D.setView('axo', frame3D, box, circulationAngle);
   }
 
   function drawJourneys() {
-    const layer = svg('g', { 'data-layer': 'journeys', 'pointer-events': 'none' });
-    const focus = activeJourneyArea();
-    const size = 13 / Math.max(.02, map.getScreenCTM()?.a ?? 1);
-    for (const area of state.journeys.areas) {
-      const selected = area === focus;
-      const border = { points: outline(area.ring), 'stroke-width': selected ? 2 : 1.2, stroke: selected ? '#733f67' : '#856a84',
-        fill: '#ffedcc', 'fill-opacity': selected ? .20 : .08, 'stroke-dasharray': '5 4', 'vector-effect': 'non-scaling-stroke',
-        'fill-rule': 'evenodd', 'data-journey-area': area.id };
-      layer.append(svg('polygon', border));
-      const point = area.ring.reduce((best, at) => at.z < best.z ? at : best);
-      layer.append(svg('text', { x: point.x, y: point.z - size * .35, 'font-size': size, fill: '#4a2c43', stroke: '#fff8ed',
-        'stroke-width': 3, 'paint-order': 'stroke', 'vector-effect': 'non-scaling-stroke', 'text-anchor': 'middle', 'font-weight': 650 }, area.name));
-    }
-    for (const [person, route] of shownJourneys()) {
-      const active = person === state.journeys.person;
-      const style = journeyPeople[person];
-      layer.append(svg('polyline', { points: outline(route.points), fill: 'none', stroke: style.color, opacity: focus ? .24 : 1, 'stroke-width': active ? 3.4 : 2.2,
-        'stroke-dasharray': active ? 'none' : '5 3', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke', 'data-journey-route': person }));
-    }
+    const focus = drawingJourneyArea() ? null : activeJourneyArea();
+    map.setAttribute('data-drawing', 'journeys');
+    map.replaceChildren(svg('rect', { x: -10000, y: -10000, width: 20000, height: 20000, fill: '#fff' }));
+    journeyContext ??= meshDrawing(model.objects.filter(object => object.group === 'context'));
+    const base = svg('g', { 'data-layer': 'journey-base', 'pointer-events': 'none' });
     if (focus) {
-      const clip = svg('clipPath', { id: 'journey-focus-clip' });
-      clip.append(svg('polygon', { points: outline(focus.ring), 'clip-rule': 'evenodd' }));
-      const defs = svg('defs');
+      const defs = svg('defs'), clip = svg('clipPath', { id: 'journey-paper-clip' });
+      const [x, y, width, height] = focusPlanBounds(focus.ring);
+      clip.append(svg('circle', { cx: x + width / 2, cy: y + height / 2, r: width / 2 }));
       defs.append(clip);
-      layer.append(defs);
-      const routes = svg('g', { 'clip-path': 'url(#journey-focus-clip)' });
-      const strokes = [];
-      for (const [i, [person, style]] of Object.entries(journeyPeople).entries()) {
-        for (const track of focusRoutes[person]?.tracks ?? []) strokes.push({ person, color: style.color, width: 14 - i * 4, points: outline(track) });
-      }
-      const line = (points, stroke, width, attributes = {}) => svg('polyline', { points, stroke, fill: 'none', 'stroke-width': width,
-        'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke', ...attributes });
-      for (const { points, width } of strokes) routes.append(line(points, '#fff9ec', width + 3));
-      for (const { person, color, width, points } of strokes) routes.append(line(points, color, width, { 'data-journey-focus-route': person }));
-      layer.append(routes);
+      map.append(defs);
+      base.setAttribute('clip-path', 'url(#journey-paper-clip)');
     }
-    if (journeyRoutes[state.journeys.person]) layer.append(svg('circle', { id: 'journey-map-marker', r: focus ? size * .33 : 4.3,
-      fill: journeyPeople[state.journeys.person].color, stroke: 'white', 'stroke-width': 1.2 }));
-    map.append(layer);
+    const path = (d, fill, stroke = 'none', width = .65) => svg('path', { d, fill, stroke, 'stroke-width': width,
+      'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round', 'fill-rule': 'evenodd' });
+    base.append(svg('path', { d: riverBase, fill: '#e5eff0' }), svg('path', { d: journeyContext, fill: '#edebed' }));
+    for (const [id, d] of cellGraphics) base.append(path(d, displayedParks.has(id) || cellUse(id) === 'public' ? '#eef1e8' : '#f5f3f0', '#dfdad7'));
+    const mapTones = { high: ['#e8e6ed', '#bfb9c9'], moderate: ['#f0eef2', '#d5d0d9'], low: ['#fdfcfb', '#ded9da'] };
+    for (const [d, tier] of networkBase) base.append(path(d, ...mapTones[tier]));
+    for (const form of displayed.values()) for (const piece of form) base.append(path(massPath([piece.polygon, ...piece.holes]), '#e6e2e3', '#ae9fa7', .85));
+    for (const [id, config] of Object.entries(state.placed)) {
+      const item = placementFor(id, config);
+      base.append(path(massPath(item.podiumOutline.length ? item.podiumOutline : [item.polygon]), '#e5e2e4', '#a89ca8', .85));
+    }
+    if (casinoVisible()) {
+      for (const wing of casino.wings) base.append(path(ringPath(wing.plan), '#e9e3e6', '#ad9eaa', .85));
+      base.append(path(ringPath(casino.bridgePlan), '#e9e3e6', '#ad9eaa', .85));
+    }
+    map.append(base, areaCirculation(focus, shownJourneys(), state.journeys.person, activeJourneyPause));
     drawJourneyDraft(journeyDraft);
-    placeJourneyMarker();
-  }
-
-  function updateFocusArea() {
-    const focus = activeJourneyArea();
-    options($('journey-focus'), state.journeys.areas.map(area => [area.id, area.name]), 'Whole network');
-    $('journey-focus').value = focus?.id ?? '';
-    $('journey-frame-area').disabled = !focus;
-    $('journey-area-actions').hidden = !focus;
-    $('journey-compare-label').textContent = focus ? 'Show other routes outside the area' : 'Show all three routes';
-    $('journey-area-stop').disabled = !focus || !journeyAreaNode(focus);
-    $('journey-focus-status').textContent = circlingJourney ? 'Drag a loop around the network in Plan.' : journeyDraft ? 'Name the outlined area to save it.'
-      : focus && !journeyAreaNode(focus) ? 'Circle a connected part of the network to use the area as a stop.' : '';
-    focusRoutes = focus ? Object.fromEntries(Object.keys(journeyPeople).map(person => [person, journeyAreaRoutes(journeyRoutes[person], focus.ring)])) : {};
-    $('journey-area-routes').replaceChildren(...Object.entries(journeyPeople).map(([person, style]) => {
-      const item = document.createElement('li'), line = document.createElement('i');
-      line.style.setProperty('--route-color', style.color);
-      line.setAttribute('aria-hidden', 'true');
-      const name = Object.assign(document.createElement('span'), { textContent: style.label });
-      const length = Object.assign(document.createElement('span'), { textContent: `${Math.round(focusRoutes[person]?.distance ?? 0)} m` });
-      item.append(line, name, length);
-      return item;
-    }));
   }
 
   function drawJourneyDraft(points) {
     map.querySelector('[data-journey-area-draft]')?.remove();
     if (!points?.length) return;
-    map.append(svg(points.length > 2 ? 'polygon' : 'polyline', { points: outline(points), fill: '#ffe3a4', 'fill-opacity': .22,
+    map.append(svg(points.length > 2 ? 'polygon' : 'polyline', { points: outline(points), fill: '#e1d0e6', 'fill-opacity': .32,
       stroke: '#683761', 'stroke-width': 2.5, 'stroke-dasharray': '5 3', 'vector-effect': 'non-scaling-stroke',
       'pointer-events': 'none', 'data-journey-area-draft': '' }));
   }
@@ -2457,79 +2379,17 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('journey-circle').setAttribute('aria-pressed', String(enabled));
     $('journey-label-area').hidden = !draft;
     map.toggleAttribute('data-journey-circle', enabled);
-    drawJourneyDraft(draft);
-    if (journeysActive() && journeyNetwork) updateFocusArea();
+    updateJourneyFocusControls();
+    if (journeysActive()) drawJourneys();
     instruction();
   }
 
   function frameJourneyArea() {
     const area = activeJourneyArea();
     if (!area) return;
-    const xs = area.ring.map(point => point.x), zs = area.ring.map(point => point.z);
-    const x = Math.min(...xs), z = Math.min(...zs), width = Math.max(...xs) - x, depth = Math.max(...zs) - z;
-    const pad = Math.max(8, Math.max(width, depth) * .09);
-    setView('plan');
-    frame = [x - pad, z - pad, width + 2 * pad, depth + 2 * pad];
+    frame = focusPlanBounds(area.ring);
     updateFrame();
     draw();
-  }
-
-  function updateJourneyScene() {
-    journeyMarker = null;
-    if (!view3D) return;
-    const group = journeysActive() ? new THREE.Group() : null;
-    if (group) {
-      const person = state.journeys.person, route = journeyRoutes[person];
-      drawCirculation(group, shownJourneys(), journeyMoments(route, person), person);
-      if (route) {
-        const color = journeyPeople[person].color;
-        journeyMarker = journeyFigure(person);
-        journeyMarker.name = 'journey-playhead';
-        const ring = new THREE.Mesh(new THREE.RingGeometry(1.16, 1.38, 24),
-          new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, depthTest: false }));
-        ring.rotation.x = -Math.PI / 2;
-        ring.position.y = .07;
-        ring.renderOrder = 6;
-        journeyMarker.add(ring);
-        group.add(journeyMarker);
-      }
-    }
-    view3D.setJourneyObjects(group);
-    placeJourneyMarker();
-  }
-
-  function placeJourneyMarker() {
-    const progress = state.journeys.progress;
-    $('journey-progress').value = String(Math.round(progress));
-    const route = journeyRoutes[state.journeys.person];
-    const activity = $('journey-activity');
-    activity.hidden = !route || progress === 0;
-    if (!route) return;
-    const point = journeyPosition(route, progress / 100);
-    const phase = progress >= 100 ? 'Journey complete' : point.activity;
-    if (activity.textContent !== phase) activity.textContent = phase;
-    for (const card of $('journey-moments').children) {
-      const highlighted = String(Math.abs(progress - Number(card.dataset.progress)) < .5);
-      if (highlighted !== card.getAttribute('aria-pressed')) card.setAttribute('aria-pressed', highlighted);
-    }
-    const marker = $('journey-map-marker');
-    if (marker) {
-      marker.setAttribute('cx', point.x);
-      marker.setAttribute('cy', point.z);
-      const area = activeJourneyArea();
-      marker.setAttribute('visibility', area && !inJourneyArea(point, area.ring) ? 'hidden' : 'visible');
-    }
-    if (journeyMarker) {
-      journeyMarker.position.set(point.x, point.y + .035, point.z);
-      journeyMarker.rotation.y = -(point.angle ?? 0);
-      view3D.requestRender();
-    }
-  }
-
-  function stopJourney() {
-    cancelAnimationFrame(journeyFrame);
-    journeyFrame = 0;
-    $('journey-play').textContent = 'Play journey';
   }
 
   for (const [person, style] of Object.entries(journeyPeople)) {
@@ -2537,63 +2397,59 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     button.dataset.person = person;
     button.style.borderBottomColor = style.color;
     button.addEventListener('click', () => {
-      stopJourney();
       state.journeys.person = person;
-      state.journeys.progress = 0;
+      activeJourneyPause = null;
       updateJourneys();
       draw();
       stash();
     });
     $('journey-people').append(button);
   }
-  journeyFields.forEach((id, i) => $(id).addEventListener('change', event => {
-    stopJourney();
-    state.journeys.stops[state.journeys.person][i] = event.target.value;
-    state.journeys.progress = 0;
-    updateJourneys();
-    draw();
-    stash();
-  }));
   $('journey-compare').addEventListener('change', event => {
     state.journeys.compare = event.target.checked;
-    updateJourneyScene();
     updateJourneyPresentation();
     draw();
     stash();
   });
-  $('journey-axon').addEventListener('click', () => {
-    if (view !== '3d' || !currentGroup) setView('3d');
-    else { frameJourneyAxon(); updateJourneyPresentation(); }
-  });
   $('journey-board').addEventListener('click', async () => {
-    const person = state.journeys.person, frames = journeyFrames.get(journeyRoutes[person]);
-    const routes = shownJourneys(), bounds = circulationBounds(routes);
-    if (!frames || !bounds || !view3D?.available()) return;
+    const person = state.journeys.person, area = activeJourneyArea(), routes = shownJourneys();
+    if (!area || !routes.length || drawingJourneyArea()) return;
     const button = $('journey-board');
+    const frames = journeyFrames.get(journeyRoutes[person]) ?? [];
+    const request = journeyRenderRequest;
     button.disabled = true;
     try {
-      const canvas = journeyBoard(view3D, routes, person, frames, bounds);
+      const canvas = await journeyBoard(map, area, person, routes, frames);
       const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
       if (!png) throw new Error('Presentation image unavailable');
-      download(png, 'image/png', `west-village-journey-${person}.png`);
+      const filename = area.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'focus-area';
+      download(png, 'image/png', 'west-village-' + filename + '-' + person + '.png');
     } catch (error) {
       console.error(error);
-      $('journey-render-status').textContent = 'The presentation image could not be saved. Try again.';
-    } finally { button.disabled = !journeyFrames.has(journeyRoutes[state.journeys.person]); }
+      if (request === journeyRenderRequest) $('journey-render-status').textContent = 'The presentation image could not be saved. Try again.';
+    } finally { if (request === journeyRenderRequest) updateJourneyFocusControls(); }
+  });
+  $('journey-back').addEventListener('click', () => document.querySelector('[data-tool="parcels"]').click());
+  $('journey-fullscreen').hidden = !document.fullscreenEnabled;
+  $('journey-fullscreen').addEventListener('click', () => {
+    void $('journey-sheet').requestFullscreen().catch(error => {
+      console.error(error);
+      $('journey-render-status').textContent = 'Fullscreen is unavailable in this window.';
+    });
   });
   $('journey-circle').addEventListener('click', () => {
-    const enabled = !circlingJourney;
-    if (enabled) setView('plan');
-    setJourneyCircle(enabled);
+    if (circlingJourney) { setJourneyCircle(false); frameJourneyArea(); }
+    else { setFrame('project'); setJourneyCircle(true); }
   });
-  $('journey-cancel-area').addEventListener('click', () => setJourneyCircle(false));
+  $('journey-cancel-area').addEventListener('click', () => { setJourneyCircle(false); frameJourneyArea(); });
   $('journey-label-area').addEventListener('submit', event => {
     event.preventDefault();
     const name = $('journey-area-name').value.trim().slice(0, 64);
     if (!name || !journeyDraft) return;
-    const id = `focus:${crypto.randomUUID()}`;
+    const id = 'focus:' + crypto.randomUUID();
     state.journeys.areas.push({ id, name, ring: journeyDraft });
     state.journeys.focus = id;
+    $('journeys-panel').open = false;
     setJourneyCircle(false);
     updateJourneys();
     frameJourneyArea();
@@ -2601,64 +2457,22 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   });
   $('journey-focus').addEventListener('change', event => {
     state.journeys.focus = event.target.value;
-    stopJourney();
+    if (state.journeys.focus) $('journeys-panel').open = false;
+    setJourneyCircle(false);
     updateJourneys();
-    if (event.target.value) frameJourneyArea();
-    else { setFrame('site'); draw(); }
+    if (state.journeys.focus) frameJourneyArea();
+    else { setFrame('project'); draw(); }
     stash();
   });
-  $('journey-frame-area').addEventListener('click', frameJourneyArea);
-  $('journey-area-stop').addEventListener('click', () => {
-    const area = activeJourneyArea();
-    if (!area || !journeyAreaNode(area)) return;
-    stopJourney();
-    for (const stops of Object.values(state.journeys.stops)) stops[1] = area.id;
-    state.journeys.progress = 0;
-    updateJourneys();
-    frameJourneyArea();
-    stash();
-  });
+  $('journey-frame-area').addEventListener('click', () => { setJourneyCircle(false); frameJourneyArea(); });
   $('journey-remove-area').addEventListener('click', () => {
-    stopJourney();
-    const id = state.journeys.focus;
-    state.journeys.areas = state.journeys.areas.filter(area => area.id !== id);
-    for (const [person, stops] of Object.entries(state.journeys.stops)) state.journeys.stops[person] = stops.map(stop => stop === id ? '' : stop);
+    state.journeys.areas = state.journeys.areas.filter(area => area.id !== state.journeys.focus);
     state.journeys.focus = '';
+    setJourneyCircle(false);
     updateJourneys();
-    setFrame('site');
+    setFrame('project');
     draw();
     stash();
-  });
-  $('journey-progress').addEventListener('input', event => {
-    stopJourney();
-    state.journeys.progress = event.target.valueAsNumber;
-    placeJourneyMarker();
-  });
-  $('journey-progress').addEventListener('change', stash);
-  $('journey-play').addEventListener('click', () => {
-    if (journeyFrame) { stopJourney(); stash(); return; }
-    const route = journeyRoutes[state.journeys.person];
-    if (!route) return;
-    if (state.journeys.progress >= 100) state.journeys.progress = 0;
-    const initial = state.journeys.progress, started = performance.now();
-    const longest = Math.max(...Object.values(journeyRoutes).map(journey => journey?.seconds ?? 0));
-    const duration = Math.max(1200, route.seconds * Math.min(100, 45000 / longest));
-    $('journey-play').textContent = 'Pause journey';
-    function step(now) {
-      if (!journeysActive()) { stopJourney(); return; }
-      state.journeys.progress = Math.min(100, initial + (now - started) * 100 / duration);
-      placeJourneyMarker();
-      if (state.journeys.progress < 100) journeyFrame = requestAnimationFrame(step);
-      else { stopJourney(); stash(); }
-    }
-    journeyFrame = requestAnimationFrame(step);
-  });
-  $('journey-frame').addEventListener('click', () => {
-    const route = journeyRoutes[state.journeys.person];
-    if (!route) return;
-    const box = new THREE.Box3().setFromPoints(route.points.map(({ x, y, z }) => new THREE.Vector3(x, y, z))).expandByScalar(14);
-    if (view === '3d') view3D?.setView('axo', frame3D, box);
-    else { frame = [box.min.x, box.min.z, box.max.x - box.min.x, box.max.z - box.min.z]; updateFrame(); }
   });
 
   function drawBuildingSite() {
@@ -2690,7 +2504,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   }
 
 
-  let currentGroup, pendingScene;
+  let currentGroup, pendingScene, modelRevision = 0, sceneRevision = -1;
   let peopleLayout = '';
   function geometryForDeck(layer) {
     const thickness = state.appearance.paths[layer.tier].thickness;
@@ -2872,12 +2686,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     });
   }
 
-  async function rebuild3D() {
-    if (!view3D || view !== '3d') return;
+  async function rebuild3D(background = false) {
+    if (!view3D || view !== '3d' && !background) return;
     $('quick-render').disabled = true;
+    const revision = modelRevision;
     const group = new THREE.Group();
     pendingScene = group;
-    const isCurrent = () => pendingScene === group && view === '3d';
+    const isCurrent = () => pendingScene === group && revision === modelRevision && (view === '3d' || background && journeysActive());
     try {
       await yieldToBrowser();
       if (!isCurrent() || !await renderInBatches(buildStudyScene(group), isCurrent) || !isCurrent()) return;
@@ -2886,20 +2701,20 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       for (const geometry of retiredGeometry) geometry.dispose();
       retiredGeometry.clear();
       currentGroup = group;
-      $('stage').hidden = false;
-      $('quick-render').disabled = false;
-      $('plan-stage').hidden = true;
-      update3DSelection();
-      $('view-notice').hidden = true;
+      sceneRevision = revision;
+      if (view === '3d') {
+        $('stage').hidden = false;
+        $('quick-render').disabled = false;
+        $('plan-stage').hidden = true;
+        update3DSelection();
+        $('view-notice').hidden = true;
+      }
     } catch (error) {
+      if (background) throw error;
       if (isCurrent()) show3DUnavailable(error);
     } finally {
       if (currentGroup !== group) disposeStudyScene(group);
       if (pendingScene === group) pendingScene = null;
-      if (currentGroup === group && journeysActive()) {
-        journeyFrames = new WeakMap();
-        updateJourneyPresentation();
-      }
     }
   }
 
@@ -3278,6 +3093,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   }
 
   function renderDesign() {
+    modelRevision++;
+    journeyFrames = new WeakMap();
+    unavailableJourneyRenders = new WeakSet();
     physicalCache = null;
     solarModelSent = false;
     solarKey = '';
@@ -3312,7 +3130,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   }
 
   function setView(next) {
+    if (journeysActive()) next = 'plan';
     const request = ++viewRequest;
+    const previous = view;
     if (next === '3d') {
       cancelMergePick();
       if (circlingJourney || journeyDraft) setJourneyCircle(false);
@@ -3331,37 +3151,60 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       $('view-notice').textContent = 'Preparing 3D…';
       $('view-notice').hidden = Boolean(currentGroup);
       void open3D(request);
-    } else {
+    } else if (previous === '3d') {
       pendingScene = null;
     }
-    if (journeysActive()) updateJourneyPresentation(false);
     saveWorkspace();
+  }
+
+  function ensureViewport() {
+    if (!view3D) {
+      view3D = createViewport($('stage'), viewModel, (id, { x, z }) => {
+        if (tool !== 'parcels' && tool !== 'sun') return;
+        if (cells.has(id) && cells.get(id).inCell(x, z)) { selectCell(id); return; }
+        const pieces = piecesBySource.get(id) ?? [];
+        const match = pieces.find(cell => cell.inCell(x, z)) ?? [...cells.values()].find(cell => cell.inCell(x, z));
+        selectCell(match?.id ?? '');
+      }, {
+        pickGroups: ['terrain', 'parcels', 'network'], roamingTracks: partition.roamingTracks ?? [], projectBounds,
+        preserveDrawingBuffer: false, pixelRatioLimit: 1.5,
+        onCameraChange(camera) { savedCamera = camera; saveWorkspace(); },
+        onContextLost() { if (view === '3d') show3DUnavailable(); },
+        onMiss() { if ((tool === 'parcels' || tool === 'sun') && selected) selectCell(''); },
+      });
+    }
+    return view3D;
+  }
+
+  async function prepareJourneyViewport() {
+    const revision = modelRevision;
+    if (revision === sceneRevision && view3D?.available()) return view3D;
+    if (journeySceneJob?.revision !== revision) {
+      const task = (async () => {
+        await yieldToBrowser();
+        try {
+          const viewport = ensureViewport();
+          if (!viewport.available()) return null;
+          await rebuild3D(true);
+          return sceneRevision === revision ? viewport : null;
+        } finally {
+          if (journeySceneJob?.revision === revision) journeySceneJob = null;
+          if (!view3D) $('stage').querySelector('canvas')?.remove();
+        }
+      })();
+      journeySceneJob = { revision, task };
+    }
+    return journeySceneJob.task;
   }
 
   async function open3D(request) {
     await yieldToBrowser();
     if (request !== viewRequest) return;
     try {
-      if (!view3D) {
-        view3D = createViewport($('stage'), viewModel, (id, { x, z }) => {
-          if (tool !== 'parcels' && tool !== 'sun') return;
-          if (cells.has(id) && cells.get(id).inCell(x, z)) { selectCell(id); return; }
-          const pieces = piecesBySource.get(id) ?? [];
-          const match = pieces.find(cell => cell.inCell(x, z)) ?? [...cells.values()].find(cell => cell.inCell(x, z));
-          selectCell(match?.id ?? '');
-        }, {
-          pickGroups: ['terrain', 'parcels', 'network'], roamingTracks: partition.roamingTracks ?? [], projectBounds,
-          preserveDrawingBuffer: false, pixelRatioLimit: 1.5,
-          onCameraChange(camera) { savedCamera = camera; saveWorkspace(); },
-          onContextLost() { if (view === '3d') show3DUnavailable(); },
-          onMiss() { if ((tool === 'parcels' || tool === 'sun') && selected) selectCell(''); },
-        });
-      }
+      ensureViewport();
       if (!view3D.available()) { show3DUnavailable(); return; }
-      if (journeysActive()) frameJourneyAxon();
-      else if (!view3D.restoreCamera(savedCamera)) view3D.setView('axo', frame3D);
+      if (!view3D.restoreCamera(savedCamera)) view3D.setView('axo', frame3D);
       if (solarActive()) updateSolar();
-      if (journeysActive()) updateJourneyScene();
       update3DSelection();
       rebuild3D();
     } catch (error) {
@@ -3747,7 +3590,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         : addingNote ? 'Click to anchor the callout.' : 'Plan diagram · zoom or drag to compose.'
       : mode === 'building' ? 'Place a major building or click an existing building to edit it.' : tool === 'network'
         ? tracing ? 'Trace points or click an existing junction. Escape ends the path.' : 'Trace a path or choose a junction to edit.'
-        : journeysActive() ? circlingJourney ? 'Drag a loop around the network area. Escape cancels.' : 'Circle an area or compare routes across the network.'
+        : journeysActive() ? circlingJourney ? 'Drag a loop around the network area. Escape cancels.' : 'Choose a focus area to compare local circulation.'
         : 'Click or select a parcel to start. Drag to pan.';
   }
 
@@ -4024,6 +3867,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('appearance-panel').hidden = tool !== 'appearance';
     $('sun-panel').hidden = tool !== 'sun';
     $('journeys-panel').hidden = tool !== 'journeys';
+    layoutJourneys();
     if (tool === 'appearance') updateAppearance();
     if (tool === 'parcels' && selected) showFill(effectiveRules(selected, fillDraft));
     if (tool === 'rules') updateRules();
@@ -4031,10 +3875,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (tool === 'network') setView('plan');
     if (wasSolar || solarActive()) { updateSolar(); draw(); }
     if (journeysActive()) {
+      if (!wasJourney) setView('plan');
+      if (!activeJourneyArea()) $('journeys-panel').open = true;
       updateJourneys();
-      if (!wasJourney) setView('3d');
-      draw();
-    } else if (wasJourney) { setJourneyCircle(false); stopJourney(); updateJourneyScene(); updateJourneyPresentation(); draw(); }
+      if (activeJourneyArea()) frameJourneyArea();
+      else draw();
+    } else if (wasJourney) { setJourneyCircle(false); updateJourneyPresentation(); draw(); }
     setTracing(false);
     saveWorkspace();
   });
@@ -4044,6 +3890,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     cancelMergePick();
     closeBuildingPicker();
     mode = button.dataset.mode;
+    layoutJourneys();
     addingNote = false;
     $('add-note').setAttribute('aria-pressed', 'false');
     for (const item of document.querySelectorAll('[data-mode]')) item.setAttribute('aria-pressed', item === button);
@@ -4066,8 +3913,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     setView(mode === 'building' ? '3d' : 'plan');
     showDrawingTab(drawingTab);
     if (wasSolar || solarActive()) { updateSolar(); draw(); }
-    if (journeysActive()) { updateJourneys(); setView('3d'); draw(); }
-    else if (wasJourney) { setJourneyCircle(false); stopJourney(); updateJourneyScene(); updateJourneyPresentation(); draw(); }
+    if (journeysActive()) { updateJourneys(); if (activeJourneyArea()) frameJourneyArea(); else draw(); }
+    else if (wasJourney) { setJourneyCircle(false); updateJourneyPresentation(); draw(); }
     setTracing(false);
   });
   $('plan-view').addEventListener('click', () => {
@@ -4224,7 +4071,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (crop) { setPhysicalSketch(false); changePhysical({ crop }); }
       return;
     }
-    if (moved) return;
+    if (moved || journeysActive()) return;
     if (buildingPicker) {
       const id = target.closest('[data-site-target]')?.dataset.siteTarget;
       if (id) toggleSiteCell(id);
@@ -4384,7 +4231,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   $('clear-walk').addEventListener('click', () => { walk = state.walk = null; refresh(true); });
   window.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
-    if (circlingJourney || journeyDraft) { gesture = null; setJourneyCircle(false); }
+    if (drawingJourneyArea()) { gesture = null; setJourneyCircle(false); if (journeysActive()) frameJourneyArea(); }
     closeBuildingPicker();
     cancelMergePick();
     if (tracing) setTracing(false);
