@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { OBJLoader } from './vendor/OBJLoader.js';
 import { createViewport, groups, terrainColor } from './model-view.mjs';
-import { blockFaces, buildCells, buildingPodium, generateMassing, layeredPodium, projectedFootprint, pathOracle, mergeAcrossPath, mergeDefaults } from './cell-massing.mjs';
+import { amenityProgramFor, blockFaces, buildCells, buildingPodium, generateMassing, layeredPodium, projectedFootprint, pathOracle, mergeAcrossPath, mergeDefaults } from './cell-massing.mjs';
+import { amenityFinishes, amenityMassColors } from './amenities.mjs';
 import { makeAppearance, pathRoles, terrainPaint, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
 import { addParkObjects, generatePark, landscapeGroups, parkDefaults, parkFeatureRing, parkLabels, parkPalette } from './parks.mjs';
 import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
@@ -21,6 +22,7 @@ import {
   podiumKind, podiumGroundStoreyHeight, podiumTotalHeight, podiumWalkLift, podiumLiftRange, hasPodiumShell,
   residentialTypes, residentialPreset, residentialSlabPatterns, slabPatternFor,
   commercialTypes, commercialPreset, commercialSlabStyles, commercialSlabPatterns, minSlabStorey, maxSlabStorey,
+  amenityTypes, amenityPreset, openAmenity,
   programSlabs, storeySlabSpec, slabProjectionRange, slabDepthRange, slabSides, terraceSides, terraceUses, defaultSlabBias,
   tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
   trianglesOf, terrainSampler, riverProximity, footprint, fits, groundBase, route,
@@ -84,6 +86,7 @@ const roofTerraceField = name => name === 'residentialTerraceSide' || name === '
 const residentialSlabField = name => name === 'residentialStorey' || roofTerraceField(name) || name.startsWith('residentialSlab');
 const commercialSlabField = name => name === 'commercialStorey' || name.startsWith('commercialSlab') && name !== 'commercialSlabs';
 const fillFields = {
+  amenityType: ['Amenity program', amenityTypes],
   occupancy: ['Upper-floor coverage', 45, 100, 1, '%'],
   courtyards: ['Courtyard', { auto: 'Automatic for layered podiums', none: 'None', cell: 'Parcel courtyard opening' }],
   ...courtyardFields,
@@ -119,6 +122,7 @@ const fillFields = {
 };
 const subdivisionSettings = new Set(['density', 'minModuleWidth', 'turn', 'seam']);
 const massingSections = {
+  amenityType: ['Public amenity design', 'Automatic uses a transit stop or station when the parcel cannot fit two civic building modules. Choose a program to set it directly.'],
   occupancy: ['Boundary & fill', 'Fit buildings to the parcel edge. Resize, stretch, or turn the courtyard opening within the parcel.'],
   split: ['Subdivision', 'Set the number, spacing, and angle of the cuts. Each connected piece follows the shared parcel roof.'],
   height: ['Height', 'Shape one roof of connected low-poly planes across the parcel. Move the peak and lower the opposite end, adjust the rise and fall with relief, or roll the roof with twist.'],
@@ -290,19 +294,22 @@ function bindFields(container, fields, callback, live = true) {
   const controls = {};
   const show = {};
   let section = container;
-  let residentialSection, commercialSection;
+  let residentialSection, commercialSection, amenitySection;
+  const buildingSections = [];
   const sections = fields === fillFields ? massingSections
     : fields === placementFields ? { rotation: ['Position & form'], ground: ['Ground'], entrance: ['Pedestrian approach'] } : {};
   for (const [name, [label, values, max, step, suffix]] of Object.entries(fields)) {
     if (sections[name]) {
       const [title, description] = sections[name];
       section = document.createElement('details');
-      section.open = ['occupancy', 'split', 'rotation', 'podium', 'ground'].includes(name);
+      section.open = ['amenityType', 'occupancy', 'split', 'rotation', 'podium', 'ground'].includes(name);
       const heading = document.createElement('summary');
       heading.textContent = title;
       section.append(heading);
       if (name === 'residentialType') residentialSection = section;
       if (name === 'commercialType') commercialSection = section;
+      if (name === 'amenityType') amenitySection = section;
+      if (['occupancy', 'split', 'height', 'podium'].includes(name)) buildingSections.push(section);
       if (description) {
         const hint = document.createElement('p');
         hint.className = 'hint';
@@ -364,6 +371,9 @@ function bindFields(container, fields, callback, live = true) {
     const courtyard = values.courtyards === 'cell' || values.courtyards === 'auto' && layered;
     if (residentialSection) residentialSection.hidden = values.use !== 'residential';
     if (commercialSection) commercialSection.hidden = values.use !== 'commercial';
+    if (amenitySection) amenitySection.hidden = values.use !== 'amenities';
+    const civicSite = values.use === 'amenities' && openAmenity(values.amenityProgram ?? values.amenityType);
+    for (const group of buildingSections) group.hidden = civicSite;
     const spec = storeySlabSpec(programSlabs(values));
     const commercialFrontage = values.use === 'commercial' && values.commercialType && values.commercialType !== 'general';
     const glazingOption = show.podiumGlazing?.querySelector('option[value="blue"]');
@@ -1118,16 +1128,25 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const seed = [...id].reduce((hash, char) => (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0, 1) % 2147483647 || 1;
     const riverReduction = (nearRiver.get(id) ?? 0) * state.site.riverGradient / 100;
     const site = state.site.rules, program = state.programRules[use];
+    const amenityProgram = use === 'amenities' ? amenityProgramFor(cells.get(id), { ...fillDefaults, seed, ...site, ...program, ...extra }) : null;
     const preset = use === 'residential' ? residentialPreset(extra?.residentialType ?? program?.residentialType ?? site.residentialType)
-      : use === 'commercial' ? commercialPreset(extra?.commercialType ?? program?.commercialType ?? site.commercialType) : null;
+      : use === 'commercial' ? commercialPreset(extra?.commercialType ?? program?.commercialType ?? site.commercialType)
+        : amenityPreset(amenityProgram);
     return { ...fillDefaults, ...parkDefaults, layout: 'massing', parkSeed: 0,
-      seed, ...preset, ...site, ...program, ...extra, use, riverReduction };
+      seed, ...preset, ...site, ...program, ...extra, use, riverReduction, amenityProgram };
   }
 
   function parcelMassing(id, config) {
     const highestTerrain = parcelGrades.has(id) ? undefined : measureParcelTerrain.highest;
     return generateMassing(cells.get(id), { ...config, followGround: true, highestTerrain },
       (x, z, fallback) => parcelGround(id, x, z, fallback), parcelUses, podiumConnection);
+  }
+
+  const hasParcelDesign = result => result && Boolean(result.masses.length || result.amenity?.solids.length);
+
+  function amenityGroundSurface(id, part) {
+    const rings = [part.polygon, ...part.holes].map(ring => ring.map(({ x, z }) => [x, z]));
+    return landscapeSurface(rings, (x, z) => parcelGround(id, x, z, cells.get(id).y) + .17, 'plaza paving', 4);
   }
 
   function importedParcelGround(cell) {
@@ -1177,7 +1196,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('populate-cell-title').textContent = designingPark ? 'Landscaping' : 'Populate with massing';
     $('populate').textContent = designingPark ? 'Generate landscaping' : 'Populate cell';
     $('shuffle').textContent = designingPark ? 'New planting variation' : 'New roof variation';
-    $('shuffle').disabled = !designingPark && (draft.roofStyle === 'level' || !draft.roofFlow || !draft.heightVariation);
+    $('shuffle').disabled = !designingPark && (openAmenity(draft.amenityProgram) || draft.roofStyle === 'level' || !draft.roofFlow || !draft.heightVariation);
     $('clear-fill').textContent = designingPark ? 'Clear landscaping' : 'Clear massing';
     const owner = buildingOwner(selected);
     const concept = casinoVisible() && casino.cells.includes(selected);
@@ -1186,7 +1205,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (concept) $('shuffle').disabled = true;
     const origin = concept ? 'Temporary casino and cultural centre' : owner && !state.placed[owner].keepMassing ? 'Building site' : state.excluded[selected] ? 'Kept open'
       : state.fills[selected] && hasMassing(selected) ? 'Cell override' : hasMassing(selected) ? 'Inherited massing' : 'Unpopulated';
-    const gap = hasMassing(selected) && !count && !park ? ' · No footprint fits the ' + minMassingWidth + ' m minimum width' : '';
+    const amenity = cellUse(selected) === 'amenities' ? generated?.amenity : null;
+    const civicProgram = amenity?.program ?? draft.amenityProgram;
+    const civicLabel = civicProgram === 'transit' && amenity?.variant
+      ? amenity.variant === 'station' ? 'Transit station' : 'Transit stop'
+      : civicProgram && civicProgram !== 'general' ? amenityTypes[civicProgram][0] : '';
+    const gap = hasMassing(selected) && !hasParcelDesign(generated) && !park
+      ? civicProgram === 'pool' ? ' · Pool needs a wider, flatter footprint' : ' · No usable footprint fits this parcel' : '';
     const off = state.site.enabled && !programEnabled(cellUse(selected)) && !state.fills[selected] && !state.excluded[selected]
       ? ' · This program is turned off in Site rules' : '';
     const court = generated?.courtyard;
@@ -1195,6 +1220,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const shaped = parcelGrades.get(selected);
     const imported = shaped ? null : importedParcelGround(cell);
     $('cell-summary').textContent = cell.label + ' · ' + origin + ' · ' + Math.round(cell.area) + ' m²' + off + gap
+      + (civicLabel && !designingPark && !concept ? ` · ${civicLabel}` + (amenity?.length ? ` · ${amenity.length.toFixed(1)} m basin` : '') : '')
       + (park ? (park.joined ? ' · Connected greenspace' : ' · Landscaped greenspace')
         : count ? ' · ' + count + ' blocks · ' + coverage + '% ground coverage' : '')
       + (count && (draft.courtyards === 'cell' || draft.courtyards === 'auto' && draft.podium === 'layered') ? courtSummary : '')
@@ -1263,7 +1289,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (!selected) return;
     fillDraft[name] = value;
     saveWorkspace();
-    if (['split', 'courtyards', 'roofStyle', 'roofFlow', 'podium', 'podiumTiers', 'podiumAccess', 'residentialType', 'commercialType', 'commercialSlabs'].includes(name)) showFill(effectiveRules(selected, fillDraft));
+    if (['amenityType', 'minModuleWidth', 'seam', 'split', 'courtyards', 'roofStyle', 'roofFlow', 'podium', 'podiumTiers', 'podiumAccess', 'residentialType', 'commercialType', 'commercialSlabs'].includes(name)) showFill(effectiveRules(selected, fillDraft));
     if (hasMassing(selected)) {
       state.fills[selected] = { ...fillDraft };
       refresh(true);
@@ -1330,7 +1356,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const scope = $('rule-scope').value;
     const rules = scope === 'site' ? state.site.rules : (state.programRules[scope] ??= {});
     rules[name] = value;
-    if (['split', 'courtyards', 'roofStyle', 'roofFlow', 'podium', 'podiumTiers', 'podiumAccess', 'residentialType', 'commercialType', 'commercialSlabs'].includes(name)) updateRules();
+    if (['amenityType', 'split', 'courtyards', 'roofStyle', 'roofFlow', 'podium', 'podiumTiers', 'podiumAccess', 'residentialType', 'commercialType', 'commercialSlabs'].includes(name)) updateRules();
     refresh(true);
   }, false);
   const riverField = document.createElement('div');
@@ -1624,7 +1650,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('program-park-density').value = program?.parkDensity ?? parkDefaults.parkDensity;
     $('rule-fields').hidden = park;
     const preset = scope === 'residential' ? residentialPreset(program?.residentialType ?? state.site.rules.residentialType)
-      : scope === 'commercial' ? commercialPreset(program?.commercialType ?? state.site.rules.commercialType) : null;
+      : scope === 'commercial' ? commercialPreset(program?.commercialType ?? state.site.rules.commercialType)
+        : scope === 'amenities' ? amenityPreset(program?.amenityType ?? state.site.rules.amenityType) : null;
     showRule({ ...fillDefaults, ...preset, ...state.site.rules, ...program, use: scope });
   }
 
@@ -2046,16 +2073,29 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
       for (const [id, forms] of displayed) {
         const platform = massingCache.get(id);
+        const civic = platform.amenity;
+        const style = state.appearance.programs[cellUse(id)];
+        const civicPaint = style.color === parcelUses.amenities[1] && style.texture === 'solid' ? amenityMassColors[civic?.program] : null;
         drawPodium(id, platform);
         for (const form of forms) {
-          massing.append(svg('path', { d: massPath([form.polygon, ...form.holes]), 'fill-rule': 'evenodd',
-            fill: planPaint(state.appearance, 'programs', cellUse(id)), 'stroke-linejoin': 'round', 'data-cell': id, 'data-mass': id,
-            ...(form.block ? { 'data-block-faces': form.polygon.length + 2 } : {}) }));
+          const graphic = svg('path', { d: massPath([form.polygon, ...form.holes]), 'fill-rule': 'evenodd',
+            fill: civicPaint ?? planPaint(state.appearance, 'programs', cellUse(id)), 'stroke-linejoin': 'round', 'data-cell': id, 'data-mass': id,
+            ...(form.block ? { 'data-block-faces': form.polygon.length + 2 } : {}),
+            ...(civic && { 'data-amenity-type': civic.program }) });
+          if (civic) graphic.append(svg('title', {}, amenityTypes[civic.program][0]));
+          massing.append(graphic);
           for (const { shape } of form.terraceBands?.slice(1) ?? []) {
             massing.append(svg('path', { d: massPath([shape.polygon, ...shape.holes]), fill: 'none',
               stroke: storeySlabTone(state.appearance.programs[cellUse(id)].color), 'stroke-width': .35,
               'stroke-linejoin': 'round', 'pointer-events': 'none', 'data-massing-terrace': id }));
           }
+        }
+        for (const part of civic?.solids ?? []) {
+          const graphic = svg('path', { d: massPath([part.polygon, ...part.holes]), fill: amenityFinishes[part.kind][0], 'fill-rule': 'evenodd',
+            'stroke-linejoin': 'round', 'data-cell': id, 'data-amenity-part': part.kind, 'data-amenity-type': civic.program,
+            ...(civic.variant && { 'data-transit-variant': civic.variant }) });
+          graphic.append(svg('title', {}, civic.variant === 'station' ? 'Transit station' : civic.variant === 'stop' ? 'Transit stop' : amenityTypes[civic.program][0]));
+          massing.append(graphic);
         }
         for (const terrace of platform.terraces) if (terrace.roof) drawTerrace(id, terrace);
         drawPodiumPassage(id, platform.passage);
@@ -2336,7 +2376,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           openGround(x, z, staging) {
             if (onPath(x, z)) return null;
             const hit = localCells(x, z).find(([id, cell]) => cell.inCell(x, z) && !buildingOwner(id)
-              && !(casinoVisible() && casino.cells.includes(id)) && !displayed.get(id)?.length);
+              && !(casinoVisible() && casino.cells.includes(id)) && !displayed.get(id)?.length
+              && !['pool', 'transit'].includes(displayed.has(id) && massingCache.get(id)?.amenity?.program));
             if (!hit) return null;
             const [id, cell] = hit;
             const y = designGround(x, z, cell.y);
@@ -2388,7 +2429,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     for (const [id, d] of cellGraphics) base.append(path(d, displayedParks.has(id) || cellUse(id) === 'public' ? '#eef1e8' : '#f5f3f0', '#dfdad7'));
     const mapTones = { high: ['#e8e6ed', '#bfb9c9'], moderate: ['#f0eef2', '#d5d0d9'], low: ['#fdfcfb', '#ded9da'] };
     for (const [d, tier] of networkBase) base.append(path(d, ...mapTones[tier]));
-    for (const form of displayed.values()) for (const piece of form) base.append(path(massPath([piece.polygon, ...piece.holes]), '#e6e2e3', '#ae9fa7', .85));
+    for (const [id, forms] of displayed) {
+      for (const piece of forms) base.append(path(massPath([piece.polygon, ...piece.holes]), '#e6e2e3', '#ae9fa7', .85));
+      for (const part of massingCache.get(id).amenity?.solids ?? []) {
+        if (['paving', 'canopy', 'water'].includes(part.kind)) {
+          base.append(path(massPath([part.polygon, ...part.holes]), part.kind === 'water' ? '#dcebec' : '#e9e5df', '#bdb6b3'));
+        }
+      }
+    }
     for (const [id, config] of Object.entries(state.placed)) {
       const item = placementFor(id, config);
       base.append(path(massPath(item.podiumOutline.length ? item.podiumOutline : [item.polygon]), '#e5e2e4', '#a89ca8', .85));
@@ -2928,9 +2976,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
       for (const [id, forms] of displayed) {
         const program = cellUse(id), style = state.appearance.programs[program];
-        addPodium(massingCache.get(id), style, program);
+        const platform = massingCache.get(id);
+        const civic = platform.amenity;
+        const civicColor = style.color === parcelUses.amenities[1] ? amenityMassColors[civic?.program] : null;
+        const civicStyle = civicColor ? { ...style, color: civicColor } : style;
+        const renderRole = civic?.program === 'library' ? 'amenityLibrary' : civic?.program === 'museum' ? 'amenityMuseum' : program;
+        addPodium(platform, style, program);
         for (const form of forms) {
-          for (const { shape } of form.terraceBands ?? [{ shape: form }]) addSoftMass(shape, scene, style, program);
+          for (const { shape } of form.terraceBands ?? [{ shape: form }]) addSoftMass(shape, scene, civicStyle, renderRole);
           if (form.storeySlabs) {
             const color = storeySlabTone(style.color);
             const slabs = storeySlabMesh(form);
@@ -2941,6 +2994,15 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           for (const [color, surface] of commercialFacadeSurfaces(form, designGround)) {
             batchSurface(color, { ...surface, renderRole: surface.glazing ? 'glazing' : 'detail' });
           }
+        }
+        for (const part of civic?.solids ?? []) {
+          const [color, role] = amenityFinishes[part.kind];
+          if (part.groundFollowing) batchSurface(color, { ...amenityGroundSurface(id, part), renderRole: role });
+          else addSoftMass({ ...part, color }, scene, null, role);
+        }
+        for (const panel of civic?.panels ?? []) {
+          const [color, role] = amenityFinishes[panel.kind];
+          batchSurface(color, { ...panel, renderRole: role });
         }
         yield;
       }
@@ -3097,10 +3159,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         displayedParks.set(id, parkCache.get(id));
       } else {
         const key = JSON.stringify(config) + (parcelGrades.has(id) ? '/grade/' + gradingRevision : '')
-          + (config.podium === 'layered' ? '/access/' + groundNetworkKey : '');
+          + (config.podium === 'layered' || config.amenityProgram === 'transit' ? '/access/' + groundNetworkKey : '');
         if (massingCache.get(id)?.key !== key) massingCache.set(id, { key, ...parcelMassing(id, config) });
-        const { masses } = massingCache.get(id);
-        if (masses.length) displayed.set(id, masses);
+        const result = massingCache.get(id);
+        if (hasParcelDesign(result)) displayed.set(id, result.masses);
       }
       yield;
     }
@@ -3375,6 +3437,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           for (const slab of bridge.caps) solid(slab, 'study');
         }
         drawPodiumSurfaces(platform, 'study');
+        for (const part of platform.amenity?.solids ?? []) {
+          if (part.groundFollowing && !spec.physical) {
+            const { positions, indices } = amenityGroundSurface(id, part);
+            addMesh(positions, indices, 'study');
+          } else if (!spec.physical || !['water', 'lanes', 'glass'].includes(part.kind)) solid(part, 'study');
+        }
+        if (!spec.physical) for (const { positions, indices } of platform.amenity?.panels ?? []) addMesh(positions, indices, 'study');
         for (const item of forms) {
           for (const { shape } of item.terraceBands ?? [{ shape: item }]) solid(shape, 'study');
           const slabs = storeySlabMesh(item);
@@ -3687,13 +3756,15 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     for (let attempt = 0; attempt < 4; attempt++) {
       variant = generateParcelRules(cell, current);
       if (attempt === 3) Object.assign(variant, { podium: 'solid', split: 'continuous', courtyards: 'none' });
-      if (!parcelMassing(selected, { ...current, ...variant }).masses.length) continue;
+      const proposal = current.use === 'amenities' ? effectiveRules(selected, { ...fillDraft, ...variant }) : { ...current, ...variant };
+      if (!hasParcelDesign(parcelMassing(selected, proposal))) continue;
       fillDraft = { ...fillDraft, ...variant };
       showFill(effectiveRules(selected, fillDraft));
       $('populate').click();
       return;
     }
-    $('status').textContent = `No massing fits the ${minMassingWidth} m minimum width on this parcel.`;
+    $('status').textContent = current.amenityProgram === 'pool' ? 'A pool needs a wider, flatter footprint on this parcel.'
+      : `No massing fits the ${minMassingWidth} m minimum width on this parcel.`;
   });
   $('shuffle').addEventListener('click', () => {
     if (!selected) return;
@@ -4011,7 +4082,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       box.expandByPoint(new THREE.Vector3(x, parcelGround(piece.id, x, z, piece.y), z));
     }
     const masses = displayed.get(selected) ?? [];
-    for (const block of masses) box.max.y = Math.max(box.max.y, block.y + block.height);
+    for (const block of [...masses, ...(massingCache.get(selected)?.amenity?.solids ?? [])]) box.max.y = Math.max(box.max.y, block.y + block.height);
     if (placed) {
       const position = placementFor(selected, placed);
       for (const point of position.polygon) box.expandByPoint(new THREE.Vector3(point.x, position.y + position.height, point.z));
@@ -4447,6 +4518,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     residentialTerraceSide: 'mid rise terraced building setback orientation north east south west stepped massing',
     residentialTerraceUse: 'roof terrace rooftop landscaping planted garden paved seating deck',
     commercialType: 'commercial program shop retail storefront restaurants cafe bars hospitality hotels lobby office',
+    amenityType: 'civic public amenity transit station shelter stops library museum gallery plaza pool swimming',
     commercialSlabs: 'office retail shops slab projection projecting horizontal floors edge commercial',
     commercialSlabPattern: 'commercial star stars single staggered clean floor bands slab connection',
     commercialStorey: 'slabs horizontal floor height floor to floor stories levels commercial',
@@ -4514,7 +4586,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         results.hidden = true;
         const field = id.replace(/^(rule|fill)-fields-/, '');
         const slabProgram = field === 'residentialType' || residentialSlabField(field) ? 'residential'
-          : ['commercialType', 'commercialSlabs'].includes(field) || commercialSlabField(field) ? 'commercial' : null;
+          : ['commercialType', 'commercialSlabs'].includes(field) || commercialSlabField(field) ? 'commercial'
+            : field === 'amenityType' ? 'amenities' : null;
         const courtyardSetting = field === 'courtyards' || Object.hasOwn(courtyardFields, field);
         const podiumSetting = ['podium', 'podiumBridges', 'podiumLiftHeight'].includes(field) || Object.hasOwn(podiumFields, field)
           || Object.hasOwn(podiumLandscapeFields, field) || Object.hasOwn(openingControls, field);

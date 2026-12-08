@@ -4,6 +4,7 @@ const palette = {
   terrain: '#a5d9ae', river: '#287aa9', context: '#d7e8eb', network: '#f0fbf9', deckEdge: '#648dad',
   residential: '#83a9ca', commercial: '#467da9', amenities: '#d2e9ef', public: '#c5e7d1', unassigned: '#bcd5de',
   detail: '#e4f6ef', planting: '#478760', glazing: '#91d9f5',
+  amenityLibrary: '#c5dada', amenityMuseum: '#e0cfbb', amenityTrim: '#83817e', amenityCanopy: '#549cab', poolWater: '#419eb9', poolLane: '#ebf5eb',
 };
 
 export function illustrateView({ renderer, scene, camera, sun, ambient, outline, useSolarLighting, width, height }) {

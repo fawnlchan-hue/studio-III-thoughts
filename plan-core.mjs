@@ -152,6 +152,17 @@ export const commercialTypes = {
   office: ['Office', { ...commercialBase, height: 42, podiumTiers: 2, podiumGroundHeight: 5.4, commercialStorey: 3.9 }],
 };
 export const commercialPreset = type => commercialTypes[type]?.[1];
+export const amenityTypes = {
+  auto: ['Automatic by parcel fit', {}],
+  general: ['General amenity', {}],
+  transit: ['Transit stop or station', {}],
+  library: ['Library', { height: 14, split: 'continuous', depthProfile: 'flat', roofStyle: 'level', heightVariation: 0, courtyards: 'none' }],
+  museum: ['Museum', { height: 16, split: 'continuous', depthProfile: 'flat', roofStyle: 'saddle', roofFlow: 72, heightVariation: 8, courtyards: 'none' }],
+  plaza: ['Open-air plaza', {}],
+  pool: ['Swimming pool', {}],
+};
+export const amenityPreset = type => amenityTypes[type]?.[1];
+export const openAmenity = type => ['transit', 'plaza', 'pool'].includes(type);
 export const commercialFrontages = {
   retail: { bay: 5, pier: .36, glass: '#aacbd7', trim: '#494e58', fascia: '#dad3bd', divisions: 2 },
   dining: { bay: 6.3, pier: .38, glass: '#dfb78f', trim: '#78563f', fascia: '#b77855', divisions: 3, awning: .72 },
@@ -219,6 +230,7 @@ export const fillDefaults = {
   height: 12, heightVariation: 16, depthProfile: 'crest', roofStyle: 'flowing', roofFlow: 60, roofTwist: 25, roofPeak: 0,
   residentialType: 'general', residentialStorey: defaultSlabStorey,
   commercialType: 'general', commercialSlabs: 'none', commercialSlabPattern: 'none', commercialStorey: defaultSlabStorey,
+  amenityType: 'auto',
   ...podiumDefaults, podium: 'solid', podiumLiftHeight: 3.25,
 };
 
@@ -236,7 +248,9 @@ export function generateParcelRules(cell, current, random = Math.random) {
   const commercialType = commercial ? (current.commercialType !== 'general' && commercialPreset(current.commercialType)
     ? current.commercialType : pick(Object.keys(commercialFrontages).concat('mixed'))) : 'general';
   const commercialRules = commercialPreset(commercialType);
-  const typical = residentialPreset(residentialType)?.height ?? commercialRules.height ?? current.height;
+  const civic = current.use === 'amenities';
+  const civicRules = civic ? amenityPreset(current.amenityType) : null;
+  const typical = residentialPreset(residentialType)?.height ?? commercialRules.height ?? civicRules?.height ?? current.height;
   const roomy = cell.area >= 350;
   const podium = commercial ? (roomy ? pick(['layered', 'layered', 'layered', 'lifted']) : 'layered')
     : roomy ? pick(['solid', 'solid', 'layered', 'lifted']) : 'solid';
@@ -270,6 +284,12 @@ export function generateParcelRules(cell, current, random = Math.random) {
     result.podiumTiers = roomy ? commercialRules.podiumTiers : 1;
     result.podiumGroundHeight = Math.round((commercialRules.podiumGroundHeight + number(-3, 6) / 10) * 10) / 10;
   }
+  if (civic && current.amenityType !== 'general') {
+    result.podium = 'solid';
+    result.courtyards = 'none';
+    result.split = 'continuous';
+    if (civicRules?.roofStyle) result.roofStyle = civicRules.roofStyle;
+  }
   const slabs = storeySlabSpec(programSlabs(result, current.use));
   if (slabs) {
     result[current.use + 'SlabProjection'] = Math.max(slabProjectionRange[0], Math.round(slabs.projection * number(75, 130)) / 100);
@@ -286,7 +306,7 @@ export function generateParcelRules(cell, current, random = Math.random) {
     result.roofStyle = 'level';
     result.residentialStorey = 3;
   }
-  if (podium === 'lifted') result.podiumLiftHeight = number(4, 12) / 2;
+  if (result.podium === 'lifted') result.podiumLiftHeight = number(4, 12) / 2;
   return result;
 }
 

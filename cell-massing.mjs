@@ -1,7 +1,8 @@
 import Clipper from './vendor/clipper.mjs';
 import { fillDefaults, massingSplitKind, maxMassingGap, minMassingGap, minMassingHeight, minMassingWidth,
   maxRowHousingHeight, minPodiumHeadroom, minPodiumPassageWidth, podiumKind, podiumGroundStoreyHeight, podiumStoreyHeight, podiumTotalHeight, podiumWalkLift, podiumLiftRange,
-  facadeOrientation, programSlabs, storeySlabSpec, hasPodiumShell, commercialFrontage, commercialFrontages } from './plan-core.mjs';
+  facadeOrientation, programSlabs, storeySlabSpec, hasPodiumShell, commercialFrontage, commercialFrontages, amenityTypes, openAmenity } from './plan-core.mjs';
+import { amenityBuilding, amenitySite } from './amenities.mjs';
 
 const scale = 1000;
 const cardinalBearings = { north: { x: 0, z: -1 }, east: { x: 1, z: 0 }, south: { x: 0, z: 1 }, west: { x: -1, z: 0 } };
@@ -438,11 +439,98 @@ function axes(outline, center, turn) {
     xz += w * u * v;
   }
   const angle = Math.atan2(2 * xz, xx - zz) / 2 + turn * Math.PI / 180;
-  const c = Math.cos(angle), s = Math.sin(angle);
+  return orientedAxes(center, Math.cos(angle), Math.sin(angle));
+}
+
+function orientedAxes(center, c, s) {
   return {
     local: ({ x, z }) => [c * (x - center.x) + s * (z - center.z), -s * (x - center.x) + c * (z - center.z)],
     world: (u, v) => [center.x + c * u - s * v, center.z + s * u + c * v],
   };
+}
+
+const amenityCapacity = new WeakMap();
+
+export function amenityProgramFor(cell, { amenityType, minModuleWidth, seam, seed }) {
+  if (amenityType !== 'auto' && Object.hasOwn(amenityTypes, amenityType)) return amenityType;
+  if (!cell) return 'auto';
+  const width = Math.max(9, minModuleWidth ?? fillDefaults.minModuleWidth);
+  const gap = seam ?? minMassingGap;
+  const key = `${width}/${gap}`;
+  let capacity = amenityCapacity.get(cell);
+  if (capacity?.key !== key) {
+    const basis = axes(cell.paths[0], cell.center, 0);
+    const pieces = balancedPieces(cell.paths, basis, { minModuleWidth: width, density: 2 }, gap);
+    const fitsTwo = pieces.filter(piece => hasModuleSpace(openSeam(ringsOf(piece), cell.paths, gap), width)).length >= 2;
+    capacity = { key, fitsTwo };
+    amenityCapacity.set(cell, capacity);
+  }
+  if (!capacity.fitsTwo) return 'transit';
+  const types = (cell.area ?? areaOf(cell.paths)) >= 380 ? ['library', 'museum', 'plaza', 'pool'] : ['library', 'museum', 'plaza'];
+  return types[((Math.imul(seed ?? 1, 2654435761) >>> 0) % 65521) % types.length];
+}
+
+function fitAmenityPad(cell, sizes, preferPath, maxRelief, ground, connect) {
+  const outline = cell.paths[0];
+  const direction = Math.sign(Clipper.Clipper.Area(outline));
+  const basis = axes(outline, cell.center, 0);
+  const [uX, uZ] = basis.world(1, 0);
+  const dx = uX - cell.center.x, dz = uZ - cell.center.z;
+  const candidates = [{ basis }, { basis: orientedAxes(cell.center, -dz, dx) }];
+  if (preferPath && connect) {
+    const edges = outline.map((a, i) => {
+      const b = outline[(i + 1) % outline.length];
+      const u = (b.X - a.X) / scale, v = (b.Y - a.Y) / scale;
+      return { mid: xy({ X: (a.X + b.X) / 2, Y: (a.Y + b.Y) / 2 }), u, v, length: Math.hypot(u, v) };
+    }).filter(e => e.length >= 2.2).sort((a, b) => b.length - a.length);
+    for (const { mid, u, v, length } of edges.slice(0, 8)) {
+      const c = u / length, s = v / length;
+      const outward = { x: direction * s, z: -direction * c };
+      if (connect({ ...mid, y: ground(mid.x, mid.z) + podiumWalkLift }, outward, cell)) {
+        candidates.unshift({ basis: orientedAxes(mid, direction * c, direction * s), pathSide: true });
+        break;
+      }
+    }
+  }
+  for (const [width, depth] of sizes) {
+    let best;
+    for (const option of candidates) {
+      const { basis: frame, pathSide } = option;
+      const [x0, x1, z0, z1] = localBounds(cell.paths, frame);
+      const roomX = x1 - x0 - width, roomZ = z1 - z0 - depth;
+      if (roomX < .08 || roomZ < .08) continue;
+      const sampleCount = 10;
+      for (let i = 0; i <= sampleCount; i++) for (let j = 0; j <= sampleCount; j++) {
+        const u = x0 + width / 2 + .035 + (roomX - .07) * i / sampleCount;
+        const v = z0 + depth / 2 + .035 + (roomZ - .07) * j / sampleCount;
+        const [x, z] = frame.world(u, v);
+        if (!cell.inCell(x, z)) continue;
+        const point = (a, b) => { const [px, pz] = frame.world(u + a, v + b); return { x: px, z: pz }; };
+        const loop = [[-1,-1],[1,-1],[1,1],[-1,1]].map(([a,b]) => point(a * width / 2, b * depth / 2));
+        if (!loop.every(p => cell.inCell(p.x, p.z))) continue;
+        const levels = [...loop, { x, z }].map(p => ground(p.x, p.z));
+        const relief = Math.max(...levels) - Math.min(...levels);
+        if (relief > maxRelief) continue;
+        const fitError = pathSide ? Math.abs(v - depth / 2) * .7 + Math.abs(u) * .12 - 4 : Math.hypot(x - cell.center.x, z - cell.center.z) * .35;
+        const score = relief * 1.7 + fitError;
+        if (best && score >= best.score || difference([solidPath(toPath(loop))], cell.paths).length) continue;
+        best = { width, depth, point, score };
+      }
+    }
+    if (best) return best;
+  }
+  return null;
+}
+
+function outdoorAmenity(cell, config, sample, connect) {
+  const paving = boolean(offset(cell.paths, -.37, .06), [], Clipper.ClipType.ctUnion);
+  const pavedRings = paving.length ? paving.map(part => ringsOf(part).map(loop => loop.map(xy))) : [cell.paths.map(loop => loop.map(xy))];
+  const ground = (x, z) => sample(x, z, cell.y);
+  const maxRelief = config.amenityProgram === 'pool' ? 1.5 : config.amenityProgram === 'transit' ? 1.45 : 2.55;
+  const fit = (sizes, preferPath) => fitAmenityPad(cell, sizes, preferPath, maxRelief, ground, connect);
+  const amenity = amenitySite(config.amenityProgram, pavedRings, fit, ground, config.seed);
+  return !amenity.solids.length && config.amenityType === 'auto' && amenity.program === 'pool'
+    ? amenitySite('plaza', pavedRings, fit, ground, config.seed) : amenity;
 }
 
 function localBounds(paths, basis) {
@@ -1010,6 +1098,14 @@ export function generateMassing(cell, config, sample, palette, connect) {
   config = { ...config, split: massingSplitKind(config.split), minModuleWidth: Math.max(minMassingWidth, config.minModuleWidth ?? 6) };
   result.availableArea = areaOf(cell.paths);
   if (result.availableArea < 3) return result;
+  if (config.use === 'amenities') {
+    config.amenityProgram ??= amenityProgramFor(cell, config);
+    if (openAmenity(config.amenityProgram)) {
+      result.amenity = outdoorAmenity(cell, config, sample, connect);
+      result.envelope = cell.rings.map(ring => ring.map(([x, z]) => ({ x, z })));
+      return result;
+    }
+  }
 
   const podium = podiumKind(config.podium ?? 'solid');
   const hasPodium = podium === 'layered';
@@ -1210,6 +1306,10 @@ export function generateMassing(cell, config, sample, palette, connect) {
   }
   if (!result.masses.length && split) return simpler();
   if (court && result.masses.length) result.courtyard = { roomSize: court.roomSize, limited: court.limited };
+  if (['library', 'museum'].includes(config.amenityProgram)) {
+    result.amenity = amenityBuilding(config.amenityProgram, result.masses, (ring, form) => !difference([solidPath(toPath(ring))],
+      form ? [form.polygon, ...form.holes].map(toPath) : parents).length);
+  }
   return result;
 }
 
