@@ -448,17 +448,19 @@ export function createViewport(stage, data, onSelect, {
       render();
       renderer.domElement.toBlob(callback);
     },
-    async illustration({ useSolarLighting = false, cameraView = camera, width, height, subject, isolateCast = false } = {}) {
+    async illustration({ useSolarLighting = false, cameraView = camera, width, height, subject, isolateCast = false, showRiver = false } = {}) {
       const { illustrateView } = await import('./quick-render.mjs');
       if (!available()) throw new Error('The 3D viewport is unavailable.');
       const faunaVisible = fauna?.group.visible;
       const peopleVisible = people?.group.visible;
+      const hiddenRiver = showRiver ? [...meshes.values()].filter(({ group, mesh }) => group === 'river' && !mesh.visible) : [];
       try {
         if (subject) {
           if (fauna) fauna.group.visible = false;
           scene.add(subject);
         }
         if (isolateCast && people) people.group.visible = false;
+        for (const { mesh } of hiddenRiver) mesh.visible = true;
         return illustrateView({ renderer, scene, camera: cameraView, sun, ambient, outline: studyOutline, useSolarLighting, width, height });
       } finally {
         if (subject) {
@@ -466,6 +468,7 @@ export function createViewport(stage, data, onSelect, {
           if (fauna) fauna.group.visible = faunaVisible;
         }
         if (isolateCast && people) people.group.visible = peopleVisible;
+        for (const { mesh } of hiddenRiver) mesh.visible = false;
         repaint();
       }
     },

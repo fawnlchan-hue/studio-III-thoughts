@@ -51,7 +51,7 @@ function golfCart(index) {
   return { group, legs: [], kind: 'cart' };
 }
 
-function sculpt(kind,index){
+function sculpt(kind,index,arms){
   if (kind === 'cart') return golfCart(index);
   if (kind === 'family') {
     const group = new THREE.Group();
@@ -92,8 +92,8 @@ function sculpt(kind,index){
       stick(leg,[0,0,0],[.015,-.43,0],.057,pants);
       stick(leg,[.015,-.43,0],[-.014,-.87,0],.043,pants);
       part(leg,box,[.043,-.88,0],[.14,.075,.095],'#302635');legs.push(leg);
-      const elbow = [.02,bodyY-.15,side*.24];
-      const hand = kind === 'stroller' ? [.44,.93,side*.19] : scooter ? [.44,.88,side*.20] : board ? [side*.20,1.12,side*.52] : [kind==='crutches'?.15:0,bodyY-.34,side*.26];
+      const elbow = arms?.[side]?.elbow ?? [.02,bodyY-.15,side*.24];
+      const hand = arms?.[side]?.hand ?? (kind === 'stroller' ? [.44,.93,side*.19] : scooter ? [.44,.88,side*.20] : board ? [side*.20,1.12,side*.52] : [kind==='crutches'?.15:0,bodyY-.34,side*.26]);
       stick(rider,[0,bodyY+.1,side*.18],elbow,.043,shirt);
       stick(rider,elbow,hand,.033,skin);
       if(kind==='crutches'){
@@ -410,6 +410,112 @@ export function olderJourneyScene(staging, fieldScale = 1) {
     if (staging === 'duck-pond') duckPond(group);
   }
   group.traverse(node => { if (node.isMesh) { node.castShadow = node.geometry !== waterRipples; node.receiveShadow = true; } });
+  return group;
+}
+
+const visitorArms = {
+  directions: {
+    '-1': { elbow: [.09, .95, -.22], hand: [.38, 1.00, -.14] },
+    '1': { elbow: [.08, .96, .22], hand: [.38, 1.00, .12] },
+  },
+  'river-selfie': { '1': { elbow: [.31, 1.38, .23], hand: [.60, 1.63, .26] } },
+};
+
+function foldedMap(group) {
+  const map = new THREE.Group();
+  map.position.set(.385, 1.025, 0);
+  map.rotation.z = -.24;
+  part(map, box, [0, 0, 0], [.25, .018, .33], '#f5eacf');
+  part(map, box, [.025, .012, -.079], [.082, .006, .13], '#90ada2');
+  stick(map, [-.10, .019, -.07], [.045, .019, -.02], .011, '#798faa');
+  stick(map, [.045, .019, -.02], [.08, .019, .13], .010, '#798faa');
+  group.add(map);
+}
+
+function shopNames() {
+  const canvas = Object.assign(document.createElement('canvas'), { width: 576, height: 48 });
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#445463'; ctx.fillRect(0, 0, 576, 48);
+  ctx.font = '600 24px system-ui'; ctx.textAlign = 'center'; ctx.fillStyle = '#f7e8c4';
+  for (const [i, label] of ['MARKET', 'CAFE', 'BOOKS'].entries()) ctx.fillText(label, 96 + i * 192, 33);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide });
+}
+
+const storeSign = new THREE.PlaneGeometry(8.3, .36);
+const shopGlass = new THREE.MeshLambertMaterial({ color: '#a6d4e7', transparent: true, opacity: .23, depthWrite: false });
+let storeSignMaterial;
+
+function podiumStorefront(group) {
+  const concrete = '#e5d9c1', edge = '#afa694', trim = '#647982';
+  part(group, box, [0, .014, -.90], [10.8, .09, 5.6], '#c9bda7');
+  part(group, box, [0, 4.13, -1.45], [10.75, .32, 5.38], concrete);
+  part(group, box, [0, 4.34, -1.52], [10.42, .17, 5.12], edge);
+  part(group, box, [0, 5.33, -2.03], [9.75, 1.85, 3.30], '#89acbf');
+  part(group, box, [0, 6.27, -2.02], [10.03, .20, 3.48], concrete);
+  for (const x of [-4.7,-1.56,1.56,4.7]) {
+    part(group, cylinder, [x, 1.44, .91], [.135, 2.88, .15], concrete);
+    part(group, podiumCapital, [x, 3.42, .91], [.35, 1.06, .37], concrete);
+    part(group, cylinder, [x, .09, .91], [.22, .16, .23], edge);
+  }
+  part(group, box, [0, 1.48, -2.23], [9.03, 2.95, .17], '#b9a288');
+  for (const x of [-2.77, 0, 2.77]) {
+    part(group, box, [x, .61, -1.84], [1.88, 1.05, .61], '#b6825d');
+    part(group, box, [x, 2.58, -1.66], [1.9, .10, .32], '#f3d4a4');
+    for (let i = 0; i < 5; i++) {
+      const color = ['#cc7754', '#c5b77e', '#8fa991', '#e2c295', '#7c938f'][i];
+      part(group, box, [x - .70 + i * .34, 1.31 + i % 2 * .055, -1.79], [.21, .36 + i % 2 * .15, .24], color);
+    }
+    const glass = new THREE.Mesh(box, shopGlass);
+    glass.position.set(x, 1.43, -1.30); glass.scale.set(2.69, 2.86, .033);
+    group.add(glass);
+    for (const u of [-1.36, -.38, .38, 1.36]) part(group, box, [x + u, 1.48, -1.26], [.045, 2.91, .058], trim);
+    part(group, box, [x, 1.0, -1.22], [.40, .045, .055], '#c3a378');
+  }
+  part(group, box, [0, 3.00, -1.28], [8.44, .13, .10], trim);
+  storeSignMaterial ??= shopNames();
+  const sign = new THREE.Mesh(storeSign, storeSignMaterial);
+  sign.position.set(0, 3.18, -1.20);
+  group.add(sign);
+}
+
+const podiumCapital = new THREE.CylinderGeometry(1, .39, 1, 9);
+
+export function visitorJourneyScene(staging, level, fieldScale) {
+  const group = new THREE.Group();
+  function actor(kind, variant, x, z, angle, arms, size = 1) {
+    const { group: figure, legs } = sculpt(kind, variant, arms);
+    x *= fieldScale;
+    z *= fieldScale;
+    figure.position.set(x, level(x, z), z);
+    figure.rotation.y = -angle;
+    figure.scale.setScalar(size);
+    if (!arms) legs.forEach((leg, i) => { leg.rotation.z = (i ? 1 : -1) * .11; });
+    group.add(figure);
+    return figure;
+  }
+  if (staging === 'directions') {
+    const visitor = actor('visitor', 5, -.61, .14, -.10, visitorArms.directions);
+    foldedMap(visitor);
+    actor('walk', 0, .70, -.12, 3.40, { '1': { elbow: [.30, 1.39, .28], hand: [.56, 1.53, .50] } });
+    const crowd = [[-2.1,.64], [2.22,.35], [-1.45,-.89], [1.53,-1.03], [-2.40,-1.69], [-.54,-1.84], [.40,-2.25],
+      [2.43,-2.12], [-1.65,-2.90], [.01,-3.14], [1.31,-2.60], [3.08,-1.22], [-3.00,-.62], [2.03,-3.45], [-2.55,-3.24], [.92,-3.76]];
+    for (const [i, [x, z]] of crowd.entries()) actor(i % 5 === 0 ? 'student' : i % 7 === 0 ? 'older' : 'walk', i + 6,
+      x, z, [2.4, .46, 3.84, 1.30][i % 4] + .07 * i, undefined, .88 + .035 * (i % 6));
+  } else if (staging === 'podium-shops') {
+    podiumStorefront(group);
+    actor('visitor', 5, -2.22, -.05, -1.53);
+    actor('worker', 8, 2.2, -.84, 2.6, undefined, .95);
+    actor('walk', 4, 3.4, .61, 2.88);
+  } else {
+    const visitor = actor('visitor', 5, 0, 0, -.10, visitorArms['river-selfie']);
+    const phone = part(visitor, box, [.636, 1.682, .263], [.034, .166, .088], '#453747');
+    phone.rotation.z = -.15;
+    part(visitor, box, [.658, 1.707, .271], [.012, .036, .032], '#998e9c');
+    part(visitor, sphere, [.668, 1.712, .269], [.005, .011, .011], '#26283c');
+  }
+  group.traverse(node => { if (node.isMesh) { node.castShadow = !node.material.transparent; node.receiveShadow = true; } });
   return group;
 }
 

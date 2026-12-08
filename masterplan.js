@@ -9,7 +9,7 @@ import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gr
 import { podiumGlazingSurface, podiumKinds, podiumPostSurface, storeySlabMesh } from './tectonics.mjs';
 import { deckGroundMask, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
 import { journeyAreaRing, journeyPathLabels, journeyPeople, journeySettings, journeysInArea, mapJourneys } from './journeys.mjs';
-import { areaCirculation, focusPlanBounds, journeyBoard, perspectiveMoment } from './journey-presentation.mjs';
+import { areaCirculation, focusPlanBounds, journeyBoard, perspectiveMoment, riverViewpoint } from './journey-presentation.mjs';
 import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
 import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
 import { physicalDimensions, physicalSettings, physicalStl, preparePhysicalModel } from './physical-model.mjs';
@@ -823,7 +823,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   const cellGraphics = new Map();
   const blueOutline = decks.some(layer => layer.tier === 'high') && highDeckOutline ? ringPath(highDeckOutline) : null;
   const networkBase = Object.entries(pathRoles).map(([name, tier]) => [tier === 'high' && blueOutline ? blueOutline : ringPath(partition.paths[name].flat()), tier]);
-  const riverBase = meshDrawing(model.objects.filter(object => object.group === 'river'));
+  const riverObjects = model.objects.filter(object => object.group === 'river');
+  const riverBase = meshDrawing(riverObjects);
+  let riverTriangles, riverElevation;
   const named = [...cells].map(([id, cell]) => [id, cell.label]);
   options($('cell'), named, 'Choose a cell');
   options($('sun-parcel'), named, 'Choose a parcel');
@@ -2314,14 +2316,19 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
             const grade = designGround(x, z, y), deck = deckGrade(x, z);
             return deck !== undefined && Math.abs(deck - y) < Math.abs(grade - y) ? deck : grade;
           },
-          openGround(x, z) {
+          riverView(point) {
+            riverTriangles ??= riverObjects.flatMap(trianglesOf);
+            riverElevation ??= terrainSampler({ objects: riverObjects.map(object => ({ ...object, group: 'terrain' })) });
+            return riverViewpoint(point, focus.ring, riverTriangles, riverElevation, designGround);
+          },
+          openGround(x, z, staging) {
             if (onPath(x, z)) return null;
             const hit = localCells(x, z).find(([id, cell]) => cell.inCell(x, z) && !buildingOwner(id)
               && !(casinoVisible() && casino.cells.includes(id)) && !displayed.get(id)?.length);
             if (!hit) return null;
             const [id, cell] = hit;
             const y = designGround(x, z, cell.y);
-            if (person === 'elder' && (deckGrade(x, z) ?? -Infinity) >= y - .20) return null;
+            if ((person === 'elder' || staging === 'directions') && (deckGrade(x, z) ?? -Infinity) >= y - .20) return null;
             return { y, green: displayedParks.has(id) || cellUse(id) === 'public' };
           },
         } : undefined;

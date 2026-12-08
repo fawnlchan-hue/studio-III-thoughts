@@ -17,11 +17,14 @@ export const journeyPeople = {
       { at: .81, seconds: 0, staging: 'garden-walk', activity: 'A walk through the greenspace', description: 'He follows a curving path between trees and planted beds.' },
     ] },
   solo: { label: 'Solo visitor', color: '#9063c7',
-    description: 'A solo visitor explores unfamiliar places and seeks out lively experiences. Their pace varies as they look around and meet people.',
+    description: 'A solo visitor asks for directions in a crowd, explores the shops under a lifted podium, and pauses for a selfie by the river.',
     preference: 'Primary and secondary paths', speed: 1.1, speeds: { high: 1.42, moderate: .95, low: .85 },
     slopeCost: 2.5, tiers: { high: 1.12, moderate: .46, low: 3.4 },
-    walking: ['Explore the network', 'Look for the next discovery'],
-    pauses: [{ at: .38, seconds: 40, activity: 'Pause to explore' }, { at: .72, seconds: 50, activity: 'Meet other visitors' }] },
+    moments: [
+      { at: .20, seconds: 35, staging: 'directions', activity: 'Asking for directions', description: 'In a busy crowd, the visitor opens a map and asks someone which way to go.' },
+      { at: .51, seconds: 0, staging: 'podium-shops', activity: 'Exploring the storefronts', description: 'They slow down to browse the shops beneath a lifted podium.' },
+      { at: .82, seconds: 45, staging: 'river-selfie', activity: 'A selfie by the river', description: 'They raise their phone to frame the river behind them.' },
+    ] },
 };
 
 export const journeyPathLabels = { high: 'Primary', moderate: 'Secondary', low: 'Tertiary' };
@@ -301,12 +304,7 @@ function studyTrace(points, profile) {
   }).filter(segment => segment.length > .001);
   const distance = segments.reduce((sum, segment) => sum + segment.length, 0);
   if (distance < .25) return null;
-  let events = profile.moments;
-  if (!events) {
-    const pauses = distance < 22 ? [{ ...profile.pauses.at(-1), at: .52 }] : profile.pauses;
-    const walking = (pauses.length === 1 ? [.23, .80] : [.16]).map((at, i) => ({ at, seconds: 0, activity: profile.walking[i] }));
-    events = [...pauses, ...walking].sort((a, b) => a.at - b.at);
-  }
+  const events = profile.moments;
   const moments = [], pathDistances = { high: 0, moderate: 0, low: 0 };
   let walked = 0, walkSeconds = 0, dwell = 0, nearGround = 0, surveyed = 0, next = 0;
   for (const { a, b, length } of segments) {

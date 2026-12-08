@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { inJourneyArea, journeyPeople } from './journeys.mjs';
 import { organicLoop } from './park-landscape.mjs';
-import { familyJourneyScene, journeyFigure, olderJourneyScene } from './people.mjs';
+import { familyJourneyScene, journeyFigure, olderJourneyScene, visitorJourneyScene } from './people.mjs';
 
 const ns = 'http://www.w3.org/2000/svg';
 const vector = ({ x, y, z }) => new THREE.Vector3(x, y, z);
@@ -81,10 +81,45 @@ const compositions = {
   newspaper: { lens: 42, eye: [2.58, 1.32, 2.95], focus: [-.55, .76, 0], footprint: [-1.7, 1.05, -.95, .95] },
   'duck-pond': { lens: 47, eye: [2.33, 1.22, 4.06], focus: [1.14, .49, -.48], footprint: [-1.54, 4.85, -2.2, 1.48] },
   'garden-walk': { lens: 57, eye: [-4.92, 1.52, -1.26], focus: [2.28, 1.20, .09], footprint: [-5.4, 5.4, -3.12, 3.12] },
+  directions: { lens: 49, eye: [-.12, 1.40, 3.90], focus: [.08, 1.08, -.40], footprint: [-3.2, 3.25, -3.9, 4.1] },
+  'podium-shops': { lens: 61, eye: [-4.45, 1.67, 3.60], focus: [.18, 2.03, -.96], footprint: [-5.45, 5.45, -4.2, 3.7] },
+  'river-selfie': { lens: 42, eye: [2.40, 1.82, 1.16], focus: [-.25, 1.40, -.56] },
 };
 
+export function riverViewpoint(point, ring, triangles, water, ground) {
+  let best, bestCost = Infinity;
+  for (const { p } of triangles) for (let i = 0; i < 9; i += 3) {
+    const j = (i + 3) % 9, dx = p[j] - p[i], dz = p[j + 2] - p[i + 2];
+    const length = Math.hypot(dx, dz);
+    if (length < .25) continue;
+    const fraction = Math.max(.025, Math.min(.975, ((point.x - p[i]) * dx + (point.z - p[i + 2]) * dz) / length ** 2));
+    const x = p[i] + fraction * dx, z = p[i + 2] + fraction * dz;
+    for (const side of [-1, 1]) {
+      const nx = -side * dz / length, nz = side * dx / length;
+      if (![4, 13, 25].every(step => Number.isFinite(water(x - nx * step, z - nz * step)))) continue;
+      for (const offset of [3.4, 5.2, 7.6]) {
+        const stand = { x: x + nx * offset, z: z + nz * offset };
+        if (Number.isFinite(water(stand.x, stand.z))) continue;
+        const y = ground(stand.x, stand.z);
+        const [eyeX, , eyeZ] = compositions['river-selfie'].eye;
+        const cameraGround = ground(stand.x + nx * eyeX - nz * eyeZ, stand.z + nz * eyeX + nx * eyeZ);
+        const foreground = ground(x + nx * 1.4, z + nz * 1.4);
+        if (!Number.isFinite(y) || !Number.isFinite(cameraGround) || Math.abs(cameraGround - y) > 2 || foreground > y + .5) continue;
+        const cost = Math.hypot(point.x - stand.x, point.z - stand.z) + (inJourneyArea(stand, ring) ? 0 : 48)
+          + offset * .8 + Math.abs(cameraGround - y) * 6;
+        if (cost < bestCost) {
+          best = { point: { ...stand, y }, angle: Math.atan2(nz, nx) };
+          bestCost = cost;
+        }
+      }
+    }
+  }
+  return best;
+}
+
 function stagedPerspective(moment, person, environment, width, height) {
-  const { point, angle, staging } = moment;
+  const { staging } = moment;
+  const { point, angle } = (staging === 'river-selfie' && environment?.riverView?.(moment.point)) || moment;
   const composition = compositions[staging];
   const ground = environment?.ground ?? (() => undefined);
   const anchor = vector(point), heading = new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle));
@@ -92,19 +127,21 @@ function stagedPerspective(moment, person, environment, width, height) {
   const onStage = (x, z) => anchor.clone().addScaledVector(heading, x).addScaledVector(side, z);
   let fieldScale = 1;
   if (composition.footprint && environment) {
-    // Find a level patch within the focus area for the temporary scene props.
+    // Keep the camera and temporary cast clear of buildings and overhead paths.
     let choice;
     const offsets = [0, 4, -4, 8, -8, 12, -12, 17, -17, 22, -22, 28, -28];
     const [minX, maxX, minZ, maxZ] = composition.footprint;
     const corners = [[minX, minZ], [maxX, minZ], [maxX, maxZ], [minX, maxZ]];
     const samples = [[0, 0], ...corners];
-    if (staging === 'garden-walk') samples.push([minX, 0], [maxX, 0], [0, minZ], [0, maxZ], [minX / 2, 0], [maxX / 2, 0]);
-    for (const scale of staging === 'garden-walk' ? [1, .80, .65] : [1]) {
+    if (staging === 'garden-walk' || person === 'solo') samples.push([minX, 0], [maxX, 0], [0, minZ], [0, maxZ]);
+    if (staging === 'garden-walk') samples.push([minX / 2, 0], [maxX / 2, 0]);
+    const compact = staging === 'garden-walk' || staging === 'directions';
+    for (const scale of compact ? [1, .80, .65] : [1]) {
       let best = Infinity;
       for (const forward of offsets) for (const across of offsets) {
         const probes = samples.map(([x, z]) => onStage(forward + x * scale, across + z * scale));
         if (!probes.every(probe => inJourneyArea(probe, environment.ring))) continue;
-        const open = probes.map(({ x, z }) => environment.openGround(x, z));
+        const open = probes.map(({ x, z }) => environment.openGround(x, z, staging));
         if (!open.every(Boolean)) continue;
         const heights = open.map(item => item.y);
         const relief = Math.max(...heights) - Math.min(...heights);
@@ -126,10 +163,13 @@ function stagedPerspective(moment, person, environment, width, height) {
   const cameraGrade = ground(camera.position.x, camera.position.z, anchor.y);
   if (Number.isFinite(cameraGrade) && cameraGrade < anchor.y + 1.9) camera.position.y = Math.max(camera.position.y, cameraGrade + .42);
   camera.lookAt(world(composition.focus));
-  const subject = person === 'elder' ? olderJourneyScene(staging, fieldScale) : familyJourneyScene(staging, (x, z) => {
+  const level = (x, z) => {
     const at = onStage(x, z), height = ground(at.x, at.z, anchor.y);
-    return staging !== 'playground' && Number.isFinite(height) && Math.abs(height - anchor.y) < .9 ? height - anchor.y : 0;
-  });
+    return Number.isFinite(height) && Math.abs(height - anchor.y) < .9 ? height - anchor.y : 0;
+  };
+  const subject = person === 'elder' ? olderJourneyScene(staging, fieldScale)
+    : person === 'family' ? familyJourneyScene(staging, staging === 'playground' ? () => 0 : level)
+      : visitorJourneyScene(staging, staging === 'podium-shops' ? () => .06 : level, fieldScale);
   subject.position.copy(anchor);
   subject.rotation.y = -angle;
   return { camera, subject };
@@ -138,7 +178,7 @@ function stagedPerspective(moment, person, environment, width, height) {
 export function perspectiveMoment(viewport, moment, person, environment, width = 880, height = 495) {
   if (Object.hasOwn(compositions, moment.staging)) {
     const { camera, subject } = stagedPerspective(moment, person, environment, width, height);
-    return viewport.illustration({ cameraView: camera, width, height, subject, isolateCast: true });
+    return viewport.illustration({ cameraView: camera, width, height, subject, isolateCast: true, showRiver: moment.staging === 'river-selfie' });
   }
   const camera = new THREE.PerspectiveCamera(58, width / height, .24, 4600);
   const { point, angle } = moment;
