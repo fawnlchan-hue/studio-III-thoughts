@@ -9,7 +9,7 @@ export const journeyPeople = {
     preference: 'Ground-level tertiary and secondary paths', speed: .69, slopeCost: 20, groundCost: 1.1,
     tiers: { high: 3.25, moderate: 1.05, low: .76 }, walking: ['Follow the quiet path', 'Continue the routine'],
     pauses: [{ at: .56, seconds: 35, activity: 'Rest along the familiar route' }] },
-  solo: { label: 'Solo visitor', convergence: 'High convergence', color: '#9063c7',
+  solo: { label: 'Solo visitor', color: '#9063c7',
     description: 'A solo visitor explores unfamiliar places and seeks out lively experiences. Their pace varies as they look around and meet people.',
     preference: 'Primary and secondary paths', speed: 1.1, speeds: { high: 1.42, moderate: .95, low: .85 },
     slopeCost: 2.5, tiers: { high: 1.12, moderate: .46, low: 3.4 },

@@ -2197,7 +2197,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     for (const item of $('journey-people').children) item.setAttribute('aria-pressed', item.dataset.person === person);
     $('journey-compare').checked = state.journeys.compare;
     $('journey-title').textContent = profile.label;
-    $('journey-convergence').textContent = profile.convergence;
+    $('journey-convergence').textContent = profile.convergence ?? '';
     $('journey-description').textContent = profile.description;
     $('journey-preference').textContent = profile.preference;
     $('journey-summary').textContent = route

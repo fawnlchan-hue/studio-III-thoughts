@@ -128,7 +128,8 @@ export async function journeyBoard(plan, area, person, routes, frames) {
   ctx.fillStyle = '#705873'; ctx.font = '700 22px system-ui'; ctx.fillText('JOURNEYS', left, 74);
   ctx.font = '600 75px Georgia'; ctx.fillStyle = '#2e2530'; ctx.fillText(profile.label, left, 153);
   ctx.font = '600 26px system-ui'; ctx.fillStyle = '#624d66';
-  ctx.fillText(fitText(ctx, profile.convergence + ' · ' + area.name, 860), left, 196);
+  const subtitle = [profile.convergence, area.name].filter(Boolean).join(' · ');
+  ctx.fillText(fitText(ctx, subtitle, 860), left, 196);
   ctx.font = '22px system-ui'; ctx.fillStyle = '#2e2530';
   wrappedText(ctx, profile.description, 825, left, 231, 29);
 

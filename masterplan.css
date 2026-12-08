@@ -57,7 +57,7 @@
 .journey-kicker { margin:0 0 .3em; color:#705873; font-size:clamp(11px,1.13cqw,22px); letter-spacing:.085em; text-transform:uppercase; font-weight:700; }
 #journey-title { margin:0; font:600 clamp(30px,4.1cqw,78px)/1.03 Georgia, serif; letter-spacing:-.03em; }
 .journey-subtitle { margin:.52em 0 .6em; font-size:clamp(13px,1.34cqw,26px); color:#624d66; }
-#journey-focus-name:not(:empty)::before { content:" · "; color:#ab9dac; }
+#journey-convergence:not(:empty) + #journey-focus-name:not(:empty)::before { content:" · "; color:#ab9dac; }
 #journey-description { max-width:47ch; margin:0; font-size:clamp(12px,1.23cqw,24px); line-height:1.42; }
 #journey-preference { margin:.38em 0 0; color:var(--note-ink); font-size:clamp(11px,1.04cqw,20px); }
 #journey-map-slot { grid-area:map; display:grid; place-items:center; container-type:size; min-height:0; overflow:hidden; }
