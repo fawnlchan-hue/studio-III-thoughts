@@ -1,5 +1,5 @@
 import { ShapeUtils, Vector2 } from 'three';
-import { facadeOrientation, storeySlabSpec } from './plan-core.mjs';
+import { commercialFrontage, commercialFrontages, facadeOrientation, storeySlabSpec } from './plan-core.mjs';
 import { storeySlabPlates } from './cell-massing.mjs';
 
 export const podiumKinds = { solid: 'Plain base', lifted: 'Lifted podium', layered: 'Layered podium' };
@@ -51,6 +51,87 @@ export function podiumGlazingSurface(panes, ground) {
     }
   }
   return { positions, indices, glazing: true };
+}
+
+export function* commercialPodiumSurfaces(panes, ground) {
+  for (const [program, bays] of Map.groupBy(panes, pane => pane.program)) {
+    const style = commercialFrontages[program];
+    yield [style.glass, podiumGlazingSurface(bays, ground)];
+    const trim = { positions: [], indices: [] }, fascia = { positions: [], indices: [] };
+    for (const { a, b, nx, nz, floor, top, followsGround, grade, tier } of bays) {
+      const length = Math.hypot(b.x - a.x, b.z - a.z);
+      const low = followsGround ? Math.max(ground(a.x, a.z, grade), ground(b.x, b.z, grade)) + .08 : floor + .05;
+      const high = top - .05;
+      if (high - low < .7) continue;
+      const edge = Math.min(.19, .07 / length);
+      const header = high - Math.min(.52, (high - low) * .24);
+      const rail = (start, end, bottom, cap, mesh = trim, projection = .04) => {
+        const i = mesh.positions.length / 3;
+        for (const t of [start, end]) {
+          const x = a.x + (b.x - a.x) * t + nx * projection, z = a.z + (b.z - a.z) * t + nz * projection;
+          mesh.positions.push(x, bottom, z, x, cap, z);
+        }
+        mesh.indices.push(i, i + 2, i + 1, i + 1, i + 2, i + 3);
+      };
+      rail(0, edge, low, high);
+      rail(1 - edge, 1, low, high);
+      rail(0, 1, low, low + .045);
+      rail(0, 1, header - .025, header + .025);
+      for (let j = 1; j < style.divisions; j++) {
+        const t = j / style.divisions;
+        rail(t - edge * .34, t + edge * .34, low, header);
+      }
+      rail(0, 1, high - (tier ? .09 : .23), high, fascia, .065);
+      if (!tier && style.awning && high - low >= 2.55) {
+        const i = fascia.positions.length / 3;
+        for (const { x, z } of [a, b]) {
+          fascia.positions.push(x + nx * .045, high - .09, z + nz * .045,
+            x + nx * style.awning, high - .24, z + nz * style.awning);
+        }
+        fascia.indices.push(i, i + 2, i + 1, i + 1, i + 2, i + 3);
+        rail(0, 1, high - .33, high - .24, fascia, style.awning);
+      }
+    }
+    yield [style.trim, trim];
+    yield [style.fascia, fascia];
+  }
+}
+
+export function* commercialFacadeSurfaces(form, ground) {
+  const type = form.commercialType;
+  const lifted = form.liftedFrontage;
+  const program = commercialFrontage(type, lifted ? 0 : 1, 0);
+  const spec = storeySlabSpec(form.storeySlabs);
+  if (!program || !lifted && (!spec || !['office', 'hotel'].includes(program))) return;
+  const ring = form.polygon, orientation = facadeOrientation(ring);
+  const storey = lifted ? form.height : spec.storey;
+  const panes = [];
+  for (const [i, a] of ring.entries()) {
+    const b = ring[(i + 1) % ring.length];
+    const length = Math.hypot(b.x - a.x, b.z - a.z);
+    if (length < 1.9) continue;
+    const nx = orientation * (b.z - a.z) / length, nz = -orientation * (b.x - a.x) / length;
+    const count = Math.max(1, Math.round(length / (lifted ? commercialFrontages[program].bay : program === 'hotel' ? 3.4 : 4.7)));
+    const along = t => ({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t });
+    for (let j = 0; j < count; j++) {
+      const pier = lifted ? .11 : program === 'hotel' ? .20 : .064;
+      const left = (j + pier) / count, right = (j + 1 - pier) / count;
+      const start = along(left), end = along(right);
+      const roof = lifted ? form.height + Math.min(a.base ?? 0, b.base ?? 0)
+        : Math.min(...[start, along((left + right) / 2), end].map(form.roofAt));
+      const limit = lifted ? 1 : Math.ceil(roof / storey);
+      for (let level = 0; level < limit; level++) {
+        const floor = form.y + level * storey + (lifted ? 0 : program === 'hotel' ? .61 : .30);
+        const top = form.y + Math.min((level + 1) * storey - (lifted ? .30 : .22), roof - .13);
+        if (top - floor < 1.05) continue;
+        const project = ({ x, z }) => ({ x: x + nx * .025, z: z + nz * .025 });
+        const frontage = lifted ? commercialFrontage(type, 0, j) : program;
+        panes.push({ a: project(start), b: project(end), nx, nz, program: frontage, floor, top, tier: lifted ? 0 : level + 1,
+          followsGround: lifted, grade: form.y });
+      }
+    }
+  }
+  yield* commercialPodiumSurfaces(panes, ground);
 }
 
 export function storeySlabMesh(form) {

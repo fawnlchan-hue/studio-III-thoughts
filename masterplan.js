@@ -6,7 +6,7 @@ import { makeAppearance, pathRoles, terrainPaint, textures, patternDefinitions, 
 import { addParkObjects, generatePark, landscapeGroups, parkDefaults, parkFeatureRing, parkLabels, parkPalette } from './parks.mjs';
 import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
-import { podiumGlazingSurface, podiumKinds, podiumPostSurface, storeySlabMesh } from './tectonics.mjs';
+import { commercialFacadeSurfaces, commercialPodiumSurfaces, podiumGlazingSurface, podiumKinds, podiumPostSurface, storeySlabMesh } from './tectonics.mjs';
 import { deckGroundMask, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
 import { journeyAreaRing, journeyPathLabels, journeyPeople, journeySettings, journeysInArea, mapJourneys } from './journeys.mjs';
 import { areaCirculation, focusPlanBounds, journeyBoard, perspectiveMoment, riverViewpoint } from './journey-presentation.mjs';
@@ -18,8 +18,9 @@ import {
   tiers, profiles, destinationUses, parcelUses, landmarks, fillDefaults, landmarkDefaults, generateParcelRules, meters,
   massingSplits, massingSplitKind, minMassingGap, maxMassingGap, minMassingWidth, minMassingHeight, maxRowHousingHeight,
   minPodiumHeadroom, minPodiumPassageWidth, minPodiumGroundHeight, maxPodiumGroundHeight,
-  podiumKind, podiumGroundStoreyHeight, podiumTotalHeight, podiumWalkLift, podiumLiftRange,
-  residentialTypes, residentialPreset, residentialSlabPatterns, slabPatternFor, commercialSlabStyles, minSlabStorey, maxSlabStorey,
+  podiumKind, podiumGroundStoreyHeight, podiumTotalHeight, podiumWalkLift, podiumLiftRange, hasPodiumShell,
+  residentialTypes, residentialPreset, residentialSlabPatterns, slabPatternFor,
+  commercialTypes, commercialPreset, commercialSlabStyles, commercialSlabPatterns, minSlabStorey, maxSlabStorey,
   programSlabs, storeySlabSpec, slabProjectionRange, slabDepthRange, slabSides, terraceSides, terraceUses, defaultSlabBias,
   tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
   trianglesOf, terrainSampler, riverProximity, footprint, fits, groundBase, route,
@@ -104,7 +105,9 @@ const fillFields = {
   residentialTerraceSide: ['Terrace direction', terraceSides],
   residentialTerraceUse: ['Roof terrace use', terraceUses],
   ...slabSizeFields('residential'),
+  commercialType: ['Commercial program', commercialTypes],
   commercialSlabs: ['Commercial slab edges', commercialSlabStyles],
+  commercialSlabPattern: ['Slab connection pattern', commercialSlabPatterns],
   commercialStorey: ['Commercial floor-to-floor height', minSlabStorey, maxSlabStorey, .1, ' m'],
   ...slabSizeFields('commercial'),
   podium: ['Ground condition', podiumKinds],
@@ -120,7 +123,7 @@ const massingSections = {
   split: ['Subdivision', 'Set the number, spacing, and angle of the cuts. Each connected piece follows the shared parcel roof.'],
   height: ['Height', 'Shape one roof of connected low-poly planes across the parcel. Move the peak and lower the opposite end, adjust the rise and fall with relief, or roll the roof with twist.'],
   residentialType: ['Residential storeys', 'Add repeated floor slabs to residential massing.'],
-  commercialSlabs: ['Commercial storeys', 'Add repeated floor slabs to commercial massing.'],
+  commercialType: ['Commercial storeys', 'Choose a frontage and starting dimensions for commercial massing.'],
   podium: ['Ground & openings', 'Choose a plain base, a lifted podium, or a layered podium with terraces and ground passages.'],
 };
 const splitDescriptions = {
@@ -153,19 +156,21 @@ const massingFieldHints = {
   residentialTerraceSide: 'Choose the side the upper floors step back from. North opens the terraces to the north.',
   residentialTerraceUse: 'Add planting and a paved walk on wider roof terraces, or keep the full deck paved.',
   residentialSlabBias: 'Increase this for a deeper overhang on the chosen side and a shallower one opposite.',
-  commercialSlabs: 'Choose the projection of the slab edges along the façade.',
+  commercialType: 'Set the storefront, dining, bar, hotel, or office frontage. Parcel settings override the starting dimensions.',
+  commercialSlabs: 'Choose shallow floor bands or deeper projections for canopies and terraces.',
+  commercialSlabPattern: 'Keep the bands clean or join them with single-storey or staggered stars.',
   commercialStorey: 'Set the vertical distance between successive slabs above the base or podium.',
   commercialSlabBias: 'Increase this to project farther on the chosen side and less on the opposite side.',
   podium: 'Choose how the building meets the ground and where people can pass through.',
   podiumLiftHeight: 'Raise the existing massing by this amount on a podium that follows its footprint.',
-  podiumGroundHeight: 'Set the height from the base datum to the first residential slab. Ground-level pillars and recessed rooms extend up to it.',
-  podiumStorey: 'Set the floor-to-floor height of the podium. Residential ground-level height can be adjusted independently.',
+  podiumGroundHeight: 'Set the height from the base datum to the first podium slab. Ground-level pillars and recessed rooms extend up to it.',
+  podiumStorey: 'Set the floor-to-floor height of the upper podium levels.',
   podiumTiers: 'Choose one storey for a shallow base beneath lower-rise buildings, or stack up to five storeys.',
   podiumSpread: 'Adjust the depth of the stepped terraces and projecting slab edges.',
   podiumTerraceSide: 'Choose which side gets the deeper terraces.',
   podiumLandscape: 'Choose planted ledges with paved walks or fully paved terraces.',
   podiumGround: 'Reserve planted space at grade along the podium and passage entrances.',
-  podiumGlazing: 'Recess soft-blue window bays between solid walls on each podium level.',
+  podiumGlazing: 'Recess window bays between solid walls. Commercial bays follow the selected program.',
   podiumBridges: 'Bridge selected gaps at shared floor levels, with aligned top and bottom slabs and an opening at least 4 m wide and 3 m high.',
   podiumAccess: 'Find nearby paths and underpasses automatically or set the passage bearing yourself.',
   podiumClearance: 'Set the free height under a tier that bridges the passage.',
@@ -297,7 +302,7 @@ function bindFields(container, fields, callback, live = true) {
       heading.textContent = title;
       section.append(heading);
       if (name === 'residentialType') residentialSection = section;
-      if (name === 'commercialSlabs') commercialSection = section;
+      if (name === 'commercialType') commercialSection = section;
       if (description) {
         const hint = document.createElement('p');
         hint.className = 'hint';
@@ -360,6 +365,9 @@ function bindFields(container, fields, callback, live = true) {
     if (residentialSection) residentialSection.hidden = values.use !== 'residential';
     if (commercialSection) commercialSection.hidden = values.use !== 'commercial';
     const spec = storeySlabSpec(programSlabs(values));
+    const commercialFrontage = values.use === 'commercial' && values.commercialType && values.commercialType !== 'general';
+    const glazingOption = show.podiumGlazing?.querySelector('option[value="blue"]');
+    if (glazingOption) glazingOption.textContent = commercialFrontage ? 'Program-specific glazing' : podiumLandscapeFields.podiumGlazing[1].blue;
     if (sections === massingSections) {
       const height = $(container.id + '-height');
       height.max = rowHousing ? maxRowHousingHeight : fillFields.height[2];
@@ -389,7 +397,8 @@ function bindFields(container, fields, callback, live = true) {
           : residentialSlabField(name) ? values.residentialType === 'general'
           : commercialSlabField(name) ? values.commercialSlabs === 'none'
           : name === 'podiumLiftHeight' ? ground !== 'lifted'
-          : name === 'podiumGroundHeight' ? !layered || values.use !== 'residential'
+          : name === 'podiumGroundHeight' ? !layered || !hasPodiumShell(values.use)
+          : name === 'podiumGlazing' ? !layered && !(ground === 'lifted' && commercialFrontage)
           : name === 'podiumBridges' ? !layered
           : name === 'occupancy' || Object.hasOwn(podiumLandscapeFields, name) || Object.hasOwn(podiumFields, name) ? !layered
           : Object.hasOwn(openingControls, name) ? !layered || name !== 'openingWidth' && values.podiumAccess !== 'manual'
@@ -1109,7 +1118,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const seed = [...id].reduce((hash, char) => (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0, 1) % 2147483647 || 1;
     const riverReduction = (nearRiver.get(id) ?? 0) * state.site.riverGradient / 100;
     const site = state.site.rules, program = state.programRules[use];
-    const preset = use === 'residential' ? residentialPreset(extra?.residentialType ?? program?.residentialType ?? site.residentialType) : null;
+    const preset = use === 'residential' ? residentialPreset(extra?.residentialType ?? program?.residentialType ?? site.residentialType)
+      : use === 'commercial' ? commercialPreset(extra?.commercialType ?? program?.commercialType ?? site.commercialType) : null;
     return { ...fillDefaults, ...parkDefaults, layout: 'massing', parkSeed: 0,
       seed, ...preset, ...site, ...program, ...extra, use, riverReduction };
   }
@@ -1253,7 +1263,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (!selected) return;
     fillDraft[name] = value;
     saveWorkspace();
-    if (['split', 'courtyards', 'roofStyle', 'roofFlow', 'podium', 'podiumTiers', 'podiumAccess', 'residentialType', 'commercialSlabs'].includes(name)) showFill(effectiveRules(selected, fillDraft));
+    if (['split', 'courtyards', 'roofStyle', 'roofFlow', 'podium', 'podiumTiers', 'podiumAccess', 'residentialType', 'commercialType', 'commercialSlabs'].includes(name)) showFill(effectiveRules(selected, fillDraft));
     if (hasMassing(selected)) {
       state.fills[selected] = { ...fillDraft };
       refresh(true);
@@ -1320,7 +1330,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const scope = $('rule-scope').value;
     const rules = scope === 'site' ? state.site.rules : (state.programRules[scope] ??= {});
     rules[name] = value;
-    if (['split', 'courtyards', 'roofStyle', 'roofFlow', 'podium', 'podiumTiers', 'podiumAccess', 'residentialType', 'commercialSlabs'].includes(name)) updateRules();
+    if (['split', 'courtyards', 'roofStyle', 'roofFlow', 'podium', 'podiumTiers', 'podiumAccess', 'residentialType', 'commercialType', 'commercialSlabs'].includes(name)) updateRules();
     refresh(true);
   }, false);
   const riverField = document.createElement('div');
@@ -1613,7 +1623,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('program-park-fields').hidden = !park;
     $('program-park-density').value = program?.parkDensity ?? parkDefaults.parkDensity;
     $('rule-fields').hidden = park;
-    const preset = scope === 'residential' ? residentialPreset(program?.residentialType ?? state.site.rules.residentialType) : null;
+    const preset = scope === 'residential' ? residentialPreset(program?.residentialType ?? state.site.rules.residentialType)
+      : scope === 'commercial' ? commercialPreset(program?.commercialType ?? state.site.rules.commercialType) : null;
     showRule({ ...fillDefaults, ...preset, ...state.site.rules, ...program, use: scope });
   }
 
@@ -2005,8 +2016,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           fill: slab.openDeck ? podiumPaving : podiumTone(state.appearance.programs[cellUse(id)].color, slab.tier), 'stroke-linejoin': 'round', 'stroke-width': '.45',
           'data-cell': id, 'data-podium-tier': slab.tier }));
         for (const terrace of terraces) if (!terrace.roof) drawTerrace(id, terrace);
-        for (const { a, b, tier } of glazing) massing.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z,
-          stroke: '#64879e', 'stroke-width': .55, 'data-podium-glazing': id, 'data-podium-glazing-tier': tier }));
+        for (const { a, b, tier, program } of glazing) massing.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z,
+          stroke: '#64879e', 'stroke-width': .55, 'data-podium-glazing': id, 'data-podium-glazing-tier': tier,
+          ...(program && { 'data-commercial-frontage': program }) }));
         for (const post of posts) if (post.tier === 0) massing.append(svg('polygon', { points: outline(post.polygon),
           fill: podiumPaving, stroke: '#78614d', 'stroke-width': .25, 'data-podium-post': id, 'data-column-storeys': post.levels }));
         for (const bridge of bridges) {
@@ -2652,7 +2664,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     return { positions, indices };
   }
 
-  function* podiumSurfaces({ terraces, groundBeds, posts, glazing, passage, grade }, trimWalk) {
+  function* podiumSurfaces({ podiums, terraces, groundBeds, posts, glazing, passage, grade }, trimWalk) {
     const surfaceAt = (rings, height, kind, spacing) => landscapeSurface(rings.map(ring => ring.map(({ x, z }) => [x, z])), height, kind, spacing);
     for (const bed of groundBeds) {
       yield [podiumGarden, surfaceAt(bed, (x, z) => designGround(x, z, grade ?? 0) + .22, 'podium ground planting', 5)];
@@ -2676,7 +2688,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
     }
     if (posts.length) yield [podiumPaving, podiumPostSurface(posts)];
-    if (glazing.length) yield [podiumGlass, podiumGlazingSurface(glazing, designGround)];
+    const standardGlass = glazing.filter(pane => !pane.program);
+    if (standardGlass.length) yield [podiumGlass, podiumGlazingSurface(standardGlass, designGround)];
+    yield* commercialPodiumSurfaces(glazing.filter(pane => pane.program), designGround);
+    for (const slab of podiums) if (slab.liftedFrontage) yield* commercialFacadeSurfaces(slab, designGround);
     for (const walk of [passage, passage?.branch].filter(Boolean)) {
       const drape = (x, z) => designGround(x, z, walk.points[0].y) + podiumWalkLift - .075;
       yield [podiumWalk, trimWalk(walkwayMesh({ ...walk, drape, flare: 0 }, 'podium passage'))];
@@ -2922,6 +2937,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
             batchSurface(color, slabs);
             if (slabs.joins) batchSurface(color, slabs.joins);
             if (slabs.panes) batchSurface('#96b4ca', slabs.panes);
+          }
+          for (const [color, surface] of commercialFacadeSurfaces(form, designGround)) {
+            batchSurface(color, { ...surface, renderRole: surface.glazing ? 'glazing' : 'detail' });
           }
         }
         yield;
@@ -3362,6 +3380,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           const slabs = storeySlabMesh(item);
           for (const surface of spec.physical ? [slabs] : [slabs, slabs.joins, slabs.panes]) {
             if (surface?.indices.length) addMesh(surface.positions, surface.indices, 'study');
+          }
+          if (!spec.physical) for (const [, surface] of commercialFacadeSurfaces(item, designGround)) {
+            addMesh(surface.positions, surface.indices, 'study');
           }
         }
       }
@@ -4425,7 +4446,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     residentialSlabPattern: 'star stars sparkle diagonal staggered terrace two storey housing slabs',
     residentialTerraceSide: 'mid rise terraced building setback orientation north east south west stepped massing',
     residentialTerraceUse: 'roof terrace rooftop landscaping planted garden paved seating deck',
+    commercialType: 'commercial program shop retail storefront restaurants cafe bars hospitality hotels lobby office',
     commercialSlabs: 'office retail shops slab projection projecting horizontal floors edge commercial',
+    commercialSlabPattern: 'commercial star stars single staggered clean floor bands slab connection',
     commercialStorey: 'slabs horizontal floor height floor to floor stories levels commercial',
     minModuleWidth: 'human scale minimum building size small fragments subdivision',
   };
@@ -4490,8 +4513,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         }
         results.hidden = true;
         const field = id.replace(/^(rule|fill)-fields-/, '');
-        const slabProgram = ['podiumGroundHeight', 'residentialType'].includes(field) || residentialSlabField(field) ? 'residential'
-          : field === 'commercialSlabs' || commercialSlabField(field) ? 'commercial' : null;
+        const slabProgram = field === 'residentialType' || residentialSlabField(field) ? 'residential'
+          : ['commercialType', 'commercialSlabs'].includes(field) || commercialSlabField(field) ? 'commercial' : null;
         const courtyardSetting = field === 'courtyards' || Object.hasOwn(courtyardFields, field);
         const podiumSetting = ['podium', 'podiumBridges', 'podiumLiftHeight'].includes(field) || Object.hasOwn(podiumFields, field)
           || Object.hasOwn(podiumLandscapeFields, field) || Object.hasOwn(openingControls, field);

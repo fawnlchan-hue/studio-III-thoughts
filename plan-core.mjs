@@ -139,6 +139,30 @@ export function slabPatternFor(type, pattern) {
     ? pattern : type === 'midrise' ? 'diagonal' : type === 'row' ? 'staggered' : 'single';
 }
 export const commercialSlabStyles = { none: 'Plain commercial', shallow: 'Shallow slab edges', projecting: 'Projecting slab edges' };
+export const commercialSlabPatterns = { none: 'Clean slab edges', single: residentialSlabPatterns.single, staggered: residentialSlabPatterns.staggered };
+const commercialBase = { podium: 'layered', podiumTiers: 1, podiumGlazing: 'blue', podiumGroundHeight: 4.6,
+  commercialSlabs: 'shallow', commercialSlabProjection: .36, roofStyle: 'level', courtyards: 'none' };
+export const commercialTypes = {
+  general: ['General commercial', {}],
+  mixed: ['Mixed-use shops & offices', { ...commercialBase, height: 24, commercialSlabs: 'projecting', commercialSlabProjection: .9, commercialSlabPattern: 'single' }],
+  retail: ['Retail storefronts', { ...commercialBase, height: 12, podiumGroundHeight: 4.8 }],
+  dining: ['Restaurants', { ...commercialBase, height: 11, commercialSlabs: 'projecting', commercialSlabProjection: .8 }],
+  bar: ['Bars', { ...commercialBase, height: 9, podiumGroundHeight: 4.2 }],
+  hotel: ['Hotel', { ...commercialBase, height: 34, podiumTiers: 2, podiumGroundHeight: 5.2, commercialSlabs: 'projecting', commercialSlabProjection: .65, commercialSlabPattern: 'single' }],
+  office: ['Office', { ...commercialBase, height: 42, podiumTiers: 2, podiumGroundHeight: 5.4, commercialStorey: 3.9 }],
+};
+export const commercialPreset = type => commercialTypes[type]?.[1];
+export const commercialFrontages = {
+  retail: { bay: 5, pier: .36, glass: '#aacbd7', trim: '#494e58', fascia: '#dad3bd', divisions: 2 },
+  dining: { bay: 6.3, pier: .38, glass: '#dfb78f', trim: '#78563f', fascia: '#b77855', divisions: 3, awning: .72 },
+  bar: { bay: 3.8, pier: .63, glass: '#a27c87', trim: '#463747', fascia: '#645063', divisions: 1, awning: .42 },
+  hotel: { bay: 5.5, pier: .42, glass: '#b1c0cf', trim: '#6e6053', fascia: '#bd9e76', divisions: 2, awning: .62 },
+  office: { bay: 4.7, pier: .31, glass: '#9abed7', trim: '#536572', fascia: '#9daab1', divisions: 3 },
+};
+export function commercialFrontage(type, tier, bay) {
+  if (type === 'mixed') return tier ? 'office' : ['retail', 'dining', 'bar'][bay % 3];
+  return Object.hasOwn(commercialFrontages, type) ? type : undefined;
+}
 export const minSlabStorey = 3;
 export const maxSlabStorey = 4;
 export const defaultSlabStorey = 3.5;
@@ -154,7 +178,7 @@ export function storeySlabSpec(slabs) {
   if (!Object.hasOwn(slabProfiles, slabs?.profile)) return null;
   const [projection, depth, shell] = slabProfiles[slabs.profile];
   const storey = Math.min(maxSlabStorey, Math.max(minSlabStorey, slabs.height ?? defaultSlabStorey));
-  return { projection: slabs.projection ?? projection, depth: slabs.depth ?? depth, shell, storey };
+  return { projection: slabs.projection ?? projection, depth: slabs.depth ?? depth, shell: Boolean(shell || ['single', 'staggered'].includes(slabs.pattern)), storey };
 }
 
 export function programSlabs(values, use = values.use) {
@@ -163,7 +187,7 @@ export function programSlabs(values, use = values.use) {
   return {
     profile, height: values[use + 'Storey'], projection: values[use + 'SlabProjection'], depth: values[use + 'SlabDepth'],
     side: values[use + 'SlabSide'] ?? 'auto', bias: values[use + 'SlabBias'] ?? defaultSlabBias,
-    pattern: use === 'residential' ? slabPatternFor(profile, values.residentialSlabPattern) : undefined,
+    pattern: use === 'residential' ? slabPatternFor(profile, values.residentialSlabPattern) : values.commercialSlabPattern,
   };
 }
 
@@ -180,9 +204,10 @@ export const podiumStoreyHeight = values => Math.min(3.5, Math.max(3, values.pod
 export const podiumGroundStoreyHeight = values => Number.isFinite(values.podiumGroundHeight)
   ? Math.min(maxPodiumGroundHeight, Math.max(minPodiumGroundHeight, values.podiumGroundHeight))
   : podiumStoreyHeight(values);
+export const hasPodiumShell = use => use === 'residential' || use === 'commercial';
 export function podiumTotalHeight(values) {
   const storey = podiumStoreyHeight(values);
-  const ground = values.use === 'residential' ? podiumGroundStoreyHeight(values) : storey;
+  const ground = hasPodiumShell(values.use) ? podiumGroundStoreyHeight(values) : storey;
   return ground + (values.podiumTiers - 1) * storey;
 }
 
@@ -193,7 +218,7 @@ export const fillDefaults = {
   turn: 0, seam: minMassingGap, minModuleWidth: 6, seed: 1,
   height: 12, heightVariation: 16, depthProfile: 'crest', roofStyle: 'flowing', roofFlow: 60, roofTwist: 25, roofPeak: 0,
   residentialType: 'general', residentialStorey: defaultSlabStorey,
-  commercialSlabs: 'none', commercialStorey: defaultSlabStorey,
+  commercialType: 'general', commercialSlabs: 'none', commercialSlabPattern: 'none', commercialStorey: defaultSlabStorey,
   ...podiumDefaults, podium: 'solid', podiumLiftHeight: 3.25,
 };
 
@@ -207,9 +232,14 @@ export function generateParcelRules(cell, current, random = Math.random) {
   const pick = values => values[Math.floor(random() * values.length)];
   const number = (min, max) => min + Math.floor(random() * (max - min + 1));
   const residentialType = current.use === 'residential' ? pick(Object.keys(residentialTypes)) : 'general';
-  const typical = residentialPreset(residentialType)?.height ?? current.height;
+  const commercial = current.use === 'commercial';
+  const commercialType = commercial ? (current.commercialType !== 'general' && commercialPreset(current.commercialType)
+    ? current.commercialType : pick(Object.keys(commercialFrontages).concat('mixed'))) : 'general';
+  const commercialRules = commercialPreset(commercialType);
+  const typical = residentialPreset(residentialType)?.height ?? commercialRules.height ?? current.height;
   const roomy = cell.area >= 350;
-  const podium = roomy ? pick(['solid', 'solid', 'layered', 'lifted']) : 'solid';
+  const podium = commercial ? (roomy ? pick(['layered', 'layered', 'layered', 'lifted']) : 'layered')
+    : roomy ? pick(['solid', 'solid', 'layered', 'lifted']) : 'solid';
   const maxPieces = Math.max(1, Math.min(9, Math.floor(cell.area / 95)));
   const roofStyle = pick(['flowing', 'flowing', 'canopy', 'saddle', 'level']);
   const result = {
@@ -225,15 +255,21 @@ export function generateParcelRules(cell, current, random = Math.random) {
     ...(current.use === 'residential' && residentialType !== 'general' ? {
       residentialSlabPattern: pick(residentialType === 'midrise' ? ['diagonal', 'diagonal', 'single', 'staggered'] : ['single', 'staggered']),
     } : {}),
-    commercialSlabs: current.use === 'commercial' ? pick(Object.keys(commercialSlabStyles)) : 'none', commercialStorey: number(30, 40) / 10,
+    commercialType, commercialSlabs: commercial ? pick(['shallow', 'projecting', commercialRules.commercialSlabs]) : 'none',
+    commercialStorey: number(30, 40) / 10,
+    ...(commercial && { commercialSlabPattern: pick(['none', 'single', 'staggered', commercialRules.commercialSlabPattern ?? 'none']) }),
     podium, podiumTiers: number(1, 4), podiumStorey: number(60, 70) / 20, podiumSpread: number(6, 26) / 4,
     ...(current.use === 'residential' && podium === 'layered' ? { podiumGroundHeight: number(14, 24) / 4 } : {}),
     podiumTerraceSide: pick(['approach', 'north', 'south', 'east', 'west']), podiumBridges: pick(['selected', 'open']),
     podiumLandscape: pick(['planted', 'planted', 'paved']), podiumGround: pick(['planted', 'planted', 'off']),
-    podiumGlazing: pick(['none', 'blue']), podiumAccess: pick(['network', 'network', 'manual']),
+    podiumGlazing: commercial ? 'blue' : pick(['none', 'blue']), podiumAccess: pick(['network', 'network', 'manual']),
     openingWidth: number(8, 16) / 2, openingTurn: number(-45, 45), openingShift: number(-4, 4) / 2,
     podiumClearance: number(12, 20) / 4,
   };
+  if (commercial && podium === 'layered') {
+    result.podiumTiers = roomy ? commercialRules.podiumTiers : 1;
+    result.podiumGroundHeight = Math.round((commercialRules.podiumGroundHeight + number(-3, 6) / 10) * 10) / 10;
+  }
   const slabs = storeySlabSpec(programSlabs(result, current.use));
   if (slabs) {
     result[current.use + 'SlabProjection'] = Math.max(slabProjectionRange[0], Math.round(slabs.projection * number(75, 130)) / 100);
