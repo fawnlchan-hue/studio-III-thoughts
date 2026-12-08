@@ -2308,7 +2308,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       try {
         const viewport = await prepareJourneyViewport();
         if (!viewport) throw new Error('The 3D viewport is unavailable.');
-        const familySetting = person === 'family' ? {
+        const setting = route.moments.some(moment => moment.staging) ? {
           ring: focus.ring,
           ground(x, z, y) {
             const grade = designGround(x, z, y), deck = deckGrade(x, z);
@@ -2320,13 +2320,15 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
               && !(casinoVisible() && casino.cells.includes(id)) && !displayed.get(id)?.length);
             if (!hit) return null;
             const [id, cell] = hit;
-            return { y: designGround(x, z, cell.y), green: displayedParks.has(id) || cellUse(id) === 'public' };
+            const y = designGround(x, z, cell.y);
+            if (person === 'elder' && (deckGrade(x, z) ?? -Infinity) >= y - .20) return null;
+            return { y, green: displayedParks.has(id) || cellUse(id) === 'public' };
           },
         } : undefined;
         for (const [i, moment] of route.moments.entries()) {
           await yieldToBrowser();
           if (request !== journeyRenderRequest) return;
-          const image = await perspectiveMoment(viewport, moment, person, familySetting);
+          const image = await perspectiveMoment(viewport, moment, person, setting);
           if (request !== journeyRenderRequest) return;
           image.setAttribute('role', 'img');
           image.setAttribute('data-style', 'quick-render');

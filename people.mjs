@@ -270,6 +270,149 @@ export function familyJourneyScene(staging, level) {
   return group;
 }
 
+const roundPad = new THREE.CylinderGeometry(1, 1, 1, 36);
+const waterRipples = new THREE.RingGeometry(.95, 1, 28).rotateX(-Math.PI / 2);
+const newspaperPage = new THREE.PlaneGeometry(.56, .38);
+let newsprint;
+
+function bench(group) {
+  const timber = '#9c7857', frame = '#625c56';
+  for (const z of [-.55, .55]) {
+    stick(group, [-.21, .02, z], [-.21, .82, z], .031, frame);
+    stick(group, [.16, .02, z], [.16, .44, z], .03, frame);
+  }
+  for (const x of [-.18, -.04, .10]) part(group, box, [x, .45, 0], [.13, .045, 1.37], timber);
+  for (const y of [.64, .78]) part(group, box, [-.23, y, 0], [.05, .11, 1.37], timber);
+}
+
+function paperInHand(group) {
+  if (!newsprint) {
+    const canvas = Object.assign(document.createElement('canvas'), { width: 256, height: 174 });
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff4d6'; ctx.fillRect(0, 0, 256, 174);
+    ctx.fillStyle = '#4e514f'; ctx.font = 'bold 32px Georgia'; ctx.fillText('VILLAGE NEWS', 14, 42);
+    ctx.fillRect(14, 49, 228, 3);
+    ctx.fillStyle = '#9b9c8c'; ctx.fillRect(16, 63, 64, 41);
+    for (const x of [16, 92, 166]) for (let y = x === 16 ? 115 : 63; y < 159; y += 9) ctx.fillRect(x, y, 55 + (y % 7), 2);
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    newsprint = new THREE.MeshLambertMaterial({ map, side: THREE.DoubleSide });
+  }
+  const paper = new THREE.Mesh(newspaperPage, newsprint);
+  paper.position.set(.47, .88, 0);
+  paper.rotation.set(0, Math.PI / 2 + .07, -.18);
+  group.add(paper);
+}
+
+function sittingResident(group, reading) {
+  const shirt = '#42798a', pants = '#3f414d', skin = '#e1b88e';
+  part(group, sphere, [0, .80, 0], [.145, .243, .19], shirt).rotation.z = -.11;
+  part(group, sphere, [.066, 1.101, 0], [.112, .122, .11], skin);
+  part(group, sphere, [.037, 1.159, 0], [.114, .070, .108], '#c8c5b8');
+  for (const side of [-1, 1]) {
+    const z = side * .105;
+    stick(group, [0, .49, z], [.39, .46, z], .063, pants);
+    stick(group, [.39, .46, z], [.43, .07, z], .048, pants);
+    part(group, box, [.49, .048, z], [.19, .08, .10], '#46373a');
+    const elbow = reading ? [.22, .73, side * .24] : [.24, .64, side * .24];
+    const hand = reading ? [.47, .77, side * .264] : side > 0 ? [.78, .61, .28] : [.37, .54, -.12];
+    stick(group, [.03, .91, side * .16], elbow, .046, shirt);
+    stick(group, elbow, hand, .035, skin);
+    part(group, sphere, hand, [.052, .036, .035], skin);
+  }
+  stick(group, [-.07, .72, -.64], [.32, .045, -.74], .019, '#8a6655');
+  stick(group, [-.13, .72, -.64], [.025, .72, -.64], .024, '#8a6655');
+  if (reading) paperInHand(group);
+}
+
+function pondDuck(group, x, z, heading, pale) {
+  const duck = new THREE.Group();
+  duck.position.set(x, .10, z);
+  duck.rotation.y = -heading;
+  const body = pale ? '#e4d7b7' : '#8c755f', head = pale ? '#efe6c8' : '#386b5c';
+  part(duck, sphere, [0, .08, 0], [.22, .105, .118], body);
+  part(duck, sphere, [-.05, .12, .027], [.143, .062, .091], pale ? '#bdaf92' : '#5f7369');
+  part(duck, sphere, [.128, .164, 0], [.063, .116, .068], head);
+  part(duck, sphere, [.173, .235, 0], [.083, .072, .073], head);
+  part(duck, sphere, [.255, .208, 0], [.084, .026, .043], '#d99248');
+  for (const side of [-1, 1]) part(duck, sphere, [.195, .252, side * .060], [.015, .015, .015], '#332c2c');
+  group.add(duck);
+  for (const ripple of [1, 1.38]) part(group, waterRipples, [x, .087, z], [.30 * ripple, 1, .20 * ripple], '#9dbec1');
+}
+
+function duckPond(group) {
+  part(group, roundPad, [2.08, .022, -.35], [2.77, .09, 1.78], '#b6aa8b');
+  part(group, roundPad, [2.08, .044, -.35], [2.58, .08, 1.59], '#62969f');
+  pondDuck(group, 1.27, .29, 3.01, false);
+  pondDuck(group, 2.45, .56, 2.7, true);
+  pondDuck(group, 2.72, -.60, 2.35, false);
+  for (const [x, y, z] of [[.10,.61,.88],[.33,.54,.78],[.55,.43,.67],[.80,.29,.54],[1.05,.15,.43],[1.20,.10,.44]]) {
+    part(group, sphere, [x, y, z], [.022, .018, .02], '#ebc387');
+  }
+  for (const [x, z] of [[.10,-1.47],[.45,-1.71],[1.04,-1.92],[3.16,-1.73],[4.03,-1.21],[4.60,-.66],[3.64,.97]]) {
+    for (const [dx, dz, height] of [[-.12,.06,.43],[.06,.07,.62],[.17,-.10,.51]]) {
+      stick(group, [x, .015, z], [x + dx, height, z + dz], .016, '#70896b');
+      part(group, sphere, [x + dx, height, z + dz], [.024, .077, .026], '#a18656');
+    }
+  }
+}
+
+const gardenBend = x => .72 * Math.sin(x * .52);
+const gardenPath = (() => {
+  const points = [], triangles = [];
+  for (let i = 0; i <= 25; i++) {
+    const x = -5 + i * .4, z = gardenBend(x);
+    points.push(x, .060, z - .87, x, .060, z + .87);
+    if (i) triangles.push(2*i-2, 2*i-1, 2*i, 2*i-1, 2*i+1, 2*i);
+  }
+  const mesh = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+  mesh.setIndex(triangles);
+  mesh.computeVertexNormals();
+  return mesh;
+})();
+
+function landscapedWalk(group) {
+  part(group, roundPad, [0, .014, 0], [5.45, .050, 3.08], '#718d69');
+  part(group, gardenPath, [0, 0, 0], [1, 1, 1], '#e8ddbc');
+  for (const [i, [x, z, height]] of [[-3,1.72,3.8],[-1.5,-1.75,3.26],[.4,1.85,4],[2.1,-1.72,3.4],[3.52,1.82,3.75],[4.1,-1.11,3.24]].entries()) {
+    stick(group, [x,.04,z], [x,height-.50,z], .08, '#857261');
+    for (const [a, b, y, s] of [[0,0,0,1],[-.49,.21,-.50,.78],[.53,-.15,-.28,.83],[.07,.48,-.68,.71]]) {
+      part(group, sphere, [x + a, height-.44+y, z+b], [s, s*.84, s*.88], ['#63986e','#7fa06d','#5c8d66'][i % 3]);
+    }
+    part(group, roundPad, [x,.051,z], [.70,.06,.46], '#a89677');
+  }
+  for (const side of [-1, 1]) for (let i = 0; i < 16; i++) {
+    const x = -4.1 + i * .50, z = gardenBend(x) + side * (1.19 + .17 * Math.cos(i * 1.8));
+    const size = .15 + .10 * (i % 3) / 2;
+    part(group, sphere, [x, .10, z], [.22 + size * .49, size, .24], ['#72936f','#a1ad6e','#567d61'][i % 3]);
+    if (i % 3 === 1) part(group, sphere, [x + .07, .28, z + .025], [.07, .065, .07], '#d2ae88');
+  }
+}
+
+export function olderJourneyScene(staging, fieldScale = 1) {
+  const group = new THREE.Group();
+  if (staging === 'garden-walk') {
+    const planting = new THREE.Group();
+    landscapedWalk(planting);
+    planting.scale.set(fieldScale, 1, fieldScale);
+    group.add(planting);
+    const resident = sculpt('older', 5);
+    resident.group.position.set(-.40 * fieldScale, .057, gardenBend(-.40) * fieldScale);
+    resident.group.rotation.y = -.20;
+    resident.legs.forEach((leg, i) => { leg.rotation.z = i ? .13 : -.13; });
+    group.add(resident.group);
+  } else {
+    const seat = new THREE.Group();
+    seat.position.set(-.84, .03, staging === 'duck-pond' ? .66 : 0);
+    bench(seat);
+    sittingResident(seat, staging === 'newspaper');
+    group.add(seat);
+    if (staging === 'duck-pond') duckPond(group);
+  }
+  group.traverse(node => { if (node.isMesh) { node.castShadow = node.geometry !== waterRipples; node.receiveShadow = true; } });
+  return group;
+}
+
 const speed={bike:3.8,ebike:5,scooter:3.5,board:2.65,cart:4.2,chair:1.18,crutches:.86,walk:1.36,
   family:1.04,stroller:1.07,older:.79,dog:1.17,student:1.33,worker:1.45,fan:1.38,visitor:1.17};
 function route(points,closed=false){
