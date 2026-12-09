@@ -2352,7 +2352,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     });
     $('journey-moments').replaceChildren(...containers.map(({ button }) => button));
     const status = $('journey-render-status');
-    status.textContent = frames ? '' : route ? 'Rendering local perspectives…' : 'Circle an area that crosses the mapped paths to see perspectives.';
+    status.textContent = frames ? '' : route ? 'Preparing perspectives…' : 'Circle an area that crosses the mapped paths to see perspectives.';
     if (!frames && route) void renderMoments();
 
     async function renderMoments() {
@@ -2360,8 +2360,6 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       await yieldToBrowser();
       if (request !== journeyRenderRequest) return;
       try {
-        const viewport = await prepareJourneyViewport();
-        if (!viewport) throw new Error('The 3D viewport is unavailable.');
         const setting = route.moments.some(moment => moment.staging) ? {
           ring: focus.ring,
           ground(x, z, y) {
@@ -2388,11 +2386,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         for (const [i, moment] of route.moments.entries()) {
           await yieldToBrowser();
           if (request !== journeyRenderRequest) return;
-          const image = await perspectiveMoment(viewport, moment, person, setting);
+          const image = await perspectiveMoment(prepareJourneyViewport, moment, person, setting);
           if (request !== journeyRenderRequest) return;
           image.setAttribute('role', 'img');
           image.setAttribute('data-style', 'architectural-render');
-          image.setAttribute('aria-label', moment.activity + ' in ' + focus.name);
+          if (image instanceof HTMLCanvasElement) image.setAttribute('aria-label', moment.activity + ' in ' + focus.name);
           result.push({ image, moment });
           containers[i].image.append(image);
         }

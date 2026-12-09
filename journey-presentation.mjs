@@ -176,7 +176,23 @@ function stagedPerspective(moment, person, environment, width, height) {
   return { camera, subject, architecture: { staging, target } };
 }
 
-export function perspectiveMoment(viewport, moment, person, environment, width = 1280, height = 720) {
+const olderResidentArtwork = {
+  newspaper: 'journey-elder-newspaper.webp',
+  'duck-pond': 'journey-elder-pond.webp',
+  'garden-walk': 'journey-elder-garden.webp',
+};
+
+export async function perspectiveMoment(prepareViewport, moment, person, environment, width = 1280, height = 720) {
+  const artwork = person === 'elder' && olderResidentArtwork[moment.staging];
+  if (artwork) {
+    const image = new Image();
+    image.alt = moment.activity;
+    image.src = new URL('./data/' + artwork, import.meta.url).href;
+    const ready = await image.decode().then(() => true, () => false);
+    if (ready) return image;
+  }
+  const viewport = await prepareViewport();
+  if (!viewport) throw new Error('The 3D viewport is unavailable.');
   if (Object.hasOwn(compositions, moment.staging)) {
     const { camera, subject, architecture } = stagedPerspective(moment, person, environment, width, height);
     return viewport.illustration({ cameraView: camera, width, height, subject, architecture, isolateCast: true, showRiver: moment.staging === 'river-selfie' });
@@ -267,8 +283,14 @@ export async function journeyBoard(plan, area, person, routes, frames) {
   const imageX = 1303, imageW = 554, imageH = 271;
   for (const [i, { image, moment }] of frames.entries()) {
     const y = 111 + 306 * i;
-    const crop = Math.min(image.height, image.width / imageW * imageH), cropWidth = crop / imageH * imageW;
-    ctx.drawImage(image, (image.width - cropWidth) / 2, (image.height - crop) / 2, cropWidth, crop, imageX, y, imageW, imageH);
+    if (image instanceof HTMLImageElement) {
+      const scale = Math.min(imageW / image.naturalWidth, imageH / image.naturalHeight);
+      const width = image.naturalWidth * scale, height = image.naturalHeight * scale;
+      ctx.drawImage(image, imageX + (imageW - width) / 2, y + (imageH - height) / 2, width, height);
+    } else {
+      const crop = Math.min(image.height, image.width / imageW * imageH), cropWidth = crop / imageH * imageW;
+      ctx.drawImage(image, (image.width - cropWidth) / 2, (image.height - crop) / 2, cropWidth, crop, imageX, y, imageW, imageH);
+    }
     ctx.fillStyle = profile.color;
     ctx.beginPath(); ctx.arc(right + 16, y + 89, 16, 0, 2 * Math.PI); ctx.fill();
     ctx.fillStyle = '#fff'; ctx.font = '600 19px system-ui'; ctx.textAlign = 'center';
