@@ -25,7 +25,7 @@ import {
   amenityTypes, amenityPreset, openAmenity,
   programSlabs, storeySlabSpec, slabProjectionRange, slabDepthRange, slabSides, terraceSides, terraceUses, defaultSlabBias,
   tierGround, groundConditions, connectorKinds, groundLevel, buildLayeredNetwork,
-  trianglesOf, terrainSampler, riverProximity, footprint, fits, groundBase, route,
+  trianglesOf, terrainSampler, fitContextHeights, riverProximity, footprint, fits, groundBase, route,
 } from './plan-core.mjs';
 
 const $ = id => document.getElementById(id);
@@ -4728,4 +4728,4 @@ const [model, partition, arena, decks, highDeckOutline, grades] = await Promise.
   loadStudioData('high-deck-outline.json').catch(() => null),
   loadStudioData('grading-areas.json').catch(() => null),
 ]);
-await run(model, partition, arena, decks, highDeckOutline, grades);
+await run(fitContextHeights(model), partition, arena, decks, highDeckOutline, grades);

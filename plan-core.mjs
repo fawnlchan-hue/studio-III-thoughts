@@ -312,6 +312,61 @@ export function generateParcelRules(cell, current, random = Math.random) {
 
 export const meters = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
+export function fitContextHeights(model) {
+  const lowRiseHeight = 12;
+  const towerHeightFactor = .3;
+
+  const objects = model.objects.map(object => {
+    if (object.group !== 'context') return object;
+
+    // The context is imported as a single mesh. Find each connected building and its own base elevation.
+    const positions = object.positions.slice();
+    const parents = Int32Array.from({ length: positions.length / 3 }, (_, index) => index);
+    const bases = new Float64Array(parents.length).fill(Infinity);
+    const roofs = new Float64Array(parents.length).fill(-Infinity);
+    function root(index) {
+      while (parents[index] !== index) {
+        parents[index] = parents[parents[index]];
+        index = parents[index];
+      }
+      return index;
+    }
+
+    for (const { triangles } of object.parts) {
+      for (let i = 0; i < triangles.length; i += 3) {
+        const building = root(triangles[i]);
+        parents[root(triangles[i + 1])] = building;
+        parents[root(triangles[i + 2])] = building;
+      }
+    }
+    const coincident = new Map();
+    for (let i = 0; i < parents.length; i++) {
+      const offset = i * 3;
+      const key = `${positions[offset]},${positions[offset + 1]},${positions[offset + 2]}`;
+      // Join duplicate vertices left by the import so the scaled faces stay joined at those seams.
+      if (coincident.has(key)) parents[root(i)] = root(coincident.get(key));
+      else coincident.set(key, i);
+    }
+    for (let i = 0; i < parents.length; i++) {
+      const building = root(i);
+      const y = positions[i * 3 + 1];
+      bases[building] = Math.min(bases[building], y);
+      roofs[building] = Math.max(roofs[building], y);
+    }
+    for (let i = 0; i < parents.length; i++) {
+      const building = root(i);
+      const base = bases[building];
+      const height = roofs[building] - base;
+      if (height <= lowRiseHeight) continue;
+      const adjustedHeight = lowRiseHeight + (height - lowRiseHeight) * towerHeightFactor;
+      const yIndex = i * 3 + 1;
+      positions[yIndex] = base + (positions[yIndex] - base) * (adjustedHeight / height);
+    }
+    return { ...object, positions };
+  });
+  return { ...model, objects };
+}
+
 export function trianglesOf(object) {
   const triangles = [];
   for (const part of object.parts) {
