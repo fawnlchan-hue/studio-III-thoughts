@@ -187,7 +187,7 @@ export async function perspectiveMoment(prepareViewport, moment, person, environ
   if (artwork) {
     const image = new Image();
     image.alt = moment.activity;
-    image.src = new URL('./data/' + artwork, import.meta.url).href;
+    image.src = new URL('./data/' + artwork + '?v=widescreen', import.meta.url).href;
     const ready = await image.decode().then(() => true, () => false);
     if (ready) return image;
   }
@@ -280,17 +280,10 @@ export async function journeyBoard(plan, area, person, routes, frames) {
   ctx.beginPath(); ctx.moveTo(987, 56); ctx.lineTo(987, 1025); ctx.stroke();
   ctx.fillStyle = '#624d66'; ctx.font = '600 29px system-ui';
   ctx.fillText('Perspective moments', right, 78);
-  const imageX = 1303, imageW = 554, imageH = 271;
+  const imageX = 1324, imageW = 512, imageH = 288;
   for (const [i, { image, moment }] of frames.entries()) {
     const y = 111 + 306 * i;
-    if (image instanceof HTMLImageElement) {
-      const scale = Math.min(imageW / image.naturalWidth, imageH / image.naturalHeight);
-      const width = image.naturalWidth * scale, height = image.naturalHeight * scale;
-      ctx.drawImage(image, imageX + (imageW - width) / 2, y + (imageH - height) / 2, width, height);
-    } else {
-      const crop = Math.min(image.height, image.width / imageW * imageH), cropWidth = crop / imageH * imageW;
-      ctx.drawImage(image, (image.width - cropWidth) / 2, (image.height - crop) / 2, cropWidth, crop, imageX, y, imageW, imageH);
-    }
+    ctx.drawImage(image, imageX, y, imageW, imageH);
     ctx.fillStyle = profile.color;
     ctx.beginPath(); ctx.arc(right + 16, y + 89, 16, 0, 2 * Math.PI); ctx.fill();
     ctx.fillStyle = '#fff'; ctx.font = '600 19px system-ui'; ctx.textAlign = 'center';
