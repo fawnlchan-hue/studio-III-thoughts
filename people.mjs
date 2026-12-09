@@ -295,6 +295,7 @@ export function familyJourneyScene(staging, level) {
     at(retrievingParent(), -.74, .16, .11);
     at(teddyBear(), .25, .49, -.12);
     meadow(group, -1.8, -1.49, .93, .39, level, 864);
+    meadow(group, 2.9, -1.70, .78, .30, level, 872);
   } else {
     playgroundScene(group);
     at(pusher.group, -1.02, 1.45, .62);
@@ -304,6 +305,7 @@ export function familyJourneyScene(staging, level) {
     gardenTree(group, 2.70, .025, -2.45, 3.4, 301);
     meadow(group, -.38, -2.37, 2.66, .57, level, 19);
     meadow(group, 2.91, .47, .58, .83, level, 26);
+    meadow(group, -2.75, 1.24, .53, .37, level, 31);
   }
   group.traverse(node => { if (node.isMesh) { node.castShadow = true; node.receiveShadow = true; } });
   return group;
@@ -335,6 +337,7 @@ function meadow(group, x, z, width, depth, level, seed) {
   const random = landscapeRandom(seed);
   const count = Math.min(950, Math.ceil(width * depth * 170));
   const blades = finished(new THREE.InstancedMesh(grassBlade, grassShade, count), 'foliage');
+  blades.userData.journeyPlanting = { kind: 'meadow', x, y: level(x, z), z, width, depth, seed };
   blades.castShadow = blades.receiveShadow = true;
   const stem = new THREE.Object3D(), color = new THREE.Color();
   const shades = ['#839460', '#a6ab73', '#a69e65', '#758a60', '#c0a775'];
@@ -353,10 +356,13 @@ function meadow(group, x, z, width, depth, level, seed) {
 }
 
 function gardenTree(group, x, y, z, height, seed) {
+  const tree = new THREE.Group();
+  tree.userData.journeyPlanting = { kind: seed % 2 ? 'ash' : 'birch', x, y, z, height, seed };
+  group.add(tree);
   const bark = '#776552';
   const crown = height * .31;
   const trunkEnd = [x + .05, y + height * .77, z + .05];
-  finished(stick(group, [x, y, z], trunkEnd, .068 * height / 3.5, bark, portraitLimb), 'timber');
+  finished(stick(tree, [x, y, z], trunkEnd, .068 * height / 3.5, bark, portraitLimb), 'timber');
   const branches = [[-.45, .24, .72], [.31, .32, .80], [.43, -.16, .84], [.07, -.46, .78], [0, .02, .98]];
   const leaves = finished(new THREE.InstancedMesh(leafCluster, material('#91a17d'), branches.length * 29), 'foliage');
   leaves.castShadow = leaves.receiveShadow = true;
@@ -366,7 +372,7 @@ function gardenTree(group, x, y, z, height, seed) {
   let i = 0;
   for (const [dx, dz, top] of branches) {
     const tip = [x + dx * crown, y + height * top, z + dz * crown];
-    finished(stick(group, [x, y + height * .54, z], tip, .026, bark, portraitLimb), 'timber');
+    finished(stick(tree, [x, y + height * .54, z], tip, .026, bark, portraitLimb), 'timber');
     for (let n = 0; n < 29; n++) {
       const turn = random() * Math.PI * 2, radius = Math.sqrt(random()) * .62 * crown;
       const size = (.085 + .18 * random()) * crown;
@@ -378,7 +384,7 @@ function gardenTree(group, x, y, z, height, seed) {
       leaves.setColorAt(i++, color.set(greens[Math.floor(random() * greens.length)]));
     }
   }
-  group.add(leaves);
+  tree.add(leaves);
 }
 
 function bench(group) {
@@ -453,6 +459,7 @@ function duckPond(group) {
   pondDuck(group, 2.72, -.60, 2.35, false);
   meadow(group, 1.95, -2.12, 1.53, .35, () => 0, 478);
   meadow(group, 4.34, .81, .38, .59, () => 0, 234);
+  gardenTree(group, -1.18, 0, -1.60, 3.62, 95);
   for (const [x, y, z] of [[.10,.61,.88],[.33,.54,.78],[.55,.43,.67],[.80,.29,.54],[1.05,.15,.43],[1.20,.10,.44]]) {
     part(group, sphere, [x, y, z], [.022, .018, .02], '#ebc387');
   }
@@ -479,7 +486,7 @@ const gardenPath = (() => {
 })();
 
 function landscapedWalk(group) {
-  part(group, roundPad, [0, .014, 0], [5.45, .050, 3.08], '#718d69');
+  finished(part(group, roundPad, [0, .014, 0], [5.45, .050, 3.08], '#718d69'), 'public');
   finished(part(group, gardenPath, [0, 0, 0], [1, 1, 1], '#e8ddbc'), 'paving');
   for (const [i, [x, z, height]] of [[-3,1.72,3.8],[-1.5,-1.75,3.26],[.4,1.85,4],[2.1,-1.72,3.4],[3.52,1.82,3.75],[4.1,-1.11,3.24]].entries()) {
     gardenTree(group, x, .04, z, height, 23 + i * 33);
@@ -488,8 +495,8 @@ function landscapedWalk(group) {
   for (const side of [-1, 1]) for (let i = 0; i < 16; i++) {
     const x = -4.1 + i * .50, z = gardenBend(x) + side * (1.19 + .17 * Math.cos(i * 1.8));
     const size = .15 + .10 * (i % 3) / 2;
-    finished(part(group, leafCluster, [x, .10, z], [.22 + size * .49, size, .24], ['#72936f','#a1ad6e','#567d61'][i % 3]), 'foliage');
-    if (i % 3 === 1) part(group, sphere, [x + .07, .28, z + .025], [.07, .065, .07], '#d2ae88');
+    const shrub = finished(part(group, leafCluster, [x, .10, z], [.22 + size * .49, size, .24], ['#72936f','#a1ad6e','#567d61'][i % 3]), 'foliage');
+    shrub.userData.journeyPlanting = { kind: 'meadow', x, y: .055, z, height: 1.9 * size, seed: i };
   }
   for (const side of [-1, 1]) for (const x of [-3.3, -.9, 1.5, 3.55]) {
     meadow(group, x, gardenBend(x) + side * 1.43, .74, .30, () => .065, Math.floor(100 * (x + 8) + side));
@@ -517,6 +524,7 @@ export function olderJourneyScene(staging, fieldScale = 1) {
     if (staging === 'newspaper') {
       gardenTree(group, -1.55, 0, -1.22, 3.4, 78);
       meadow(group, -1.70, -.93, 1.10, .63, () => 0, 362);
+      meadow(group, .42, -.80, .57, .33, () => 0, 366);
     }
     if (staging === 'duck-pond') duckPond(group);
   }

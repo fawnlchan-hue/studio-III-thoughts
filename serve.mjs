@@ -12,6 +12,7 @@ const files = {
   '/cell-massing.mjs': 'cell-massing.mjs',
   '/drawing-sheets.mjs': 'drawing-sheets.mjs',
   '/appearance.mjs': 'appearance.mjs',
+  '/amenities.mjs': 'amenities.mjs',
   '/brand.css': 'brand.css',
   '/sheet-geometry.mjs': 'sheet-geometry.mjs',
   '/fauna.mjs': 'fauna.mjs',
@@ -24,6 +25,12 @@ const files = {
   '/tectonics.mjs': 'tectonics.mjs',
   '/network-decks.mjs': 'network-decks.mjs',
   '/journeys.mjs': 'journeys.mjs',
+  '/journey-presentation.mjs': 'journey-presentation.mjs',
+  '/journey-render.mjs': 'journey-render.mjs',
+  '/data/journey-sky.webp': 'data/journey-sky.webp',
+  '/data/journey-ash.webp': 'data/journey-ash.webp',
+  '/data/journey-birch.webp': 'data/journey-birch.webp',
+  '/data/journey-meadow.webp': 'data/journey-meadow.webp',
   '/physical-model.mjs': 'physical-model.mjs',
   '/casino-study.mjs': 'casino-study.mjs',
   '/parcel-migration.mjs': 'parcel-migration.mjs',
@@ -49,7 +56,7 @@ const files = {
 };
 const types = {
   html: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', json: 'application/json',
-  obj: 'text/plain', txt: 'text/plain', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', webmanifest: 'application/manifest+json',
+  obj: 'text/plain', txt: 'text/plain', svg: 'image/svg+xml', png: 'image/png', webp: 'image/webp', ico: 'image/x-icon', webmanifest: 'application/manifest+json',
 };
 
 const server = createServer(async (request, response) => {

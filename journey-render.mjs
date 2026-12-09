@@ -13,20 +13,84 @@ const sceneLight = {
 };
 
 const finishes = {
-  terrain: ['#9da483', 1, .10, 1.65, .19], parcels: ['#89926f', .96, .07, 4.5, .25], river: ['#3b7892', .26, .22, 4, .14],
-  context: ['#c3c1b9', .85, .12, 1.3, .14],
-  network: ['#c5c2b4', .80, .10, 7.0, .15], deckEdge: ['#9ca8ad', .60, .10, 4.8, .13],
-  residential: ['#bfada1', .70, .10, 4.3, .10], commercial: ['#929ba1', .43, .24, 4.6, .11],
-  amenities: ['#c7b7a2', .69, .09, 4.3, .12], public: ['#9da789', .98, 0, 2.7, .19],
-  detail: ['#cfbfab', .65, .10, 5.7, .13], planting: ['#718651', .93, 0, 9, .24],
-  glazing: ['#94afb6', .22, .30, 1.9, .04],
-  amenityLibrary: ['#b4b7a9', .72, .12, 4, .10], amenityMuseum: ['#beaa95', .76, .09, 5, .11],
+  terrain: ['#9ba57b', 1, 0, 2.3, .34], parcels: ['#93996d', .99, 0, 4.5, .39], river: ['#628f9d', .42, .12, 4, .18],
+  context: ['#c3c1b4', .92, 0, 1.3, .22],
+  network: ['#d0c6ad', .92, 0, 8, .22], deckEdge: ['#a8aca6', .77, .06, 4.8, .18],
+  residential: ['#b9927c', .86, 0, 4.3, .24], commercial: ['#a4a08b', .77, .06, 4.6, .21],
+  amenities: ['#c4aa8b', .84, 0, 4.3, .22], public: ['#939f76', .98, 0, 2.7, .36],
+  detail: ['#d2bfaa', .85, 0, 5.7, .21], planting: ['#7a8861', .97, 0, 9, .35],
+  glazing: ['#a1afb0', .35, .16, 1.9, .10],
+  amenityLibrary: ['#aab39b', .86, 0, 4, .23], amenityMuseum: ['#bd9d88', .86, 0, 5, .23],
   amenityTrim: ['#93978c', .54, .23, 6, .11], amenityCanopy: ['#79999f', .46, .28, 8, .12],
   poolWater: ['#67adbf', .22, .18, 4, .14], poolLane: ['#dce7df', .65, .05, 6, .08],
   paving: [null, .75, .06, 8, .18], timber: [null, .62, .07, 11, .22],
-  foliage: [null, .84, .05, 12, .23], water: [null, .19, .24, 7, .18],
-  fabric: [null, .86, 0, 25, .12], skin: [null, .63, .03, 8, .04], default: [null, .75, .08, 8, .11],
+  foliage: [null, .93, 0, 12, .31], water: [null, .32, .13, 7, .21],
+  fabric: [null, .97, 0, 25, .25], skin: [null, .87, 0, 8, .09], default: [null, .87, .02, 8, .16],
 };
+
+const finishEffects = [[], ['network', 'paving'], ['river', 'water', 'poolWater'], ['timber'],
+  ['terrain', 'parcels', 'public'], ['context', 'residential', 'commercial', 'amenities', 'amenityLibrary', 'amenityMuseum']];
+const plantingPlane = new THREE.PlaneGeometry(1, 1).translate(0, .5, 0);
+let journeyArtwork;
+
+export function loadJourneyArtwork() {
+  journeyArtwork ??= Promise.all(['sky', 'ash', 'birch', 'meadow'].map(async kind => {
+    const url = new URL('./data/journey-' + kind + '.webp', import.meta.url);
+    const map = await new THREE.TextureLoader().loadAsync(url.href).catch(() => null);
+    if (map) map.colorSpace = THREE.SRGBColorSpace;
+    return [kind, map];
+  })).then(Object.fromEntries);
+  return journeyArtwork;
+}
+
+function paintedPlantings(subject, camera, artwork) {
+  const hidden = [], cards = [], materials = new Map(), plantings = [];
+  subject?.traverse(node => { if (node.userData.journeyPlanting && node.visible) plantings.push(node); });
+  subject?.updateWorldMatrix(true, true);
+  for (const plant of plantings) {
+    const { kind, x, y, z, height, width, depth, seed } = plant.userData.journeyPlanting;
+    const map = artwork?.[kind];
+    if (!map) continue;
+    const parent = plant.parent;
+    const eyes = parent.worldToLocal(camera.position.clone());
+    if (!materials.has(kind)) {
+      const cutout = { map, alphaTest: .36, side: THREE.DoubleSide, allowOverride: false };
+      materials.set(kind, {
+        color: new THREE.MeshLambertMaterial({ ...cutout, color: '#eee9d7', alphaToCoverage: true }),
+        depth: new THREE.MeshDepthMaterial({ ...cutout, depthPacking: THREE.RGBADepthPacking }),
+      });
+    }
+    const material = materials.get(kind);
+    const patch = height === undefined;
+    const pieces = patch ? Math.max(2, Math.min(7, Math.round(width * 4))) : 1;
+    for (let i = 0; i < pieces; i++) {
+      const dx = patch ? (2 * i / (pieces - 1) - 1) * width * .75 : 0;
+      const dz = patch ? depth * .49 * Math.sin(seed + i * 2.4) : 0;
+      const growth = patch ? .29 + .14 * Math.cos(seed + i * 1.9) ** 2 : height;
+      const card = new THREE.Mesh(plantingPlane, material.color);
+      card.position.set(x + dx, y + .01, z + dz);
+      card.rotation.y = Math.atan2(eyes.x - card.position.x, eyes.z - card.position.z);
+      card.scale.set(growth * map.image.width / map.image.height * (seed % 3 ? 1 : -1), growth, 1);
+      card.castShadow = kind !== 'meadow';
+      card.receiveShadow = true;
+      card.customDepthMaterial = material.depth;
+      parent.add(card);
+      cards.push(card);
+    }
+    if (!patch) {
+      plant.visible = false;
+      hidden.push(plant);
+    }
+  }
+  return { cards, dispose() {
+    for (const plant of hidden) plant.visible = true;
+    for (const card of cards) card.removeFromParent();
+    for (const { color, depth } of materials.values()) {
+      color.dispose();
+      depth.dispose();
+    }
+  } };
+}
 
 let skyTexture;
 function studioSky() {
@@ -58,7 +122,7 @@ function detailMaterial(source, finish) {
   const role = Object.hasOwn(finishes, finish) ? finish : 'default';
   const [tone, roughness, metalness, frequency, amount] = finishes[role];
   const color = source.color.clone();
-  if (tone) color.lerp(new THREE.Color(tone), ['terrain', 'parcels', 'river', 'context', 'network', 'deckEdge'].includes(role) ? .82 : .63);
+  if (tone) color.lerp(new THREE.Color(tone), .78);
   const material = new THREE.MeshStandardMaterial({
     color, roughness, metalness, map: source.map, transparent: source.transparent,
     opacity: source.opacity, depthWrite: source.depthWrite, alphaTest: source.alphaTest,
@@ -68,8 +132,7 @@ function detailMaterial(source, finish) {
   material.onBeforeCompile = shader => {
     shader.uniforms.finishFrequency = { value: frequency };
     shader.uniforms.finishStrength = { value: amount };
-    shader.uniforms.finishEffect = { value: role === 'network' || role === 'paving' ? 1
-      : ['river', 'water', 'poolWater'].includes(role) ? 2 : role === 'timber' ? 3 : 0 };
+    shader.uniforms.finishEffect = { value: finishEffects.findIndex(roles => roles.includes(role)) };
     shader.vertexShader = `varying vec3 finishAt;\n${shader.vertexShader}`.replace('#include <project_vertex>', `
       #include <project_vertex>
       vec4 finishPosition = vec4(transformed, 1.0);
@@ -106,6 +169,17 @@ function detailMaterial(source, finish) {
         diffuseColor.rgb *= 0.96 + .065 * ripple * (1.0-clamp(fwidth(ripple),0.0,1.0));
       } else if (finishEffect == 3) {
         diffuseColor.rgb *= 0.93 + .11 * surfaceGrain(finishAt * vec3(3.0,19.0,28.0));
+      } else if (finishEffect == 4) {
+        float wash = surfaceGrain(finishAt * .29) * .48 + surfaceGrain(finishAt * 1.12) * .35 + wear * .17;
+        float grass = smoothstep(.25,.78,wash);
+        diffuseColor.rgb *= mix(vec3(.70,.67,.45), vec3(1.10,1.18,1.02), grass);
+      } else if (finishEffect == 5) {
+        vec3 normalAt = normalize(cross(dFdx(finishAt), dFdy(finishAt)));
+        float wall = 1.0 - smoothstep(.24,.90,abs(normalAt.y));
+        float seam = dot(finishAt.xz, vec2(normalAt.z,-normalAt.x)) * 4.6;
+        float joints = smoothstep(.025,.11 + fwidth(seam),abs(fract(seam)-.5));
+        float readable = 1.0 - smoothstep(.12,.55,fwidth(seam));
+        diffuseColor.rgb *= 1.0 - wall * readable * .15 * (1.0 - joints);
       }
     `);
   };
@@ -130,7 +204,7 @@ function applyFinishes(scene, materials, restored) {
   });
 }
 
-function depthPreview(renderer, scene, camera, canvas) {
+function depthPreview(renderer, scene, camera, canvas, cards) {
   const width = Math.ceil(canvas.width / 3), height = Math.ceil(canvas.height / 3);
   const map = new THREE.WebGLRenderTarget(width, height);
   const material = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
@@ -141,7 +215,10 @@ function depthPreview(renderer, scene, camera, canvas) {
     renderer.shadowMap.enabled = false;
     renderer.setClearColor('#ffffff', 1);
     renderer.setRenderTarget(map);
-    renderer.render(scene, camera);
+    const original = cards.map(card => card.material);
+    cards.forEach(card => { card.material = card.customDepthMaterial; });
+    try { renderer.render(scene, camera); }
+    finally { cards.forEach((card, index) => { card.material = original[index]; }); }
     renderer.readRenderTargetPixels(map, 0, 0, width, height, pixels);
     return { width, height, pixels };
   } finally {
@@ -150,7 +227,7 @@ function depthPreview(renderer, scene, camera, canvas) {
   }
 }
 
-export function architecturalJourney({ renderer, scene, camera, sun, ambient, outline, width, height, architecture }) {
+export function architecturalJourney({ renderer, scene, camera, sun, ambient, outline, width, height, architecture, artwork, subject }) {
   const canvas = Object.assign(document.createElement('canvas'), { width, height });
   const context = canvas.getContext('2d', { willReadFrequently: true });
   const oldSize = renderer.getSize(new THREE.Vector2());
@@ -165,7 +242,7 @@ export function architecturalJourney({ renderer, scene, camera, sun, ambient, ou
   const target = architecture.target;
   const front = camera.position.clone().sub(target).setY(0).normalize();
   front.applyAxisAngle(new THREE.Vector3(0, 1, 0), bearing);
-  const key = new THREE.DirectionalLight(warmth, intensity);
+  const key = new THREE.DirectionalLight(warmth, intensity * .64);
   key.position.copy(target).addScaledVector(front, 36).add(new THREE.Vector3(0, elevation * 36, 0));
   key.target.position.copy(target);
   key.castShadow = true;
@@ -174,31 +251,33 @@ export function architecturalJourney({ renderer, scene, camera, sun, ambient, ou
   key.shadow.camera.updateProjectionMatrix();
   key.shadow.bias = -.00024;
   key.shadow.normalBias = .039;
-  key.shadow.radius = 2;
-  const bounce = new THREE.HemisphereLight('#cfdfed', '#ad9f86', 1.44);
+  key.shadow.radius = 3.2;
+  const bounce = new THREE.HemisphereLight('#e2e9e6', '#c2b39a', 1.64);
   const fill = new THREE.DirectionalLight('#d5e6f4', architecture.staging === 'podium-shops' ? 1.05 : .57);
   fill.position.copy(camera.position).add(new THREE.Vector3(0, 4, 0));
   fill.target.position.copy(target);
   const originals = new Map(), materials = new Map();
-  let depth;
+  let depth, planting;
   try {
     if (outline) outline.visible = false;
     sun.visible = ambient.visible = false;
     scene.add(key, key.target, bounce, fill, fill.target);
-    scene.background = studioSky();
+    scene.background = artwork?.sky ?? studioSky();
     scene.environment = studioSky();
-    scene.environmentIntensity = .73;
-    scene.fog = new THREE.FogExp2(haze, architecture.staging === 'river-selfie' ? .0065 : .010);
+    scene.environmentIntensity = .52;
+    scene.fog = new THREE.FogExp2(haze, architecture.staging === 'river-selfie' ? .008 : .013);
     applyFinishes(scene, materials, originals);
+    planting = paintedPlantings(subject, camera, artwork);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.09;
+    renderer.toneMappingExposure = 1.1;
     renderer.shadowMap.enabled = renderer.shadowMap.needsUpdate = true;
     renderer.setPixelRatio(1);
     renderer.setSize(width, height, false);
     renderer.render(scene, camera);
     context.drawImage(renderer.domElement, 0, 0);
-    depth = depthPreview(renderer, scene, camera, canvas);
+    depth = depthPreview(renderer, scene, camera, canvas, planting.cards);
   } finally {
+    planting?.dispose();
     scene.remove(key, key.target, bounce, fill, fill.target);
     key.shadow.dispose();
     for (const [node, material] of originals) node.material = material;
@@ -227,11 +306,14 @@ function finishFrame(canvas, context, depth, camera) {
   const { width, height } = canvas;
   const blur = Object.assign(document.createElement('canvas'), { width, height });
   const soft = blur.getContext('2d', { willReadFrequently: true });
-  soft.filter = `blur(${Math.max(2, width / 370).toFixed(1)}px)`;
+  soft.filter = `blur(${Math.max(1.5, width / 510).toFixed(1)}px)`;
   soft.drawImage(canvas, 0, 0);
   const smooth = soft.getImageData(0, 0, width, height).data;
   const frame = context.getImageData(0, 0, width, height);
   const pixels = frame.data;
+  const tooth = seed => (Math.imul(seed ^ (seed >>> 11), 0x45d9f3b) >>> 24) / 255 - .5;
+  const tint = [15, 11, 7];
+  const horizon = [240, 235, 223];
   for (let y = 0; y < height; y++) {
     const depthRow = (depth.height - 1 - Math.floor(y * depth.height / height)) * depth.width;
     const py = (y / height - .51) * 2;
@@ -240,13 +322,19 @@ function finishFrame(canvas, context, depth, camera) {
       const d = (depthRow + Math.floor(x * depth.width / width)) * 4;
       const fraction = (depth.pixels[d] + depth.pixels[d+1] / 256 + depth.pixels[d+2] / 65536) / 256;
       const distance = camera.near * camera.far / (camera.far - fraction * (camera.far - camera.near));
-      const defocus = .64 * Math.min(1, Math.max(0, (distance - 12) / 37));
+      const haze = Math.min(1, Math.max(0, (distance - 14) / 94));
+      const defocus = .32 + .19 * haze;
       const px = (x / width - .5) * 2;
-      const shade = 1 - .039 * (px * px + py * py) ** 1.38;
-      const bloom = Math.max(0, (Math.min(smooth[i], smooth[i+1], smooth[i+2]) - 198) / 57) * 5;
-      const grain = ((Math.imul(p ^ (p >>> 11), 0x45d9f3b) >>> 24) / 255 - .5) * 1.6;
+      const shade = 1 - .017 * (px * px + py * py);
+      const luma = pixels[i] * .2126 + pixels[i + 1] * .7152 + pixels[i + 2] * .0722;
+      const pigment = Math.max(0, 1 - luma / 255);
+      const fibre = tooth(Math.imul(Math.floor((x + y * .33) / 3), 17077) + Math.imul(Math.floor((y - x * .23) / 2), 77773));
+      const grain = (tooth(p) * 9 + fibre * 7) * (.53 + pigment * .70);
+      const dryEdge = Math.min(5, Math.max(0, smooth[i + 1] - pixels[i + 1] - 8) * .14) * (1 - haze);
       for (let channel = 0; channel < 3; channel++) {
-        pixels[i + channel] = (pixels[i + channel] * (1 - defocus) + smooth[i + channel] * defocus) * shade + bloom + grain;
+        const base = pixels[i + channel] * (1 - defocus) + smooth[i + channel] * defocus;
+        const wash = (.90 * base + .10 * luma) * .94 + tint[channel];
+        pixels[i + channel] = (wash * (1 - haze * .09) + horizon[channel] * haze * .09) * shade + grain - dryEdge;
       }
     }
   }
