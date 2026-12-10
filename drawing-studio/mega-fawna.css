@@ -1,4 +1,62 @@
-:root { --bg:#f8f0e7; --paper:#fffaf5; --ink:#3b2843; --muted:#725980; --line:#ddcbdf; --accent:#663b75; }
-body.mega-fawna-embedded .app-header { background:#42284c; color:#fff2da; border-bottom:3px solid #eab65d; }
-body.mega-fawna-embedded .app-identity h1, body.mega-fawna-embedded .app-identity .sub { color:#fff2da; }
+:root {
+  --bg: #fff;
+  --paper: #fff;
+  --ink: #17263a;
+  --muted: #475c73;
+  --line: #d9e2ed;
+  --control-border: #899cb2;
+  --accent: #1e5bb7;
+  --accent-strong: #164687;
+  --accent-tint: #e8f1ff;
+  --focus-ring: var(--accent);
+  --workbench: #f4f7fb;
+}
+.app-header { --focus-ring:var(--accent); background:var(--paper); color:var(--ink); border-bottom:1px solid var(--line); }
+.app-header::before, .app-header::after { content:none; }
+.app-header .sub, .app-version { color:var(--muted); border-color:var(--line); }
+.app-header button:not(.primary), .app-header select { background:var(--paper); color:var(--ink); border-color:var(--control-border); }
+.app-header button:disabled:not(.primary), button:disabled { background:var(--workbench); color:var(--muted); }
+.app-header button:not(:disabled):hover { border-color:var(--accent); }
+.app-header .primary { background:var(--accent); border-color:var(--accent); }
+button.primary:not(:disabled):hover { background:var(--accent-strong); border-color:var(--accent-strong); }
+.registration-mark {
+  border-color:var(--accent);
+  background:linear-gradient(var(--accent),var(--accent)) center / 1px 100% no-repeat,
+    linear-gradient(var(--accent),var(--accent)) center / 100% 1px no-repeat;
+}
+.registration-mark::after { border-color:var(--accent); }
+.file-menu summary { color:var(--accent-strong); background:var(--accent-tint); border-color:var(--control-border); box-shadow:none; }
+.file-menu[open] summary, .file-menu summary:hover { color:white; background:var(--accent); border-color:var(--accent); }
+.header-actions .file-name { color:var(--ink); background:var(--workbench); clip-path:none; }
+.drawing-workspace { background:var(--workbench); }
+.project-browser, .drawing-controls.workspace-inspector, .stage-header, .stage-status, .sheet-preview-header,
+.drawing-workspace :is(.drawing-stage, .nav-stage) .drawing-toolbar, .layer-colour-key,
+.saved-view-row, .layer-row input[type=color] { background:var(--paper); border-color:var(--line); color:var(--ink); }
+.project-browser .dock-title, .drawing-controls .dock-title, .export-header {
+  background:var(--accent-tint); color:var(--accent-strong); border-inline-start-color:var(--accent);
+}
+.stage-title span, .project-count, .saved-view-row small, #exportSheetContext { color:var(--muted); }
+.mode-tabs button[aria-pressed=true]:not(:disabled), .inspector-pane .view-compass button[aria-pressed=true],
+.drawing-toolbar .nav-views > button[aria-pressed=true], .drawing-stage .sheet-views > button[aria-pressed=true],
+.view-compass button[aria-pressed=true], #navSetFocus[aria-pressed=true] {
+  background:var(--accent); border-color:var(--accent); color:white;
+}
+.saved-view-row[aria-pressed=true], .drawing-plane-row [aria-pressed=true], #placeDrawingPlane[aria-pressed=true] {
+  background:var(--accent-tint); border-color:var(--accent); color:var(--accent-strong);
+}
+.inspector-tabs { background:var(--workbench); border-color:var(--line); }
+.inspector-tabs [role=tab], .compass-reading { color:var(--muted); }
+.inspector-tabs [role=tab]:hover { background:var(--accent-tint); }
+.inspector-tabs [role=tab][aria-selected=true] {
+  color:var(--accent-strong); background:var(--paper); border-bottom-color:var(--accent);
+}
+.drawing-stage .sheet-views > button, .nav-views > button { border-color:var(--control-border); }
+.import-status:not(.warn,.error), .file-menu-panel button:hover, .calc-details, .drawing-distance, .export-formats,
+.illustrator-steps, .studio-progress { background:var(--workbench); border-color:var(--line); }
+.depth-strip span { background:var(--accent-tint); }
+.depth-strip span:nth-child(even) { background:var(--workbench); }
+.drop-zone, .landing-field { background:var(--paper); }
+.landing-field::before, .landing-field::after { content:none; }
+.drop-zone .actions .primary { color:white; background:var(--accent); border-color:var(--accent); box-shadow:none; }
+.drop-zone .actions .primary:hover { background:var(--accent-strong); border-color:var(--accent-strong); }
 body.mega-fawna-embedded .app-version, body.mega-fawna-embedded .file-menu-coffee { display:none; }

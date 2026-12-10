@@ -1994,7 +1994,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       map.append(node);
       return node;
     };
-    map.replaceChildren(svg('rect', { x: -10000, y: -10000, width: 20000, height: 20000, fill: '#f4efe7' }));
+    map.replaceChildren(svg('rect', { x: -10000, y: -10000, width: 20000, height: 20000, fill: '#fff' }));
     patternDefinitions(map, svg, state.appearance);
     svgGroup('river')?.append(svg('path', { d: riverBase, fill: '#c6d7d9' }));
     const guide = svgGroup('guide');
@@ -3561,7 +3561,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (!studioFrame) {
         studioFrame = document.createElement('iframe');
         studioFrame.title = 'Mega Fawna Drawing Studio';
-        studioFrame.src = './drawing-studio/index.html?embedded=1';
+        studioFrame.src = './drawing-studio/index.html?embedded=1&theme=white-blue';
         $('studio-stage').append(studioFrame);
         $('studio-status').textContent = 'Opening Drawing Studio…';
       } else syncStudio();
