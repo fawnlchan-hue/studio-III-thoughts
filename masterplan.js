@@ -31,6 +31,7 @@ import {
 const $ = id => document.getElementById(id);
 const map = $('map');
 const key = 'west-village-masterplan-1';
+const defaultPathStyles = makeAppearance().paths;
 function yieldToBrowser() {
   if (globalThis.scheduler?.yield) return globalThis.scheduler.yield();
   return new Promise(resolve => {
@@ -2806,6 +2807,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   function* buildStudyScene(scene) {
     const activity = state.context3D.activity;
     const visible = key => state.context3D[key] && (activity || !activityLayers.has(key));
+    const customPathColor = tier => state.appearance.paths[tier].color.toLowerCase() !== defaultPathStyles[tier].color;
+    const customProgramColor = program => Object.hasOwn(parcelUses, program)
+      && state.appearance.programs[program].color.toLowerCase() !== parcelUses[program][1];
     for (const [id, key] of sceneLayers) {
       $(id).setAttribute('aria-pressed', visible(key));
       $(id).disabled = !activity && activityLayers.has(key);
@@ -2825,8 +2829,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const roles = new Map([['0.174,0.2107,0.5225','high'],['0.2684,0.321,0.762','moderate'],['0.5782,0.7754,0.9661','low']]);
     for (const object of decks.length ? [] : corridorObjects) {
       materials[object.path] = object.parts.map(part => {
-        const item = state.appearance.paths[roles.get(part.color?.join(','))];
-        return item ? { color:item.color, map:textureFor(item) } : null;
+        const tier = roles.get(part.color?.join(','));
+        const item = state.appearance.paths[tier];
+        return item ? { color: item.color, map: textureFor(item), keepStudyColor: customPathColor(tier) } : null;
       });
     }
     const showTerrain = visible('terrain'), showCells = visible('parcels');
@@ -2871,7 +2876,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       cut: { axis: 'off', level: 0 }, edits: {}, materials,
     });
     yield;
-    function addSurface({ positions, indices, uv, glazing, renderRole }, color, flatShading = false, map = null) {
+    function addSurface({ positions, indices, uv, glazing, renderRole, keepStudyColor }, color, flatShading = false, map = null) {
       if (!indices.length) return;
       const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
       if (uv) geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
@@ -2879,6 +2884,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       geometry.computeVertexNormals();
       const material = new THREE.MeshLambertMaterial({ color, map, side: THREE.DoubleSide, flatShading,
         ...(glazing ? { transparent: true, opacity: .62, depthWrite: false } : {}) });
+      if (keepStudyColor) material.userData.keepStudyColor = true;
       const mesh = new THREE.Mesh(geometry, material);
       mesh.userData = { studyGeometry: true, studyMaterial: true, glazing, renderRole };
       scene.add(mesh);
@@ -2890,6 +2896,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       const cap = new THREE.MeshLambertMaterial({ color: style.color, map: textureFor(style), side: THREE.DoubleSide,
         polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
       const edge = new THREE.MeshLambertMaterial({ color: new THREE.Color(style.color).lerp(new THREE.Color('#3d4355'), .28), side: THREE.DoubleSide });
+      if (customPathColor(layer.tier)) cap.userData.keepStudyColor = edge.userData.keepStudyColor = true;
       const mesh = new THREE.Mesh(geometry, [cap, edge]);
       mesh.userData.studyMaterial = true;
       mesh.userData.renderRole = 'network';
@@ -2918,12 +2925,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         if (surface && part.top) surface.userData.studyGround = true;
       }
     }
-    const addSoftMass = (form, parent = scene, style, renderRole = 'unassigned') => {
+    const addSoftMass = (form, parent = scene, style, renderRole = 'unassigned', keepStudyColor = customProgramColor(renderRole)) => {
       const { x, y, z, color, faceted = false } = form;
       const geometry = organicGeometry(form);
       if (!geometry) return;
       const material = new THREE.MeshLambertMaterial({ color: style?.color ?? color, map: style ? textureFor(style) : null,
         side: THREE.DoubleSide, flatShading: faceted });
+      if (keepStudyColor) material.userData.keepStudyColor = true;
       const mesh = new THREE.Mesh(geometry, material);
       mesh.position.set(x, y, z);
       mesh.userData = { studyGeometry: true, studyMaterial: true, renderRole };
@@ -2931,10 +2939,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     };
     const plants = [];
     const surfaceMeshes = new Map();
-    function batchSurface(color, { positions, indices, uv, glazing = false, renderRole = 'detail', flatShading = true }, map = null, x = 0, y = 0, z = 0) {
+    function batchSurface(color, { positions, indices, uv, glazing = false, renderRole = 'detail', flatShading = true, keepStudyColor = false }, map = null, x = 0, y = 0, z = 0) {
       if (!indices.length) return;
-      const key = color + (map?.uuid ?? '') + '/' + renderRole + '/' + flatShading;
-      if (!surfaceMeshes.has(key)) surfaceMeshes.set(key, { color, map, glazing, renderRole, flatShading, positions: [], indices: [], uv: map ? [] : undefined });
+      const key = color + (map?.uuid ?? '') + '/' + renderRole + '/' + flatShading + '/' + keepStudyColor;
+      if (!surfaceMeshes.has(key)) surfaceMeshes.set(key, { color, map, glazing, renderRole, flatShading, keepStudyColor, positions: [], indices: [], uv: map ? [] : undefined });
       const buffer = surfaceMeshes.get(key);
       const offset = buffer.positions.length / 3;
       for (let i = 0; i < positions.length; i += 3) buffer.positions.push(positions[i] + x, positions[i + 1] + y, positions[i + 2] + z);
@@ -2946,7 +2954,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         const geometry = organicGeometry(slab);
         if (!geometry) continue;
         const mesh = { positions: geometry.getAttribute('position').array, indices: geometry.index.array,
-          uv: geometry.getAttribute('uv').array, renderRole: program ?? 'detail' };
+          uv: geometry.getAttribute('uv').array, renderRole: program ?? 'detail', keepStudyColor: customProgramColor(program) };
         const color = program ? slab.band ? storeySlabTone(style.color) : style.color
           : slab.band ? podiumPaving : podiumTone(style.color, slab.tier);
         batchSurface(color, mesh,
@@ -2981,7 +2989,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         const renderRole = civic?.program === 'library' ? 'amenityLibrary' : civic?.program === 'museum' ? 'amenityMuseum' : program;
         addPodium(platform, style, program);
         for (const form of forms) {
-          for (const { shape } of form.terraceBands ?? [{ shape: form }]) addSoftMass(shape, scene, civicStyle, renderRole);
+          for (const { shape } of form.terraceBands ?? [{ shape: form }]) addSoftMass(shape, scene, civicStyle, renderRole, customProgramColor(program));
           if (form.storeySlabs) {
             const color = storeySlabTone(style.color);
             const slabs = storeySlabMesh(form);
@@ -3021,6 +3029,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (item.asset) {
         const geometry = item.asset.source.clone(true);
         const material = new THREE.MeshLambertMaterial({ color: style.color, map: textureFor(style), side: THREE.DoubleSide });
+        if (customProgramColor(program)) material.userData.keepStudyColor = true;
         geometry.traverse(node => {
           if (!node.isMesh) return;
           node.material = material;
@@ -3325,7 +3334,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     preview.showModal();
     try {
       await yieldToBrowser();
-      const canvas = await view3D.illustration({ useSolarLighting: solarActive() });
+      const canvas = await view3D.illustration();
       const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
       if (!preview.open || request !== renderRequest) return;
       if (!png) throw new Error('Image unavailable');

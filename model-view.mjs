@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import { createFauna } from './fauna.mjs';
 import { createPeople } from './people.mjs';
+import { createIllustrationPass, illustrateView, illustrationBackground, illustrationDaylight } from './quick-render.mjs';
 
 export const groups = {
   network: 'Site network',
@@ -59,7 +60,7 @@ export function createViewport(stage, data, onSelect, {
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, pixelRatioLimit));
   renderer.localClippingEnabled = true;
-  renderer.setClearColor('#e9e5df');
+  renderer.setClearColor(illustrationBackground);
   renderer.domElement.setAttribute('aria-label', 'West Village model');
   stage.append(renderer.domElement);
 
@@ -79,13 +80,13 @@ export function createViewport(stage, data, onSelect, {
   controls.minZoom = 0.07;
   controls.maxZoom = 1000;
 
-  const sun = new THREE.DirectionalLight('#fff6ed', 1.75);
+  const sun = new THREE.DirectionalLight(illustrationDaylight.sun, illustrationDaylight.sunIntensity);
   sun.position.set(-420, 700, 450);
-  const ambient = new THREE.HemisphereLight('#fff8f4', '#a29caa', 1.5);
-  const daylight = { sun: sun.color.clone(), sky: ambient.color.clone(), ground: ambient.groundColor.clone() };
+  const ambient = new THREE.HemisphereLight(illustrationDaylight.sky, illustrationDaylight.ground, illustrationDaylight.ambientIntensity);
   scene.add(sun, sun.target, ambient);
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.shadowMap.autoUpdate = false;
+  sun.castShadow = renderer.shadowMap.enabled = renderer.shadowMap.needsUpdate = true;
 
   const clipPlane = new THREE.Plane();
   const clipPlanes = [clipPlane];
@@ -148,6 +149,8 @@ export function createViewport(stage, data, onSelect, {
   sun.shadow.normalBias = shadowTexel * .9;
   sun.shadow.bias = -shadowTexel * .8 / frustum.far;
   sun.shadow.radius = .7;
+  const illustration = createIllustrationPass(renderer, scene);
+  illustration.refreshMaterials();
 
   let studyObjects, studyOutline;
   let view = 'axo';
@@ -166,7 +169,7 @@ export function createViewport(stage, data, onSelect, {
   const visible = () => !stage.hidden && stage.clientWidth > 0 && !document.hidden && available();
   function render() {
     const start = performance.now();
-    renderer.render(scene, camera);
+    illustration.render(camera);
     drawCost = Math.max(performance.now() - start, drawCost * .8);
   }
   function repaint() {
@@ -191,15 +194,15 @@ export function createViewport(stage, data, onSelect, {
     } else {
       sun.target.position.set(0, 0, 0);
       sun.position.set(-420, 700, 450);
-      sun.color.copy(daylight.sun);
-      sun.intensity = 1.75;
-      ambient.color.copy(daylight.sky);
-      ambient.groundColor.copy(daylight.ground);
-      ambient.intensity = 1.5;
+      sun.color.set(illustrationDaylight.sun);
+      sun.intensity = illustrationDaylight.sunIntensity;
+      ambient.color.set(illustrationDaylight.sky);
+      ambient.groundColor.set(illustrationDaylight.ground);
+      ambient.intensity = illustrationDaylight.ambientIntensity;
       delete renderer.domElement.dataset.sunAltitude;
       delete renderer.domElement.dataset.sunAzimuth;
     }
-    sun.castShadow = renderer.shadowMap.enabled = Boolean(shadows && solar?.beam > .001);
+    sun.castShadow = renderer.shadowMap.enabled = !solar || Boolean(shadows && solar.beam > .001);
     renderer.shadowMap.needsUpdate = sun.castShadow;
     renderer.domElement.dataset.sunShadows = String(sun.castShadow);
     repaint();
@@ -337,11 +340,13 @@ export function createViewport(stage, data, onSelect, {
           material.needsUpdate = true;
         }
         material.alphaTest = configured?.alphaTest ?? 0;
+        material.userData.keepStudyColor = Boolean(assigned || configured?.keepStudyColor);
         if (id === selected) material.color.lerp(selectColor, 0.42);
         material.clippingPlanes = clip;
       }
     }
     if (outline) outline.material.clippingPlanes = clip;
+    illustration.refreshMaterials();
     if (sun.castShadow) renderer.shadowMap.needsUpdate = true;
     repaint();
   }
@@ -430,6 +435,7 @@ export function createViewport(stage, data, onSelect, {
         node.castShadow = !node.userData.glazing;
       });
       scene.add(objects);
+      illustration.refreshMaterials();
       if (sun.castShadow) renderer.shadowMap.needsUpdate = true;
       repaint();
     },
@@ -448,9 +454,9 @@ export function createViewport(stage, data, onSelect, {
       render();
       renderer.domElement.toBlob(callback);
     },
-    async illustration({ useSolarLighting = false, cameraView = camera, width, height, subject, isolateCast = false, showRiver = false, architecture } = {}) {
+    async illustration({ cameraView = camera, width, height, subject, isolateCast = false, showRiver = false, architecture } = {}) {
       const journey = architecture ? await import('./journey-render.mjs') : null;
-      const renderImage = journey?.architecturalJourney ?? (await import('./quick-render.mjs')).illustrateView;
+      const renderImage = journey?.architecturalJourney ?? illustrateView;
       const artwork = await journey?.loadJourneyArtwork();
       if (!available()) throw new Error('The 3D viewport is unavailable.');
       const faunaVisible = fauna?.group.visible;
@@ -463,7 +469,7 @@ export function createViewport(stage, data, onSelect, {
         }
         if (isolateCast && people) people.group.visible = false;
         for (const { mesh } of hiddenRiver) mesh.visible = true;
-        return renderImage({ renderer, scene, camera: cameraView, sun, ambient, outline: studyOutline, useSolarLighting,
+        return renderImage({ renderer, scene, render: illustration.render, camera: cameraView, sun, ambient, outline: studyOutline,
           width, height, architecture, artwork, subject });
       } finally {
         if (subject) {
