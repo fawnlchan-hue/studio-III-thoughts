@@ -298,11 +298,11 @@ export function architecturalJourney({ renderer, scene, camera, sun, ambient, ou
     sun.visible = state.sun;
     if (outline) outline.visible = state.outline;
   }
-  finishFrame(canvas, context, depth, camera);
+  finishFrame(canvas, context, depth, camera, architecture.storyboard);
   return canvas;
 }
 
-function finishFrame(canvas, context, depth, camera) {
+function finishFrame(canvas, context, depth, camera, storyboard) {
   const { width, height } = canvas;
   const blur = Object.assign(document.createElement('canvas'), { width, height });
   const soft = blur.getContext('2d', { willReadFrequently: true });
@@ -331,10 +331,13 @@ function finishFrame(canvas, context, depth, camera) {
       const fibre = tooth(Math.imul(Math.floor((x + y * .33) / 3), 17077) + Math.imul(Math.floor((y - x * .23) / 2), 77773));
       const grain = (tooth(p) * 9 + fibre * 7) * (.53 + pigment * .70);
       const dryEdge = Math.min(5, Math.max(0, smooth[i + 1] - pixels[i + 1] - 8) * .14) * (1 - haze);
+      const right = i + (x < width - 1 ? 4 : 0), below = i + (y < height - 1 ? width * 4 : 0);
+      const edge = Math.max(Math.abs(pixels[i + 1] - pixels[right + 1]), Math.abs(pixels[i + 1] - pixels[below + 1]));
+      const ink = storyboard ? Math.min(17, Math.max(0, edge - 12) * .30) * (1 - .76 * haze) : 0;
       for (let channel = 0; channel < 3; channel++) {
         const base = pixels[i + channel] * (1 - defocus) + smooth[i + channel] * defocus;
         const wash = (.90 * base + .10 * luma) * .94 + tint[channel];
-        pixels[i + channel] = (wash * (1 - haze * .09) + horizon[channel] * haze * .09) * shade + grain - dryEdge;
+        pixels[i + channel] = (wash * (1 - haze * .09) + horizon[channel] * haze * .09) * shade + grain - dryEdge - ink;
       }
     }
   }

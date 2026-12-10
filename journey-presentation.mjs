@@ -75,15 +75,15 @@ export function areaCirculation(area, routes, selected, highlight) {
 }
 
 const compositions = {
-  stroll: { lens: 48, eye: [-2.15, 1.36, 4.85], focus: [.38, .95, .08] },
-  retrieve: { lens: 47, eye: [-1.09, .49, 3.28], focus: [.62, .71, -.10] },
-  playground: { lens: 50, eye: [-3.6, 1.43, 5.4], focus: [.46, 1.08, -.80], footprint: [-3.5, 3.7, -3, 2.3] },
+  stroll: { lens: 46, eye: [-4.75, 2.05, 6.20], focus: [2.05, 1.03, -.52] },
+  retrieve: { lens: 52, eye: [-.42, .45, 2.58], focus: [.52, .63, -.28] },
+  playground: { lens: 46, eye: [.51, 1.05, 2.40], focus: [1.25, .78, -.40], footprint: [-3.5, 3.7, -3, 2.7] },
   newspaper: { lens: 42, eye: [2.58, 1.32, 2.95], focus: [-.55, .76, 0], footprint: [-1.7, 1.05, -.95, .95] },
   'duck-pond': { lens: 47, eye: [2.33, 1.22, 4.06], focus: [1.14, .49, -.48], footprint: [-1.54, 4.85, -2.2, 1.48] },
   'garden-walk': { lens: 57, eye: [-4.92, 1.52, -1.26], focus: [2.28, 1.20, .09], footprint: [-5.4, 5.4, -3.12, 3.12] },
-  directions: { lens: 49, eye: [-.12, 1.40, 3.90], focus: [.08, 1.08, -.40], footprint: [-3.2, 3.25, -3.9, 4.1] },
-  'podium-shops': { lens: 61, eye: [-4.45, 1.67, 3.60], focus: [.18, 2.03, -.96], footprint: [-5.45, 5.45, -4.2, 3.7] },
-  'river-selfie': { lens: 44, eye: [2.50, 2.04, 1.20], focus: [-.25, 1.44, -.68] },
+  directions: { lens: 40, eye: [-.10, 1.61, 2.04], focus: [.17, 1.35, -.07], footprint: [-3.2, 3.25, -3.9, 2.30] },
+  'podium-shops': { lens: 47, eye: [-.86, 1.60, 4.42], focus: [.22, 1.51, -.79], footprint: [-5.45, 5.45, -4.2, 4.5] },
+  'river-selfie': { lens: 39, eye: [2.15, 1.70, -.56], focus: [-.43, 1.35, -.12] },
 };
 
 export function riverViewpoint(point, ring, triangles, water, ground) {
@@ -173,7 +173,7 @@ function stagedPerspective(moment, person, environment, width, height) {
       : visitorJourneyScene(staging, staging === 'podium-shops' ? () => .06 : level, fieldScale);
   subject.position.copy(anchor);
   subject.rotation.y = -angle;
-  return { camera, subject, architecture: { staging, target } };
+  return { camera, subject, architecture: { staging, target, storyboard: person !== 'elder' } };
 }
 
 const olderResidentArtwork = {
