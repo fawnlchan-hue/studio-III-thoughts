@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mega Fawna's Studio III | West Village</title>
-<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=white-blue"><link rel="stylesheet" href="./brand.css?v=white-blue">
+<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=saved-views"><link rel="stylesheet" href="./brand.css?v=white-blue">
 </head>
 <body>
 <header class="masthead">
@@ -94,6 +94,27 @@
           <summary id="scene-layer-toggle">Scene layers</summary>
           <div id="model-layer-options" aria-label="3D scene layers"></div>
         </details>
+        <details id="saved-views" hidden>
+          <summary id="saved-views-toggle">Saved views</summary>
+          <fieldset id="saved-view-menu" aria-label="Saved 3D views" disabled>
+            <form id="save-view-form">
+              <label for="saved-view-name">Name this view</label>
+              <div class="saved-view-actions">
+                <input id="saved-view-name" type="text" maxlength="80" required>
+                <button type="submit">Save view</button>
+              </div>
+            </form>
+            <div id="saved-view-library" hidden>
+              <label for="saved-view-choice">Saved viewpoint</label>
+              <select id="saved-view-choice"></select>
+              <div class="saved-view-actions">
+                <button id="recall-view">Go to view</button><button id="update-view">Update camera</button>
+                <button id="remove-view">Remove view</button><button id="present-views" class="primary">Present</button>
+              </div>
+            </div>
+            <p id="saved-view-status" role="status"></p>
+          </fieldset>
+        </details>
       </div>
       <p id="view-notice" class="studio-notice" role="status" hidden></p>
       <div id="plan-stage"><svg id="map" xmlns="http://www.w3.org/2000/svg" aria-label="Interactive West Village plan"></svg></div>
@@ -106,6 +127,21 @@
           <span id="selection-name"></span><button id="frame-cell">Frame parcel</button>
         </div>
       </div>
+      <dialog id="model-presentation" aria-labelledby="presentation-view-name">
+        <div class="presentation-view-bar">
+          <div class="presentation-view-heading" aria-live="polite">
+            <h2 id="presentation-view-name"></h2>
+            <span id="presentation-view-count"></span>
+          </div>
+          <div class="saved-view-actions" aria-label="Presentation controls">
+            <button id="previous-view" aria-keyshortcuts="ArrowLeft">Previous</button>
+            <button id="next-view" aria-keyshortcuts="ArrowRight">Next</button>
+            <button id="reframe-view">Reframe</button>
+            <form method="dialog"><button autofocus>Exit presentation</button></form>
+          </div>
+          <p id="presentation-view-status" role="status"></p>
+        </div>
+      </dialog>
       <div id="map-footer" class="viewport-foot">
         <span id="instruction">Click or select a parcel to start.</span><span id="readout"></span>
       </div>

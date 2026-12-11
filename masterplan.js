@@ -233,12 +233,28 @@ const readSceneLayers = source => Object.fromEntries(sceneLayers.map(([, key]) =
 function blankStudy(parcelRevision) {
   return { version: 3, parcelRevision, fills: {}, placed: {}, merges: [], nodes: [], edges: [], grounds: {}, links: [], separate: {}, notes: [], assets: {}, walk: null,
     context3D: readSceneLayers(), appearance: makeAppearance(), grading: { ...gradingDefaults, parcels: {} }, solar: solarSettings(), journeys: journeySettings(),
-    casinoConcept: true,
+    casinoConcept: true, viewpoints: [],
     site: { enabled: false, rules: {}, riverGradient: 0 }, programRules: {}, classifications: {}, excluded: {}, drawing: {
     title: 'West Village · Ground connections',
     physical: physicalSettings(),
     layers: Object.fromEntries(Object.keys(drawingLayers).map(name => [name, name !== 'envelopes'])),
   } };
+}
+
+function readViewpoints(values) {
+  if (!Array.isArray(values)) return [];
+  const vector = point => Array.isArray(point) && point.length === 3
+    && [point[0], point[1], point[2]].every(Number.isFinite);
+  return values.flatMap(record => {
+    const name = typeof record?.name === 'string' ? record.name.trim().slice(0, 80) : '';
+    const camera = record?.camera;
+    if (!name || !vector(camera?.position) || !vector(camera.target)
+      || !Number.isFinite(camera.size) || camera.size <= 0 || !Number.isFinite(camera.zoom) || camera.zoom <= 0) return [];
+    const { position, target, size, zoom, view, frame } = camera;
+    return [{ name, camera: { position, target, size, zoom,
+      view: ['axo', 'plan', 'elevation'].includes(view) ? view : 'axo',
+      frame: ['project', 'site'].includes(frame) ? frame : 'project' } }];
+  });
 }
 
 function svg(tag, attrs = {}, text) {
@@ -595,6 +611,7 @@ function readStudy(value, cells, legacyCenters, partition) {
   result.site.riverGradient = bound(value.site?.riverGradient, 0, 90, 0);
   result.context3D = readSceneLayers(value.context3D);
   result.journeys = journeySettings(value.journeys);
+  result.viewpoints = readViewpoints(value.viewpoints);
   result.casinoConcept = value.casinoConcept !== false;
   result.solar = solarSettings(value.solar);
   result.appearance = makeAppearance(value.appearance);
@@ -808,6 +825,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   let cachedWalkOptions;
   let view3D, frame3D = 'project', viewRequest = 0;
   let savedCamera;
+  const presentation = $('model-presentation');
+  let presentationCamera, presentationIndex;
   let sheets;
   let sheetsLoading;
   let drawingTab = 'studio';
@@ -2774,7 +2793,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   async function rebuild3D(background = false) {
     if (!view3D || view !== '3d' && !background) return;
-    $('quick-render').disabled = true;
+    setViewportToolsReady(false);
     const revision = modelRevision;
     const group = new THREE.Group();
     pendingScene = group;
@@ -2790,7 +2809,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       sceneRevision = revision;
       if (view === '3d') {
         $('stage').hidden = false;
-        $('quick-render').disabled = false;
+        setViewportToolsReady(true);
         $('plan-stage').hidden = true;
         update3DSelection();
         $('view-notice').hidden = true;
@@ -3129,10 +3148,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   function update3DSelection() {
     if (!view3D || view !== '3d') return;
-    $('selection-marker').hidden = !selected;
+    $('selection-marker').hidden = !selected || presentation.open;
     const placed = mode === 'building' && state.placed[selected];
     let outline;
-    if (selected) {
+    if (selected && !presentation.open) {
       const ids = [selected, ...(placed?.siteCells ?? [])];
       const points = ids.flatMap(id => {
         const cell = cells.get(id);
@@ -3232,8 +3251,108 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       + (tight ? ' · ' + tight + ' with no fit' : '') + ' · ' + Object.keys(state.placed).length + ' landmarks';
   }
 
+  const viewChoice = $('saved-view-choice');
+  const viewStatus = $('saved-view-status');
+
+  function updateSavedViews(index = viewChoice.selectedIndex) {
+    options(viewChoice, state.viewpoints.map(({ name }, i) => [String(i), name]));
+    if (state.viewpoints[index]) viewChoice.selectedIndex = index;
+    $('saved-view-library').hidden = !state.viewpoints.length;
+  }
+
+  function setViewportToolsReady(ready) {
+    $('quick-render').disabled = $('saved-view-menu').disabled = !ready;
+  }
+
+  function recallView(index) {
+    const entry = state.viewpoints[index];
+    if (!entry || !view3D?.available() || !view3D.restoreCamera(entry.camera)) return false;
+    if (!presentation.open) {
+      savedCamera = view3D.cameraState();
+      frame3D = savedCamera.frame;
+      saveWorkspace();
+    }
+    return true;
+  }
+
+  $('save-view-form').addEventListener('submit', event => {
+    event.preventDefault();
+    if (view !== '3d' || !view3D?.available()) return;
+    const input = $('saved-view-name');
+    const name = input.value.trim();
+    if (!name || state.viewpoints.some(entry => entry.name.toLowerCase() === name.toLowerCase())) {
+      viewStatus.textContent = name ? 'A saved view already uses that name.' : 'Enter a name for the view.';
+      input.focus();
+      return;
+    }
+    state.viewpoints.push({ name, camera: view3D.cameraState() });
+    updateSavedViews(state.viewpoints.length - 1);
+    viewStatus.textContent = 'View saved.';
+    input.value = '';
+    void stash();
+  });
+  $('recall-view').addEventListener('click', () => {
+    viewStatus.textContent = recallView(viewChoice.selectedIndex) ? '' : 'This viewpoint can no longer be framed.';
+  });
+  $('update-view').addEventListener('click', () => {
+    const entry = state.viewpoints[viewChoice.selectedIndex];
+    if (!entry || !view3D?.available()) return;
+    entry.camera = view3D.cameraState();
+    viewStatus.textContent = 'Camera updated.';
+    void stash();
+  });
+  $('remove-view').addEventListener('click', () => {
+    const index = viewChoice.selectedIndex;
+    if (!state.viewpoints[index]) return;
+    state.viewpoints.splice(index, 1);
+    updateSavedViews(Math.min(index, state.viewpoints.length - 1));
+    viewStatus.textContent = 'View removed.';
+    if (!state.viewpoints.length) $('saved-view-name').focus();
+    void stash();
+  });
+
+  function showPresentationView(index) {
+    const entry = state.viewpoints[index];
+    if (!entry) return;
+    presentationIndex = index;
+    $('presentation-view-name').textContent = entry.name;
+    $('presentation-view-count').textContent = (index + 1) + ' / ' + state.viewpoints.length;
+    $('previous-view').disabled = index === 0;
+    $('next-view').disabled = index === state.viewpoints.length - 1;
+    $('presentation-view-status').textContent = recallView(index) ? '' : 'This viewpoint can no longer be framed.';
+  }
+
+  $('present-views').addEventListener('click', () => {
+    const index = viewChoice.selectedIndex;
+    if (presentation.open || !state.viewpoints[index] || !view3D?.available()) return;
+    presentationCamera = view3D.cameraState();
+    presentation.prepend($('stage'));
+    presentation.showModal();
+    update3DSelection();
+    showPresentationView(index);
+    if (document.fullscreenEnabled) void presentation.requestFullscreen().catch(() => {});
+  });
+  $('previous-view').addEventListener('click', () => showPresentationView(presentationIndex - 1));
+  $('next-view').addEventListener('click', () => showPresentationView(presentationIndex + 1));
+  $('reframe-view').addEventListener('click', () => showPresentationView(presentationIndex));
+  presentation.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    showPresentationView(presentationIndex + (event.key === 'ArrowLeft' ? -1 : 1));
+  });
+  presentation.addEventListener('close', () => {
+    if (document.fullscreenElement === presentation) void document.exitFullscreen().catch(() => {});
+    presentation.before($('stage'));
+    if (view3D?.available()) view3D.restoreCamera(presentationCamera);
+    update3DSelection();
+  });
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && presentation.open) presentation.close();
+  });
+  updateSavedViews();
+
   function show3DUnavailable(error) {
-    $('quick-render').disabled = true;
+    setViewportToolsReady(false);
     setView('plan');
     $('view-notice').textContent = '3D is unavailable. You can keep working in Plan or choose 3D to retry.';
     $('view-notice').hidden = false;
@@ -3250,11 +3369,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     $('view-notice').hidden = true;
     view = next;
+    if (view !== '3d' && presentation.open) presentation.close();
     $('plan-stage').hidden = view === '3d' ? Boolean(currentGroup) : mode === 'drawing' && !['diagram', 'physical'].includes(drawingTab);
     $('stage').hidden = view !== '3d' || !currentGroup;
     $('model-layers').hidden = view !== '3d';
-    $('quick-render').hidden = view !== '3d';
-    $('quick-render').disabled = !currentGroup || view !== '3d';
+    $('saved-views').hidden = $('quick-render').hidden = view !== '3d';
+    setViewportToolsReady(Boolean(currentGroup) && view === '3d');
     $('plan-view').setAttribute('aria-pressed', view === 'plan');
     $('model-view').setAttribute('aria-pressed', view === '3d');
     $('zoom-in').disabled = $('zoom-out').disabled = view === '3d';
@@ -3271,7 +3391,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   function ensureViewport() {
     if (!view3D) {
       view3D = createViewport($('stage'), viewModel, (id, { x, z }) => {
-        if (tool !== 'parcels' && tool !== 'sun') return;
+        if (presentation.open || tool !== 'parcels' && tool !== 'sun') return;
         if (cells.has(id) && cells.get(id).inCell(x, z)) { selectCell(id); return; }
         const pieces = piecesBySource.get(id) ?? [];
         const match = pieces.find(cell => cell.inCell(x, z)) ?? [...cells.values()].find(cell => cell.inCell(x, z));
@@ -3279,9 +3399,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }, {
         pickGroups: ['terrain', 'parcels', 'network'], roamingTracks: partition.roamingTracks ?? [], projectBounds,
         preserveDrawingBuffer: false, pixelRatioLimit: 1.5,
-        onCameraChange(camera) { savedCamera = camera; saveWorkspace(); },
+        onCameraChange(camera) {
+          if (presentation.open) return;
+          savedCamera = camera;
+          saveWorkspace();
+        },
         onContextLost() { if (view === '3d') show3DUnavailable(); },
-        onMiss() { if ((tool === 'parcels' || tool === 'sun') && selected) selectCell(''); },
+        onMiss() { if (!presentation.open && (tool === 'parcels' || tool === 'sun') && selected) selectCell(''); },
       });
     }
     return view3D;
@@ -4353,7 +4477,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   });
   $('clear-walk').addEventListener('click', () => { walk = state.walk = null; refresh(true); });
   window.addEventListener('keydown', event => {
-    if (event.key !== 'Escape') return;
+    if (event.key !== 'Escape' || presentation.open) return;
     if (drawingJourneyArea()) { gesture = null; setJourneyCircle(false); if (journeysActive()) frameJourneyArea(); }
     closeBuildingPicker();
     cancelMergePick();
@@ -4451,6 +4575,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (!file) return;
     try {
       state = readStudy(JSON.parse(await file.text()), cells, legacyCenters, partition);
+      if (presentation.open) presentation.close();
+      updateSavedViews(0);
+      viewStatus.textContent = '';
       setJourneyCircle(false);
       closeBuildingPicker();
       assets.clear();
