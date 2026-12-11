@@ -1,4 +1,5 @@
 import { ShapeUtils, Vector2 } from 'three';
+import Clipper from './vendor/clipper.mjs';
 import { commercialFrontage, commercialFrontages, facadeOrientation, storeySlabSpec } from './plan-core.mjs';
 import { storeySlabPlates } from './cell-massing.mjs';
 
@@ -347,8 +348,7 @@ function storeySlabJoins(form, { storey, depth }, slabPlates) {
           for (const index of star.mesh.indices) joins.indices.push(offset + index);
           neighbors.push(star.stations);
           if (i && (floor + side + star.bay * 2) % 3 === 0) {
-            const from = longest[i - 1].to + .14, to = star.from - .14;
-            if (to - from >= 1.15 && clear(from, to)) appendStarShade(shades, facade, from, to, bottom, top, lowerRim, upperRim);
+            appendStarShade(shades, facade, longest[i - 1].mesh, star.mesh, bottom, top, lowerRim, upperRim, clear);
           }
         }
         if (longest.length) placements.set(floor, neighbors);
@@ -364,7 +364,7 @@ function storeySlabJoins(form, { storey, depth }, slabPlates) {
           const mesh = { positions: [], indices: [] };
           appendSlabJoin(mesh, { ...facade, ...stations[0], half, sweep: b - a, lowerArms, upperArms,
             lowerEdge: offset => lowerRim(a + offset), upperEdge: offset => upperRim(b + offset), bottom, top, maxSetback: .7 });
-          return mesh.positions.length ? { mesh, stations, from, to } : null;
+          return mesh.positions.length ? { mesh, stations } : null;
         }
       }
     }
@@ -392,9 +392,23 @@ function facadeCoverage(shape, { x, z, dx, dz, orientation }, out) {
   return intervals;
 }
 
-function appendStarShade(mesh, face, from, to, bottom, top, lowerRim, upperRim) {
-  const width = Math.min(to - from, 5.3);
-  const left = (from + to - width) / 2;
+function appendStarShade(mesh, face, leftStar, rightStar, bottom, top, lowerRim, upperRim, clear) {
+  const { x, z, dx, dz, orientation } = face;
+  const columnsPerStar = 2 * shoulder.length + 2;
+  const height = top - bottom + .025;
+  const edgeAt = (star, row, column) => {
+    const i = (row * columnsPerStar + column) * 3;
+    return (star.positions[i] - x) * dx + (star.positions[i + 2] - z) * dz;
+  };
+  const rowsAt = joinStations.map((t, row) => {
+    const elevation = row === 0 ? 0 : row === joinStations.length - 1 ? height : .0125 + (top - bottom) * t;
+    const left = edgeAt(leftStar, row, columnsPerStar - 1) - .02;
+    const right = edgeAt(rightStar, row, 0) + .02;
+    return { elevation, left, right };
+  });
+  const left = Math.min(...rowsAt.map(row => row.left));
+  const width = Math.max(...rowsAt.map(row => row.right)) - left;
+  if (height < 1.9 || width < 1.15 || rowsAt.some(row => row.right - row.left < .35 || !clear(row.left, row.right))) return;
   const stations = Math.ceil(width / .24);
   let edge = Infinity;
   for (let i = 0; i <= stations; i++) {
@@ -406,24 +420,23 @@ function appendStarShade(mesh, face, from, to, bottom, top, lowerRim, upperRim) 
   const front = Math.min(edge - .022, Math.max(.18, edge * .83));
   if (front < .13) return;
 
-  // Round the square openings into the ribs so their intersections echo the slab stars.
-  const height = top - bottom + .025;
-  if (height < 1.9) return;
+  // Keep the perforations on a uniform grid and trim the perimeter openings to the curved bay.
   const rim = .065, rib = .105;
   const columns = Math.max(2, Math.round(width / .72));
   const rows = Math.max(3, Math.round(height / .72));
   const pitchX = (width - 2 * rim) / columns, pitchY = (height - 2 * rim) / rows;
-  const outer = [new Vector2(0, 0), new Vector2(width, 0), new Vector2(width, height), new Vector2(0, height)];
-  const holes = [];
+  const outer = [...rowsAt.map(row => new Vector2(row.right - left, row.elevation)),
+    ...rowsAt.slice().reverse().map(row => new Vector2(row.left - left, row.elevation))];
+  const openings = [];
   for (let row = 0; row < rows; row++) for (let column = 0; column < columns; column++) {
     const x = rim + column * pitchX + rib / 2, y = rim + row * pitchY + rib / 2;
-    holes.push(roundedOpening(x, y, pitchX - rib, pitchY - rib));
+    openings.push(roundedOpening(x, y, pitchX - rib, pitchY - rib));
   }
+  const holes = shadeOpenings(outer, openings, rim);
   const triangles = ShapeUtils.triangulateShape(outer, holes);
   if (!triangles.length) return;
   const rings = [outer, ...holes], points = rings.flat();
   const start = mesh.positions.length / 3;
-  const { x, z, dx, dz, orientation } = face;
   for (const out of [front, front - .073]) for (const point of points) {
     const station = left + point.x;
     mesh.positions.push(x + dx * station + orientation * dz * out, bottom - .0125 + point.y, z + dz * station - orientation * dx * out);
@@ -445,6 +458,21 @@ function appendStarShade(mesh, face, from, to, bottom, top, lowerRim, upperRim) 
   }
 }
 
+function shadeOpenings(outer, openings, rim) {
+  const toPath = points => points.map(point => ({ X: Math.round(point.x * 1000), Y: Math.round(point.y * 1000) }));
+  const offset = new Clipper.ClipperOffset(2, 12);
+  const inner = [], clipped = [];
+  offset.AddPath(toPath(outer), Clipper.JoinType.jtRound, Clipper.EndType.etClosedPolygon);
+  offset.Execute(inner, -rim * 1000);
+  if (!inner.length) return [];
+  const clip = new Clipper.Clipper();
+  clip.AddPaths(openings.map(toPath), Clipper.PolyType.ptSubject, true);
+  clip.AddPaths(inner, Clipper.PolyType.ptClip, true);
+  clip.Execute(Clipper.ClipType.ctIntersection, clipped, Clipper.PolyFillType.pftNonZero, Clipper.PolyFillType.pftNonZero);
+  return clipped.filter(ring => Clipper.Clipper.Area(ring) > 45000).map(ring =>
+    ring.reverse().map(({ X, Y }) => new Vector2(X / 1000, Y / 1000)));
+}
+
 function roundedOpening(x, y, width, height) {
   const radius = Math.min(width, height) * .29;
   const corners = [[x + width - radius, y + radius], [x + width - radius, y + height - radius],
@@ -452,7 +480,7 @@ function roundedOpening(x, y, width, height) {
   return corners.flatMap(([cx, cy], corner) => Array.from({ length: 4 }, (_, i) => {
     const angle = (corner - 1 + i / 3) * Math.PI / 2;
     return new Vector2(cx + radius * Math.cos(angle), cy + radius * Math.sin(angle));
-  })).reverse();
+  }));
 }
 
 function broadStarFacades(faces) {

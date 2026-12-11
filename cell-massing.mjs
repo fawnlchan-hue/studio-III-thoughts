@@ -1288,8 +1288,8 @@ export function generateMassing(cell, config, sample, palette, connect) {
     let { polygon } = building;
     let slabBounds = building.bounds ?? (slabs && (pieces.length > 1
       ? intersection(slabBoundary, offset(ringsOf(piece), minMassingGap * .49)).flatMap(ringsOf) : slabBoundary));
-    let onPodium = bearingDeck.length > 0 && areaOf(intersection(ringsOf(polygon), bearingDeck).flatMap(ringsOf)) >= .05;
-    if (slabs && hasPodium && result.podiums.length) {
+    let onPodium = false;
+    if (hasPodium && result.podiums.length) {
       const paths = ringsOf(polygon);
       // The supported podium roof is the transfer slab. Fit the tower to its actual outline.
       const landing = !bearingDeck.length ? null : !difference(paths, bearingDeck).length ? polygon
@@ -1304,8 +1304,7 @@ export function generateMassing(cell, config, sample, palette, connect) {
           polygon = roundUsableFootprint(ground, minMassingWidth ** 2);
           if (!polygon) continue;
         }
-        slabBounds = difference(slabBounds, podiumPlan).flatMap(ringsOf);
-        onPodium = false;
+        if (slabs) slabBounds = difference(slabBounds, podiumPlan).flatMap(ringsOf);
       }
     }
     const area = areaOf(ringsOf(polygon));
