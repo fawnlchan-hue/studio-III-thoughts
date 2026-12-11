@@ -3,13 +3,13 @@ import { OBJLoader } from './vendor/OBJLoader.js';
 import { cameraFocalLength, createViewport, focalLengthRange, groups, terrainColor } from './model-view.mjs';
 import { smoothMassingGeometry } from './massing-smooth.mjs';
 import { amenityProgramFor, blockFaces, buildCells, buildingPodium, generateMassing, layeredPodium, projectedFootprint, pathOracle,
-  mergeAcrossPath, mergeDefaults, storeySlabPlates } from './cell-massing.mjs';
+  mergeAcrossPath, mergeDefaults, parcelSlabs } from './cell-massing.mjs';
 import { amenityFinishes, amenityMassColors } from './amenities.mjs';
 import { makeAppearance, pathRoles, terrainPaint, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
 import { addParkObjects, generatePark, landscapeGroups, parkDefaults, parkFeatureRing, parkLabels, parkPalette } from './parks.mjs';
 import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
-import { commercialFacadeSurfaces, commercialPodiumSurfaces, podiumGlazingSurface, podiumKinds, podiumPostSurface, storeySlabMesh } from './tectonics.mjs';
+import { commercialFacadeSurfaces, commercialPodiumSurfaces, podiumGlazingSurface, podiumKinds, podiumPostSurface, slabPlateMesh, storeySlabMesh } from './tectonics.mjs';
 import { deckGroundMask, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
 import { journeyAreaRing, journeyPathLabels, journeyPeople, journeySettings, journeysInArea, mapJourneys } from './journeys.mjs';
 import { areaCirculation, focusPlanBounds, journeyBoard, perspectiveMoment, riverViewpoint } from './journey-presentation.mjs';
@@ -3004,8 +3004,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     };
     let trimWalk;
     const addPodium = (platform, style, program) => {
-      addPodiumSlabs(platform.podiums, style);
-      if (platform.bridges?.length) addPodiumSlabs(platform.bridges.flatMap(bridge => [bridge, ...bridge.caps]), style, program);
+      const { podiums, plates } = parcelSlabs(platform);
+      addPodiumSlabs(podiums, style);
+      if (platform.bridges?.length) addPodiumSlabs(platform.bridges, style, program);
+      for (const [podium, levelPlates] of Map.groupBy(plates, plate => Boolean(plate.podium))) {
+        batchSurface(podium ? podiumPaving : storeySlabTone(style.color), slabPlateMesh(levelPlates));
+      }
       if (platform.passage) trimWalk ??= trimPodiumWalks(shownDecks, visible('network') && !decks.length,
         studyPaths.map(({ strip }) => strip).filter(Boolean));
       for (const [color, surface] of podiumSurfaces(platform, trimWalk)) {
@@ -3038,8 +3042,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           }
           if (form.storeySlabs) {
             const color = storeySlabTone(style.color);
-            const slabs = storeySlabMesh(form);
-            batchSurface(color, slabs);
+            const slabs = storeySlabMesh(form, false);
             if (form.roofSlab) {
               const geometry = organicGeometry(form.roofSlab);
               if (geometry) {
@@ -3582,6 +3585,15 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   function drawingSnapshot(spec) {
     const result = [];
     let trimWalk;
+    function drawSlabs(platform, group) {
+      const { podiums, plates } = parcelSlabs(platform);
+      for (const slab of podiums) solid(slab, group);
+      for (const bridge of platform.bridges ?? []) solid(bridge, group);
+      if (plates.length) {
+        const { positions, indices } = slabPlateMesh(plates);
+        addMesh(positions, indices, group);
+      }
+    }
     function drawPodiumSurfaces(platform, group) {
       if (spec.physical) {
         if (platform.posts.length) {
@@ -3659,11 +3671,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (spec.layers.study) {
       for (const [id, forms] of displayed) {
         const platform = massingCache.get(id);
-        for (const slab of platform.podiums) solid(slab, 'study');
-        for (const bridge of platform.bridges) {
-          solid(bridge, 'study');
-          for (const slab of bridge.caps) solid(slab, 'study');
-        }
+        drawSlabs(platform, 'study');
         drawPodiumSurfaces(platform, 'study');
         for (const part of platform.amenity?.solids ?? []) {
           if (part.groundFollowing && !spec.physical) {
@@ -3675,12 +3683,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         for (const item of forms) {
           for (const { shape } of item.terraceBands ?? [{ shape: item }]) solid(shape, 'study');
           if (item.roofSlab) solid(item.roofSlab, 'study');
-          const slabs = storeySlabMesh(item);
-          for (const surface of spec.physical ? [slabs] : [slabs, slabs.joins, slabs.shades, slabs.panes]) {
-            if (surface?.indices.length) addMesh(surface.positions, surface.indices, 'study');
-          }
-          if (!spec.physical) for (const [, surface] of commercialFacadeSurfaces(item, designGround)) {
-            addMesh(surface.positions, surface.indices, 'study');
+          if (!spec.physical) {
+            const { joins, shades, panes } = storeySlabMesh(item, false);
+            for (const surface of [joins, shades, panes]) {
+              if (surface?.indices.length) addMesh(surface.positions, surface.indices, 'study');
+            }
+            for (const [, surface] of commercialFacadeSurfaces(item, designGround)) addMesh(surface.positions, surface.indices, 'study');
           }
         }
       }
@@ -3695,7 +3703,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     if (spec.layers.landmarks) for (const [id, config] of Object.entries(state.placed)) {
       const item = placementFor(id, config);
-      for (const slab of item.podiums) solid(slab, 'landmarks');
+      drawSlabs(item, 'landmarks');
       drawPodiumSurfaces(item, 'landmarks');
       for (const slab of item.footings) solid(slab, 'landmarks');
       if (!item.asset) {
@@ -3885,7 +3893,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const podiums = [...(platform?.podiums ?? [])];
     if (platform?.amenity?.solids) forms.push(...platform.amenity.solids.filter(part => !['water', 'lanes', 'glass'].includes(part.kind)));
     const detailed = resolvedPrintDetail(settings, id) === 'detailed';
-    const slabs = detailed ? forms.flatMap(storeySlabPlates) : [];
+    const slabs = detailed && platform ? parcelSlabs(platform).plates : [];
     if (detailed) forms.push(...forms.flatMap(form => form.roofSlab ?? []));
     if (state.placed[id]) {
       const item = placementFor(id, state.placed[id]);

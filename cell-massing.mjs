@@ -1872,6 +1872,61 @@ export function storeySlabPlates(form) {
   return plates;
 }
 
+const parcelSlabCache = new WeakMap();
+
+export function parcelSlabs(platform) {
+  if (parcelSlabCache.has(platform)) return parcelSlabCache.get(platform);
+  const podiums = [];
+  const plates = (platform.masses ?? []).flatMap(storeySlabPlates);
+  for (const slab of platform.podiums) {
+    const flat = slab.band && (slab.wallRings ?? [slab.polygon, ...slab.holes]).every(ring =>
+      ring.every(point => Math.abs(point.base ?? 0) < .0001 && Math.abs(point.roof - slab.height) < .0001));
+    if (flat) plates.push({ top: slab.y + slab.height, depth: slab.height, paths: podiumFootprint(slab), podium: true });
+    else podiums.push(slab);
+  }
+  for (const bridge of platform.bridges ?? []) for (const slab of bridge.caps) {
+    plates.push({ top: slab.y + slab.height, depth: slab.height, paths: podiumFootprint(slab) });
+  }
+  const limits = platform.envelope?.length ? platform.envelope.map(toPath) : [];
+  const result = { podiums, plates: joinSlabPlates(plates, limits) };
+  parcelSlabCache.set(platform, result);
+  return result;
+}
+
+function joinSlabPlates(plates, limits) {
+  const radius = .45;
+  return [...Map.groupBy(plates, plate => Math.round(plate.top * scale)).values()].flatMap(level => {
+    if (level.length === 1) return level;
+    const joined = boolean(level.flatMap(plate => plate.paths), [], Clipper.ClipType.ctUnion);
+    return joined.flatMap(part => {
+      const paths = ringsOf(part);
+      const contributors = level.filter(plate => areaOf(intersection(plate.paths, paths).flatMap(ringsOf)) > 0);
+      if (contributors.length === 1) return [{ ...contributors[0], paths }];
+
+      // Fill shallow recesses only where two slab edges come together.
+      const neighbors = contributors.map(plate => offset(plate.paths, radius, .008));
+      const seams = neighbors.flatMap((near, i) => neighbors.slice(i + 1).flatMap(other => intersection(near, other).flatMap(ringsOf)));
+      const closed = offset(offset(paths, radius, .008), -radius, .008);
+      const separate = joined.filter(other => other !== part).flatMap(ringsOf);
+      const openEdges = difference(closed, [part.outer, ...offset(separate, .018, .004)]).flatMap(ringsOf);
+      const repairs = intersection(openEdges, union(seams)).flatMap(ringsOf);
+      const additions = limits.length ? intersection(repairs, limits).flatMap(ringsOf) : repairs;
+      const outline = largestFootprint(boolean([...paths, ...additions], [], Clipper.ClipType.ctUnion), 0) ?? part;
+      const top = contributors[0].top;
+      const podium = contributors.every(plate => plate.podium);
+
+      // Joined top surfaces share a single perimeter even when one plate is thicker.
+      const depths = [...new Set(contributors.map(plate => Math.round(plate.depth * scale)))].sort((a, b) => a - b);
+      return depths.flatMap((depth, i) => {
+        const above = depths[i - 1] ?? 0;
+        const sections = i ? intersection(paths, union(contributors.filter(plate => Math.round(plate.depth * scale) >= depth)
+          .flatMap(plate => plate.paths))) : [outline];
+        return sections.map(section => ({ top: top - above / scale, depth: (depth - above) / scale, paths: ringsOf(section), podium }));
+      });
+    });
+  });
+}
+
 function storeySlabMasks(form, level) {
   return storeySlabPlates(form).find(plate => Math.abs(plate.top - form.y - level) < .00001)?.paths ?? [];
 }

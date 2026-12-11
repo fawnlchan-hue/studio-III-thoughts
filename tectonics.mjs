@@ -139,14 +139,19 @@ export function* commercialFacadeSurfaces(form, ground) {
   yield* commercialPodiumSurfaces(panes, ground);
 }
 
-export function storeySlabMesh(form) {
+export function slabPlateMesh(plates) {
   const mesh = { positions: [], indices: [] };
-  const spec = storeySlabSpec(form.storeySlabs);
-  if (!spec) return mesh;
-  const plates = storeySlabPlates(form);
   for (const { paths, top, depth } of plates) {
     addSlabPlate(mesh, paths, top - depth, top);
   }
+  return mesh;
+}
+
+export function storeySlabMesh(form, includePlates = true) {
+  const plates = storeySlabPlates(form);
+  const mesh = slabPlateMesh(includePlates ? plates : []);
+  const spec = storeySlabSpec(form.storeySlabs);
+  if (!spec) return mesh;
   if (form.storeySlabs.profile === 'row') Object.assign(mesh, rowHousingShell(form, spec, plates));
   else if (spec.shell) Object.assign(mesh, storeySlabJoins(form, spec, plates));
   return mesh;
