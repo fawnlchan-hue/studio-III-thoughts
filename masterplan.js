@@ -838,7 +838,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   let drawingTab = 'studio';
   let physicalCache, physicalMeasureTimer, physicalDraft;
   let sketchingCrop = false;
-  let studioFrame, studioReady = false, designRevision = 0, lastStudioSync = '';
+  let studioFrame, studioReady = false, designRevision = 0, lastStudioSync = null;
   let restoring = true;
   let restored = {};
   try { restored = JSON.parse(localStorage.getItem(key + '.workspace')) ?? {}; } catch {}
@@ -3702,9 +3702,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   function syncStudio(force = false) {
     if (!studioFrame || !studioReady) return;
-    const scope = frame3D === 'site' ? 'site' : 'project';
-    const revision = scope + ':' + designRevision;
+    const revision = designRevision;
     if (!force && revision === lastStudioSync) return;
+    const scope = 'site';
     const layers = { study:true,landmarks:true,parcels:true,network:true,routes:true,terrain:true,context:true };
     $('studio-status').textContent = 'Preparing the current design…';
     const inks = {study:'#80517d',landmarks:'#ba7d51',parcels:'#ad8192',
@@ -3727,7 +3727,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       $('studio-status').textContent = '';
     } else if (event.data?.type === 'mega-fawna:drawing-error') {
       $('studio-status').textContent = 'Could not sync the design. Open a model in Drawing Studio or retry.';
-      lastStudioSync = '';
+      lastStudioSync = null;
     }
   });
 
