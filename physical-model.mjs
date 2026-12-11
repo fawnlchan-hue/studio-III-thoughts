@@ -1,6 +1,10 @@
 import { ShapeUtils, Vector2 } from 'three';
 import Clipper from './vendor/clipper.mjs';
 
+export const printDetailLevels = {
+  auto: 'Automatic by scale', detailed: 'Detailed envelope', simplified: 'Simplified envelope', block: 'Flat-roof blocks',
+};
+
 export function physicalSettings(value = {}) {
   const { crop } = value ?? {};
   const limit = (value, low, high, fallback) => Number.isFinite(value) ? Math.max(low, Math.min(high, value)) : fallback;
@@ -13,6 +17,12 @@ export function physicalSettings(value = {}) {
     base: limit(value?.base, 1, 30, 3),
     terrain: value?.terrain !== false, context: value?.context !== false,
     network: value?.network === true,
+    layer: ['terrain', 'massing'].includes(value?.layer) ? value.layer : 'combined',
+    stock: limit(value?.stock, .5, 25, 2),
+    detail: Object.hasOwn(printDetailLevels, value?.detail) ? value.detail : 'auto',
+    parcel: typeof value?.parcel === 'string' ? value.parcel : '',
+    overrides: Object.fromEntries(Object.entries(value?.overrides ?? {}).filter(([, detail]) =>
+      ['detailed', 'simplified', 'block', 'omit'].includes(detail))),
   };
 }
 
@@ -157,9 +167,9 @@ export function preparePhysicalModel(meshes, crop, ground) {
 
 export function physicalDimensions(model, settings) {
   const { crop, high, low } = model;
-  const size = [crop[2], crop[3], high - low];
+  const size = [...(model.footprintSize ?? [crop[2], crop[3]]), high - low];
   const factor = 1000 / settings.scale;
-  return { site: size, print: size.map((meters, axis) => meters * factor + (axis === 2 ? settings.base : 0)) };
+  return { site: size, print: size.map((meters, axis) => meters * factor + (axis === 2 && model.base !== false ? settings.base : 0)) };
 }
 
 function baseTriangles({ grid, low, terrain }, base) {
@@ -181,7 +191,9 @@ function baseTriangles({ grid, low, terrain }, base) {
 export function physicalStl(model, settings) {
   const factor = 1000 / settings.scale;
   const [x, z, , depth] = model.crop;
-  const triangles = baseTriangles(model, model.low - settings.base / factor).concat(model.triangles);
+  const base = model.base === false ? 0 : settings.base;
+  const originY = model.low - base / factor;
+  const triangles = model.base === false ? model.triangles : baseTriangles(model, originY).concat(model.triangles);
   const buffer = new ArrayBuffer(84 + triangles.length * 50);
   const header = new TextEncoder().encode('West Village massing study | STL millimetres | 1:' + settings.scale);
   new Uint8Array(buffer, 0, 80).set(header);
@@ -189,7 +201,7 @@ export function physicalStl(model, settings) {
   data.setUint32(80, triangles.length, true);
   let at = 84;
   for (const triangle of triangles) {
-    const vertices = triangle.map(([vx, vy, vz]) => [(vx - x) * factor, (z + depth - vz) * factor, (vy - model.low) * factor + settings.base]);
+    const vertices = triangle.map(([vx, vy, vz]) => [(vx - x) * factor, (z + depth - vz) * factor, (vy - originY) * factor]);
     const normal = cross(...vertices);
     const length = Math.hypot(...normal) || 1;
     for (const value of [...normal.map(value => value / length), ...vertices.flat()]) {
@@ -199,4 +211,374 @@ export function physicalStl(model, settings) {
     at += 2;
   }
   return buffer;
+}
+
+const contourScale = 10000;
+const contourPoint = (x, z) => ({ X: Math.round(x * contourScale), Y: Math.round(z * contourScale) });
+const rectangle = (x, z, w, d) => [contourPoint(x, z), contourPoint(x + w, z), contourPoint(x + w, z + d), contourPoint(x, z + d)];
+const contourRings = ({ outer, holes }) => [outer, ...holes];
+const contourArea = part => Math.abs(contourRings(part).reduce((sum, ring) => sum + Clipper.Clipper.Area(ring), 0)) / contourScale ** 2;
+
+function contourBoolean(subject, clip = [], operation = Clipper.ClipType.ctUnion) {
+  if (!subject.length) return [];
+  const engine = new Clipper.Clipper();
+  const tree = new Clipper.PolyTree();
+  engine.StrictlySimple = true;
+  engine.PreserveCollinear = true;
+  engine.AddPaths(subject, Clipper.PolyType.ptSubject, true);
+  if (clip.length) engine.AddPaths(clip, Clipper.PolyType.ptClip, true);
+  engine.Execute(operation, tree, Clipper.PolyFillType.pftNonZero, Clipper.PolyFillType.pftNonZero);
+  return Clipper.JS.PolyTreeToExPolygons(tree);
+}
+
+function contourAbove(ring, level) {
+  return ring.flatMap(([x, y, z], i) => {
+    const [nx, ny, nz] = ring[(i + 1) % ring.length];
+    const a = y - level, b = ny - level;
+    const points = a >= 0 ? [contourPoint(x, z)] : [];
+    if (a * b < 0) {
+      const t = a / (a - b);
+      points.push(contourPoint(x + (nx - x) * t, z + (nz - z) * t));
+    }
+    return points;
+  });
+}
+
+function terrainContours(grid, level) {
+  const contours = [];
+  for (let j = 0; j < grid.length - 1; j++) {
+    let start = null;
+    for (let i = 0; i < grid[j].length; i++) {
+      const a = grid[j][i], b = grid[j][i + 1], c = grid[j + 1][i + 1], d = grid[j + 1][i];
+      if (b && [a, b, c, d].every(point => point[1] >= level)) {
+        start ??= a[0];
+        continue;
+      }
+      if (start !== null) {
+        contours.push(rectangle(start, a[2], a[0] - start, d[2] - a[2]));
+        start = null;
+      }
+      if (!b) continue;
+      for (const triangle of [[a, b, d], [b, c, d]]) {
+        const ring = contourAbove(triangle, level);
+        if (ring.length >= 3) contours.push(ring);
+      }
+    }
+  }
+  return contourBoolean(contours);
+}
+
+export function terrainCutSvg(model, settings) {
+  const [x, z, w, d] = model.crop;
+  const factor = 1000 / settings.scale;
+  const layers = Math.max(1, Math.round(((model.high - model.low) * factor + settings.base) / settings.stock));
+  if (layers > 512) throw new RangeError('This crop needs ' + layers + ' sheets. Increase the stock thickness or use a smaller model scale.');
+  const width = w * factor, depth = d * factor, gap = 4;
+  const columns = Math.max(1, Math.min(layers, Math.ceil(Math.sqrt(layers * (depth + gap) / (width + gap)))));
+  const rows = Math.ceil(layers / columns);
+  const svgWidth = columns * (width + gap) + gap, svgHeight = rows * (depth + gap) + gap;
+  const group = (part, i) => {
+    const position = [gap + i % columns * (width + gap), gap + Math.floor(i / columns) * (depth + gap)];
+    const paths = part.flatMap(contourRings).map(ring =>
+      'M' + ring.map(({ X, Y }) => [(X / contourScale - x) * factor, (Y / contourScale - z) * factor]
+        .map(value => value.toFixed(3)).join(',')).join('L') + 'Z').join('');
+    return '<g id="terrain-layer-' + String(i + 1).padStart(3, '0') + '" transform="translate(' + position.join(' ') + ')">'
+      + '<title>Layer ' + (i + 1) + ' from bottom</title><path d="' + paths + '"/></g>';
+  };
+  const cuts = [];
+  for (let i = 0; i < layers; i++) {
+    const level = model.low + ((i + .5) * settings.stock - settings.base) / factor;
+    const part = level <= model.low || i === 0 ? [{ outer: rectangle(x, z, w, d), holes: [] }] : terrainContours(model.grid, level);
+    if (part.length) cuts.push(group(part, i));
+  }
+  return { layers: cuts.length, svg: '<svg xmlns="http://www.w3.org/2000/svg" width="' + svgWidth + 'mm" height="' + svgHeight
+    + 'mm" viewBox="0 0 ' + svgWidth + ' ' + svgHeight + '"><title>West Village terrain at 1:' + settings.scale
+    + '</title><desc>Cut once per layer from ' + settings.stock + ' mm stock. Stack the numbered profiles from the bottom up.</desc>'
+    + '<g fill="none" stroke="#ff0000" stroke-width="0.01">' + cuts.join('') + '</g></svg>' };
+}
+
+export function resolvedPrintDetail(settings, id) {
+  const detail = settings.overrides[id] ?? settings.detail;
+  return detail === 'auto' ? (settings.scale <= 250 ? 'detailed' : settings.scale <= 1000 ? 'simplified' : 'block') : detail;
+}
+
+function printableProfiles(parcel, boundary, settings) {
+  const detail = resolvedPrintDetail(settings, parcel.id);
+  if (detail === 'omit') return [];
+  const factor = 1000 / settings.scale;
+  const tolerance = ({ detailed: .04, simplified: .24, block: .52 })[detail] / factor;
+  const feature = ({ detailed: .5, simplified: .8, block: 1 })[detail] / factor;
+  const forms = parcel.forms.flatMap(form => detail === 'block' ? [form] : form.terraceBands?.map(band => band.shape) ?? [form]);
+  if (!forms.length && !parcel.podiums.length) return [];
+  const base = Math.min(...forms.map(form => form.y), ...parcel.podiums.map(slab => slab.y));
+  const rooted = [...forms, ...parcel.podiums];
+  function footprint(shape) {
+    return [shape.polygon, ...shape.holes].map(ring => ring.map(({ x, z }) => contourPoint(x, z)));
+  }
+  function fit(paths, simplify) {
+    const cleaned = simplify ? Clipper.Clipper.CleanPolygons(paths, tolerance * contourScale).filter(ring => ring.length >= 3) : paths;
+    return contourBoolean(cleaned, boundary, Clipper.ClipType.ctIntersection).filter(part => contourArea(part) >= feature ** 2)
+      .flatMap(contourRings);
+  }
+  const bands = rooted.flatMap(shape => {
+    const original = footprint(shape);
+    const full = fit(original, true);
+    if (!full.length || shape.y + shape.height <= base) return [];
+    const roof = shape.roofPatches?.map(patch => patch.map(ring => ring.map(p => [p.x, p.roof + shape.y, p.z])));
+    const top = shape.y + shape.height;
+    const lowRoof = roof ? Math.min(...roof.flat(2).map(point => point[1])) : top;
+    if (detail !== 'detailed' || !roof || top - lowRoof < feature) return [{ bottom: base, top, paths: full }];
+    const count = Math.max(1, Math.min(20, Math.ceil((top - lowRoof) / feature)));
+    const slices = [{ bottom: base, top: lowRoof, paths: full }];
+    for (let i = 0; i < count; i++) {
+      const bottom = lowRoof + (top - lowRoof) * i / count;
+      const ceiling = lowRoof + (top - lowRoof) * (i + 1) / count;
+      const contours = roof.flatMap(patch => patch.map(ring => contourAbove(ring, (ceiling + bottom) / 2)).filter(ring => ring.length >= 3));
+      const paths = fit(contourBoolean(contours, full, Clipper.ClipType.ctIntersection).flatMap(contourRings), false);
+      if (paths.length) slices.push({ bottom, top: ceiling, paths });
+    }
+    return slices;
+  });
+  if (detail === 'detailed') for (const slab of parcel.slabs ?? []) {
+    if (slab.depth < feature) continue;
+    const paths = fit(slab.paths.map(ring => ring.map(({ X, Y }) => contourPoint(X / 1000, Y / 1000))), true);
+    if (paths.length) bands.push({ bottom: slab.top - slab.depth, top: slab.top, paths });
+  }
+  const snap = elevation => Math.round((elevation - base) * contourScale) / contourScale;
+  const pieces = bands.map(band => ({ bottom: snap(band.bottom), top: snap(band.top), paths: band.paths }))
+    .filter(band => band.bottom >= 0 && band.top > band.bottom);
+  const levels = [...new Set(pieces.flatMap(piece => [piece.bottom, piece.top]))].sort((a, b) => a - b);
+  const result = [];
+  let below = [];
+  for (let i = 1; i < levels.length; i++) {
+    const bottom = levels[i - 1], top = levels[i], middle = (bottom + top) / 2;
+    const merged = contourBoolean(pieces.filter(piece => piece.bottom <= middle && piece.top >= middle).flatMap(piece => piece.paths));
+    const parts = bottom === 0 ? merged : merged.filter(part =>
+      contourBoolean(contourRings(part), below, Clipper.ClipType.ctIntersection).some(overlap => contourArea(overlap) > epsilon));
+    below = parts.flatMap(contourRings);
+    result.push({ bottom, top, paths: below });
+  }
+  return result;
+}
+
+function profileTriangles(profiles) {
+  const faces = [], stations = new Map(), welded = new Map();
+  const weld = 3 / contourScale, liesOnEdge = weld;
+  function vertex({ X, Y }, height) {
+    if (!welded.has(height)) welded.set(height, new Map());
+    const plane = welded.get(height);
+    const column = Math.floor(X / 3), row = Math.floor(Y / 3);
+    for (let c = column - 1; c <= column + 1; c++) for (let r = row - 1; r <= row + 1; r++) {
+      for (const point of plane.get(c + ':' + r) ?? []) {
+        if (Math.hypot(X / contourScale - point[0], Y / contourScale - point[2]) <= weld + epsilon) return point;
+      }
+    }
+    const point = [X / contourScale, height, Y / contourScale];
+    const bucket = column + ':' + row;
+    if (!plane.has(bucket)) plane.set(bucket, []);
+    plane.get(bucket).push(point);
+    return point;
+  }
+  const add = face => {
+    face = [...new Set(face)];
+    if (face.length < 3) return;
+    faces.push(face);
+    for (const point of face) {
+      if (!stations.has(point[1])) stations.set(point[1], new Set());
+      stations.get(point[1]).add(point);
+    }
+  };
+  function cap(paths, height, upper) {
+    for (const part of paths) {
+      const rings = contourRings(part).map(ring => ring.map(({ X, Y }) => new Vector2(X, Y)));
+      const flat = rings.flat();
+      for (const face of ShapeUtils.triangulateShape(rings[0], rings.slice(1))) {
+        const points = face.map(index => vertex({ X: flat[index].x, Y: flat[index].y }, height));
+        const longEdge = Math.max(...points.map((point, i) => {
+          const next = points[(i + 1) % 3];
+          return Math.hypot(point[0] - next[0], point[2] - next[2]);
+        }));
+        if (Math.abs(cross(...points)[1]) <= liesOnEdge * longEdge) continue;
+        add(upper ? points.reverse() : points);
+      }
+    }
+  }
+  let previous = [];
+  for (const { bottom, top, paths } of profiles) {
+    cap(contourBoolean(previous, paths, Clipper.ClipType.ctDifference), bottom, true);
+    cap(contourBoolean(paths, previous, Clipper.ClipType.ctDifference), bottom, false);
+    for (const ring of paths) for (const [i, a] of ring.entries()) {
+      const b = ring[(i + 1) % ring.length];
+      add([vertex(a, bottom), vertex(a, top), vertex(b, top), vertex(b, bottom)]);
+    }
+    previous = paths;
+  }
+  if (profiles.length) cap(contourBoolean(previous), profiles.at(-1).top, true);
+  const planes = new Map([...stations].map(([level, vertices]) => [level, [
+    [...vertices].sort((a, b) => a[0] - b[0]), [...vertices].sort((a, b) => a[2] - b[2]),
+  ]]));
+  return faces.flatMap(face => {
+    const own = new Set(face);
+    const ring = face.flatMap((a, i) => {
+      const b = face[(i + 1) % face.length];
+      if (a[1] !== b[1]) return [a];
+      const dx = b[0] - a[0], dz = b[2] - a[2], length = Math.hypot(dx, dz);
+      if (length < epsilon) return [a];
+      const points = [];
+      const axis = Math.abs(dx) <= Math.abs(dz) ? 0 : 2;
+      const ordered = planes.get(a[1])[axis / 2];
+      const lower = Math.min(a[axis], b[axis]) - liesOnEdge, upper = Math.max(a[axis], b[axis]) + liesOnEdge;
+      let first = 0, last = ordered.length;
+      while (first < last) {
+        const middle = (first + last) >>> 1;
+        if (ordered[middle][axis] < lower) first = middle + 1;
+        else last = middle;
+      }
+      for (let k = first; k < ordered.length && ordered[k][axis] <= upper; k++) {
+        const p = ordered[k];
+        if (own.has(p)) continue;
+        const x = p[0] - a[0], z = p[2] - a[2];
+        const along = (x * dx + z * dz) / length;
+        if (along > liesOnEdge && along < length - liesOnEdge && Math.abs(x * dz - z * dx) <= liesOnEdge * length) points.push({ p, along });
+      }
+      return [a, ...points.sort((a, b) => a.along - b.along).map(({ p }) => p)];
+    });
+    if (ring.length === 3) return [ring];
+    const center = [0, 1, 2].map(axis => face.reduce((sum, point) => sum + point[axis], 0) / face.length);
+    return ring.map((point, i) => [center, point, ring[(i + 1) % ring.length]]);
+  }).filter(triangle => Math.hypot(...cross(...triangle)) > 1e-10);
+}
+
+function closedPrintShell(triangles) {
+  const edges = new Map();
+  for (const triangle of triangles) {
+    const vertices = triangle.map(pointKey);
+    for (let i = 0; i < 3; i++) {
+      const a = vertices[i], b = vertices[(i + 1) % 3];
+      if (a === b) return false;
+      const forward = a < b;
+      const key = forward ? a + '/' + b : b + '/' + a;
+      const mask = forward ? 1 : 2;
+      const used = edges.get(key) ?? 0;
+      if (used & mask) return false;
+      edges.set(key, used | mask);
+    }
+  }
+  return [...edges.values()].every(mask => mask === 3);
+}
+
+function solidPrintGrid(profiles, settings) {
+  let left = Infinity, right = -Infinity, north = Infinity, south = -Infinity;
+  for (const { paths } of profiles) for (const ring of paths) for (const { X, Y } of ring) {
+    left = Math.min(left, X); right = Math.max(right, X);
+    north = Math.min(north, Y); south = Math.max(south, Y);
+  }
+  const width = right - left, depth = south - north;
+  if (!(width > 0 && depth > 0)) return [];
+  const step = Math.max(.6 * settings.scale / 1000 * contourScale, width / 144, depth / 144);
+  const nx = Math.ceil(width / step), nz = Math.ceil(depth / step);
+  const dx = width / nx, dz = depth / nz;
+  const verticalStep = .15 * settings.scale / 1000;
+  const heights = new Float64Array(nx * nz);
+  for (const { top, paths } of profiles) {
+    const printTop = Math.round(Math.round(top / verticalStep) * verticalStep * contourScale) / contourScale;
+    for (let j = 0; j < nz; j++) {
+      const scan = north + (j + .5) * dz;
+      const crossings = [];
+      for (const ring of paths) for (const [i, a] of ring.entries()) {
+        const b = ring[(i + 1) % ring.length];
+        if ((a.Y > scan) === (b.Y > scan)) continue;
+        crossings.push(a.X + (b.X - a.X) * (scan - a.Y) / (b.Y - a.Y));
+      }
+      crossings.sort((a, b) => a - b);
+      for (let i = 0; i + 1 < crossings.length; i += 2) {
+        const first = Math.max(0, Math.ceil((crossings[i] - left) / dx - .5));
+        const last = Math.min(nx, Math.ceil((crossings[i + 1] - left) / dx - .5));
+        heights.fill(printTop, j * nx + first, j * nx + last);
+      }
+    }
+  }
+  const at = (i, j) => i < 0 || j < 0 || i >= nx || j >= nz ? 0 : heights[j * nx + i];
+  const neighbors = (i, j) => [at(i - 1, j - 1), at(i, j - 1), at(i, j), at(i - 1, j)];
+  // A diagonal contact would share only an edge. Fill the smallest adjacent gap at that height.
+  let changed;
+  do {
+    changed = false;
+    for (let j = 1; j < nz; j++) for (let i = 1; i < nx; i++) {
+      const [a, b, c, d] = neighbors(i, j);
+      const indices = [(j - 1) * nx + i - 1, (j - 1) * nx + i, j * nx + i, j * nx + i - 1];
+      if (Math.min(a, c) > Math.max(b, d)) {
+        heights[indices[b >= d ? 1 : 3]] = Math.min(a, c);
+        changed = true;
+      } else if (Math.min(b, d) > Math.max(a, c)) {
+        heights[indices[a >= c ? 0 : 2]] = Math.min(b, d);
+        changed = true;
+      }
+    }
+  } while (changed);
+  const levelsPresent = [0, ...[...new Set(heights)].filter(Boolean).sort((a, b) => a - b)];
+  const xLines = Array.from({ length: nx + 1 }, (_, i) => Math.round(left + i * dx));
+  const zLines = Array.from({ length: nz + 1 }, (_, j) => Math.round(north + j * dz));
+  const compactProfiles = levelsPresent.slice(1).map((top, index) => {
+    const strips = [];
+    for (let j = 0; j < nz; j++) {
+      let first = -1;
+      for (let i = 0; i <= nx; i++) {
+        if (at(i, j) >= top) {
+          if (first < 0) first = i;
+        } else if (first >= 0) {
+          strips.push([{ X: xLines[first], Y: zLines[j] }, { X: xLines[i], Y: zLines[j] },
+            { X: xLines[i], Y: zLines[j + 1] }, { X: xLines[first], Y: zLines[j + 1] }]);
+          first = -1;
+        }
+      }
+    }
+    return { bottom: levelsPresent[index], top, paths: contourBoolean(strips).flatMap(contourRings) };
+  });
+  const compact = profileTriangles(compactProfiles);
+  if (closedPrintShell(compact)) return compact;
+
+  const triangles = [];
+  const point = ([i, j], y) => [xLines[i] / contourScale, y, zLines[j] / contourScale];
+  const levels = ([i, j], low, high) => [...new Set(neighbors(i, j))].filter(height => low < height && height < high).sort((a, b) => a - b);
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+    const height = at(i, j);
+    if (!height) continue;
+    const corners = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]];
+    const [a, b, c, d] = corners.map(corner => point(corner, height));
+    const [e, f, g, h] = corners.map(corner => point(corner, 0));
+    triangles.push([a, d, b], [b, d, c], [e, f, h], [f, g, h]);
+    const adjacent = [at(i, j - 1), at(i + 1, j), at(i, j + 1), at(i - 1, j)];
+    for (const [side, low] of adjacent.entries()) {
+      if (low >= height) continue;
+      const first = corners[side], last = corners[(side + 1) % 4];
+      const ring = [point(first, low), ...levels(first, low, height).map(level => point(first, level)), point(first, height),
+        point(last, height), ...levels(last, low, height).reverse().map(level => point(last, level)), point(last, low)];
+      const start = point(first, low), end = point(last, height);
+      const center = start.map((value, axis) => (value + end[axis]) / 2);
+      for (const [index, vertex] of ring.entries()) triangles.push([center, vertex, ring[(index + 1) % ring.length]]);
+    }
+  }
+  return triangles;
+}
+
+export function prepareMassingLayer(parcels, crop, settings) {
+  const boundary = [rectangle(...crop)];
+  let repairedParcels = 0;
+  const triangles = parcels.flatMap(parcel => {
+    const profiles = printableProfiles(parcel, boundary, settings);
+    const mesh = profileTriangles(profiles);
+    if (closedPrintShell(mesh)) return mesh;
+    repairedParcels++;
+    return solidPrintGrid(profiles, settings);
+  });
+  const low = [Infinity, 0, Infinity], high = [-Infinity, 0, -Infinity];
+  for (const triangle of triangles) for (const point of triangle) {
+    for (let axis = 0; axis < 3; axis++) {
+      low[axis] = Math.min(low[axis], point[axis]);
+      high[axis] = Math.max(high[axis], point[axis]);
+    }
+  }
+  return { triangles, crop, base: false, low: 0, high: high[1], repairedParcels,
+    footprintSize: triangles.length ? [high[0] - low[0], high[2] - low[2]] : [0, 0] };
 }

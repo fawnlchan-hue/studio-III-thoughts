@@ -362,6 +362,12 @@
           <div><label for="physical-base">Base thickness (mm)</label><input id="physical-base" type="number" min="1" max="30" step=".5"></div>
         </div>
         <datalist id="physical-scales"><option value="100"><option value="200"><option value="250"><option value="500"><option value="1000"><option value="2000"></datalist>
+        <label for="physical-layer">Export layer</label>
+        <select id="physical-layer">
+          <option value="combined">Combined study</option>
+          <option value="terrain">Terrain only</option>
+          <option value="massing">Proposed massings</option>
+        </select>
         <div class="actions"><button id="physical-sketch" aria-pressed="false">Draw crop</button><button id="physical-project">Project crop</button><button id="physical-site">Full site</button></div>
         <details>
           <summary>Crop dimensions and position</summary>
@@ -372,9 +378,24 @@
             <div><label for="physical-z">Top Z (m)</label><input id="physical-z" type="number" step=".01"></div>
           </div>
         </details>
-        <label class="check"><input id="physical-terrain" type="checkbox" checked> Terrain relief</label>
-        <label class="check"><input id="physical-context" type="checkbox" checked> Existing buildings</label>
-        <label class="check"><input id="physical-network" type="checkbox"> Network decks</label>
+        <div id="physical-assembly-options">
+          <label class="check"><input id="physical-terrain" type="checkbox" checked> Terrain relief</label>
+          <label class="check"><input id="physical-context" type="checkbox" checked> Existing buildings</label>
+          <label class="check"><input id="physical-network" type="checkbox"> Network decks</label>
+        </div>
+        <div id="physical-terrain-options" hidden>
+          <label for="physical-stock">Laser stock thickness (mm)</label>
+          <input id="physical-stock" type="number" min=".5" max="25" step=".1">
+        </div>
+        <div id="physical-massing-options" hidden>
+          <label for="physical-detail">Massing resolution</label>
+          <select id="physical-detail"></select>
+          <p class="hint" id="physical-detail-readout"></p>
+          <label for="physical-parcel">Parcel override</label>
+          <select id="physical-parcel"></select>
+          <label for="physical-parcel-detail">Selected parcel resolution</label>
+          <select id="physical-parcel-detail" disabled></select>
+        </div>
         <table id="physical-dimensions">
           <caption>Dimensions</caption>
           <thead><tr><th scope="col">Axis</th><th scope="col">Site (m)</th><th id="physical-print-heading" scope="col">1:500 (mm)</th></tr></thead>
@@ -384,8 +405,12 @@
             <tr><th scope="row">Height</th><td id="physical-real-2"></td><td id="physical-print-2"></td></tr>
           </tbody>
         </table>
-        <p class="hint">Model height includes the base. The STL uses millimetres.</p>
-        <div class="actions"><button id="physical-export" class="primary">Download scaled STL</button></div>
+        <p id="physical-export-hint" class="hint">Model height includes the base. The STL uses millimetres.</p>
+        <div class="actions">
+          <button id="physical-export" class="primary">Download scaled STL</button>
+          <button id="physical-laser" hidden>Download laser-cut SVG</button>
+          <button id="physical-parcel-export" hidden disabled>Download parcel STL</button>
+        </div>
         <p id="physical-status" class="hint" role="status"></p>
       </section>
       <div id="diagram-controls">
