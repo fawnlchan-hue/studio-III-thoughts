@@ -425,7 +425,8 @@ function bindFields(container, fields, callback, live = true) {
       if (name === 'roofPeak') row.querySelector('input').disabled = !values.roofFlow;
       row.hidden = Object.hasOwn(courtyardFields, name) ? !courtyard
         : ['roofFlow', 'roofTwist', 'roofPeak'].includes(name) ? values.roofStyle === 'level'
-          : roofTerraceField(name) ? values.residentialType !== 'midrise'
+          : name === 'residentialTerraceSide' ? values.residentialType !== 'midrise'
+          : name === 'residentialTerraceUse' ? !['midrise', 'apartments'].includes(values.residentialType)
           : residentialSlabField(name) ? values.residentialType === 'general'
           : commercialSlabField(name) ? values.commercialSlabs === 'none'
           : name === 'podiumLiftHeight' ? ground !== 'lifted'
@@ -504,7 +505,7 @@ function ovalFootprint(w, d) {
   });
 }
 
-function organicGeometry({ polygon, holes, x, z, roofPatches, wallRings, block }) {
+function organicGeometry({ polygon, holes, x, z, roofPatches, basePatches, wallRings, block }) {
   const loops = wallRings ?? [polygon, ...holes];
   const points = loops.flat();
   const count = points.length;
@@ -523,7 +524,13 @@ function organicGeometry({ polygon, holes, x, z, roofPatches, wallRings, block }
   } else {
     const caps = cap(loops);
     if (!caps.length) return null;
-    for (const [a, b, c] of caps) triangles.push(a, b, c);
+    if (basePatches) {
+      for (const patch of basePatches) {
+        const offset = positions.length / 3;
+        for (const point of patch.flat()) positions.push(point.x - x, point.roof, point.z - z);
+        for (const [a, b, c] of cap(patch)) triangles.push(a + offset, b + offset, c + offset);
+      }
+    } else for (const [a, b, c] of caps) triangles.push(a, b, c);
     if (roofPatches) {
       for (const patch of roofPatches) {
         const offset = positions.length / 3;
@@ -2061,6 +2068,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         for (const bed of terrace.beds) massing.append(svg('path', { d: massPath(bed), 'fill-rule': 'evenodd', fill: podiumPlants,
           stroke: terrace.roof ? '#aaa18e' : 'none', 'stroke-width': .25, 'data-cell': id,
           [terrace.roof ? 'data-rooftop-planting' : 'data-podium-planting']: terrace.roof ? id : '' }));
+        for (const bench of terrace.features ?? []) {
+          const seat = svg('path', { d: ringPath([parkFeatureRing(bench)]), fill: parkPalette.bench,
+            'data-cell': id, 'data-rooftop-seating': id });
+          seat.append(svg('title', {}, 'Roof terrace bench'));
+          massing.append(seat);
+        }
       }
       function drawPodium(id, { podiums, terraces, groundBeds, posts, glazing, bridges = [] }) {
         for (const bed of groundBeds) massing.append(svg('path', { d: massPath(bed), 'fill-rule': 'evenodd', fill: podiumGarden,
@@ -3002,6 +3015,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
     };
     if (state.context3D.generated) {
+      const terraceFurniture = [];
       if (casinoVisible()) for (const part of casino.parts) {
         const role = part.style === 'garden' ? 'planting' : ['glass', 'lobby'].includes(part.style) ? 'glazing' : 'commercial';
         batchSurface(casinoColors[part.style], { ...part, renderRole: role });
@@ -3015,6 +3029,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         const civicStyle = civicColor ? { ...style, color: civicColor } : style;
         const renderRole = civic?.program === 'library' ? 'amenityLibrary' : civic?.program === 'museum' ? 'amenityMuseum' : program;
         addPodium(platform, style, program);
+        for (const terrace of platform.terraces) {
+          if (terrace.features?.length) terraceFurniture.push({ features: terrace.features, elevation: () => terrace.y + .025 });
+        }
         for (const form of forms) {
           for (const { shape } of form.terraceBands ?? [{ shape: form }]) {
             addSoftMass(shape, scene, civicStyle, renderRole, customProgramColor(program), smoothMassing);
@@ -3023,6 +3040,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
             const color = storeySlabTone(style.color);
             const slabs = storeySlabMesh(form);
             batchSurface(color, slabs);
+            if (form.roofSlab) {
+              const geometry = organicGeometry(form.roofSlab);
+              if (geometry) {
+                const { x, y, z } = form.roofSlab;
+                batchSurface(color, { positions: geometry.attributes.position.array, indices: geometry.index.array }, null, x, y, z);
+                geometry.dispose();
+              }
+            }
             if (slabs.joins) batchSurface(color, slabs.joins);
             if (slabs.panes) batchSurface('#96b4ca', slabs.panes);
           }
@@ -3045,7 +3070,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         const program = cellUse(span.config.a);
         addSoftMass(span, scene, state.appearance.programs[program], program);
       }
-      addParkObjects(scene, displayedParks.values());
+      addParkObjects(scene, [...displayedParks.values(), ...terraceFurniture]);
       for (const park of parks) for (const surface of [...park.structures, ...park.steps]) batchSurface(parkPalette[surface.kind], surface);
       yield;
     }
@@ -3648,6 +3673,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         if (!spec.physical) for (const { positions, indices } of platform.amenity?.panels ?? []) addMesh(positions, indices, 'study');
         for (const item of forms) {
           for (const { shape } of item.terraceBands ?? [{ shape: item }]) solid(shape, 'study');
+          if (item.roofSlab) solid(item.roofSlab, 'study');
           const slabs = storeySlabMesh(item);
           for (const surface of spec.physical ? [slabs] : [slabs, slabs.joins, slabs.panes]) {
             if (surface?.indices.length) addMesh(surface.positions, surface.indices, 'study');
@@ -3857,7 +3883,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const forms = [...(displayed.get(id) ?? [])];
     const podiums = [...(platform?.podiums ?? [])];
     if (platform?.amenity?.solids) forms.push(...platform.amenity.solids.filter(part => !['water', 'lanes', 'glass'].includes(part.kind)));
-    const slabs = resolvedPrintDetail(settings, id) === 'detailed' ? forms.flatMap(storeySlabPlates) : [];
+    const detailed = resolvedPrintDetail(settings, id) === 'detailed';
+    const slabs = detailed ? forms.flatMap(storeySlabPlates) : [];
+    if (detailed) forms.push(...forms.flatMap(form => form.roofSlab ?? []));
     if (state.placed[id]) {
       const item = placementFor(id, state.placed[id]);
       const rings = item.podiumOutline.length ? item.podiumOutline : [item.polygon];

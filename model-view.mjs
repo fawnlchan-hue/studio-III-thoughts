@@ -62,7 +62,8 @@ export function createViewport(stage, data, onSelect, {
   pickGroups = editableGroups, roamingTracks = [], onCameraChange, onMiss, onContextLost,
   preserveDrawingBuffer = true, pixelRatioLimit = 2, projectBounds,
 } = {}) {
-  const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer });
+  // Perspective views need to resolve thin slabs even when the camera frames the entire site.
+  const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer, logarithmicDepthBuffer: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, pixelRatioLimit));
   renderer.localClippingEnabled = true;
   renderer.setClearColor(illustrationBackground);

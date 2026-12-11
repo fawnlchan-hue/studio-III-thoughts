@@ -1326,10 +1326,11 @@ export function generateMassing(cell, config, sample, palette, connect) {
     form.roofAt = rise < 1 ? point => minMassingHeight + rise * (roofHeight(point) - minMassingHeight) : roofHeight;
     for (const point of [...form.wallRings.flat(), ...roofVertices]) point.roof = form.roofAt(point);
     form.height = Math.max(...roofVertices.map(point => point.roof));
-    if (storeySlabs?.profile === 'midrise') {
-      terraceMidrise(form, roof.clip, config,
-        config.followGround && form.podium !== 'layered' ? point => sample(point.x, point.z, cell.y) - form.y - .08 : null);
-    }
+    if (!form.storeySlabs) continue;
+    const baseAt = config.followGround && form.podium !== 'layered'
+      ? point => sample(point.x, point.z, cell.y) - form.y - .08 : null;
+    terraceRoof(form, config, baseAt);
+    if (!form.terraceBands && storeySlabs.profile === 'midrise') terraceMidrise(form, roof.clip, config, baseAt);
   }
   if (podium === 'lifted') {
     const [minimum, maximum] = podiumLiftRange;
@@ -1352,6 +1353,10 @@ export function generateMassing(cell, config, sample, palette, connect) {
     }
   }
   for (const form of result.masses) {
+    if (form.storeySlabs) {
+      const roof = form.terraceBands?.at(-1);
+      if (!roof?.cap) form.roofSlab = roofSlab(roof?.shape ?? form, storeySlabSpec(form.storeySlabs).depth);
+    }
     for (const { upper, terraces } of form.terraceBands ?? []) {
       for (const terrace of terraces ?? []) result.terraces.push({ ...terrace, y: form.y + upper, roof: true });
     }
@@ -1578,10 +1583,84 @@ function slabFootprint(source, polygon, slabs, balconies) {
   return { polygon, storeySlabs: { ...slabs, projection: Math.min(projection, .24) } };
 }
 
+const shapePaths = ({ polygon, holes }) => [polygon, ...holes].map(toPath);
+
+function terraceRoof(form, { residentialTerraceSide, residentialTerraceUse }, baseAt) {
+  if (['row', 'detached'].includes(form.storeySlabs.profile)) return;
+  const { storey, projection, depth } = storeySlabSpec(form.storeySlabs);
+  const low = Math.min(...form.roofPatches.flat(2).map(point => point.roof));
+  if (form.height - low < storey * .9) return;
+
+  const [outer, ...holes] = shapePaths(form);
+  const minimumArea = Math.max(12, areaOf([outer, ...holes]) * .12);
+  const facing = form.storeySlabs.profile === 'midrise' ? cardinalBearings[residentialTerraceSide] : undefined;
+  const bands = [];
+  let current = { outer, holes }, lower = 0;
+  const first = Math.max(storey, Math.ceil(low / storey) * storey);
+  for (let upper = first; upper + storey * .55 <= form.height; upper += storey) {
+    const occupied = ringsOf(current);
+    const above = roofSection(form.roofPatches, upper + storey * .65);
+    const inward = facing && shiftFootprint(occupied, facing, -1.4);
+    const clipped = intersection(above, occupied);
+    const candidates = inward ? intersection(clipped.flatMap(ringsOf), inward) : clipped;
+    const next = filletableTerraceFootprint(candidates, minimumArea);
+    if (!next) break;
+
+    const terraces = terraceProgram(occupied, ringsOf(next), residentialTerraceUse, true);
+    if (!terraces.length) continue;
+    const cap = coveringSlab(current, projection, form);
+    bands.push({ lower, upper, cap, terraces, shape: terraceShape(form, current, lower, upper - depth, baseAt) });
+    current = next;
+    lower = upper;
+  }
+  if (!bands.length) return;
+
+  const top = Math.min(form.height, lower + storey);
+  const cap = coveringSlab(current, projection, form);
+  bands.push({ lower, upper: top, cap, shape: terraceShape(form, current, lower, top - depth, baseAt) });
+  form.terraceBands = bands;
+  form.height = top;
+}
+
+function filletableTerraceFootprint(parts, minimumArea) {
+  const main = largestFootprint(parts, minimumArea);
+  const rounded = main && filletMassingCorners(main);
+  return rounded && areaOf(ringsOf(rounded)) >= minimumArea && hasModuleSpace(ringsOf(rounded), minMassingWidth) ? rounded : null;
+}
+
+function coveringSlab(footprint, projection, form) {
+  const paths = ringsOf(footprint);
+  const projected = projectedSlab(footprint, projection, form.storeySlabs, form.slabBounds);
+  return projected && areaOf(difference(paths, ringsOf(projected)).flatMap(ringsOf)) < .002 ? projected : footprint;
+}
+
+function terraceShape(form, footprint, lower, upper, baseAt, roofPatches) {
+  const [polygon, ...holes] = ringsOf(footprint).map(ring => ring.map(xy));
+  const height = upper - lower;
+  const followsGround = lower === 0 && !!baseAt;
+  const wallRings = roofWallRings([polygon, ...holes], roofPatches ?? [], followsGround);
+  const roofAt = roofPatches ? point => form.roofAt(point) - lower : () => height;
+  for (const point of wallRings.flat()) {
+    point.roof = roofAt(point);
+    if (followsGround) point.base = baseAt(point);
+  }
+  for (const point of roofPatches?.flat(2) ?? []) point.roof = roofAt(point);
+  return { x: form.x, y: form.y + lower, z: form.z, polygon, holes, wallRings, roofAt, roofPatches, height,
+    color: form.color, faceted: form.faceted };
+}
+
+function roofSlab(shape, depth) {
+  const wallRings = shape.wallRings.map(ring => ring.map(point => ({ ...point, base: point.roof, roof: point.roof + depth })));
+  const basePatches = shape.roofPatches ?? [shape.wallRings];
+  const roofPatches = basePatches.map(patch =>
+    patch.map(ring => ring.map(point => ({ ...point, roof: point.roof + depth }))));
+  return { x: shape.x, y: shape.y, z: shape.z, polygon: shape.polygon, holes: shape.holes, wallRings, basePatches, roofPatches,
+    faceted: true, height: shape.height + depth };
+}
+
 function terraceMidrise(form, clipRoof, { residentialTerraceSide: side, residentialTerraceUse }, baseAt) {
   const { storey, projection, depth } = storeySlabSpec(form.storeySlabs);
   const footprint = { outer: toPath(form.polygon), holes: form.holes.map(toPath) };
-  const bounds = form.slabBounds ?? ringsOf(footprint);
   const orientation = facadeOrientation(form.polygon);
   const direction = form.storeySlabs.direction;
   const facing = Object.hasOwn(cardinalBearings, side) ? cardinalBearings[side] : null;
@@ -1616,9 +1695,8 @@ function terraceMidrise(form, clipRoof, { residentialTerraceSide: side, resident
       if (!next || extra || !usableFootprint(next, minMassingWidth) || areaOf(ringsOf(current)) - areaOf(ringsOf(next)) < 1) break;
       const nextPatches = clipRoof(next).map(part => ringsOf(part).map(ring => ring.map(xy)));
       if (!nextPatches.length) break;
-      const cap = projectedSlab(current, projection, form.storeySlabs, bounds);
-      if (!cap) break;
-      bands.push({ lower, upper, cap, shape: bandShape(current, lower, upper - depth) });
+      const cap = coveringSlab(current, projection, form);
+      bands.push({ lower, upper, cap, shape: terraceShape(form, current, lower, upper - depth, baseAt) });
       current = next;
       patches = nextPatches;
       lower = upper;
@@ -1626,7 +1704,7 @@ function terraceMidrise(form, clipRoof, { residentialTerraceSide: side, resident
     }
     if (!bands.length || bands.length <= (selected?.bands.length ?? 1) - 1) continue;
     const top = Math.max(...patches.flat(2).map(form.roofAt));
-    bands.push({ lower, upper: top, shape: bandShape(current, lower, top, patches) });
+    bands.push({ lower, upper: top, shape: terraceShape(form, current, lower, top, baseAt, patches) });
     selected = { bands, axis: { x: dx, z: dz }, top };
     if (bands.length >= 5) break;
   }
@@ -1636,40 +1714,36 @@ function terraceMidrise(form, clipRoof, { residentialTerraceSide: side, resident
   form.height = selected.top;
   for (let i = 0; i < selected.bands.length - 1; i++) {
     const band = selected.bands[i];
-    const inner = bandPaths(selected.bands[i + 1].shape);
-    const exposed = difference(bandPaths(band.shape), inner).flatMap(ringsOf);
-    band.terraces = intersection(exposed, ringsOf(band.cap)).filter(part => {
-      const paths = ringsOf(part);
-      return areaOf(paths) >= 5 && areaOf(offset(paths, -.65, .08)) > .45;
-    }).map(part => {
-      const paths = ringsOf(part);
-      const rings = paths.map(ring => ring.map(xy));
-      if (residentialTerraceUse === 'paved') return { rings, beds: [] };
-      const room = difference(intersection(paths, offset(ringsOf(band.cap), -.58, .08)).flatMap(ringsOf), offset(inner, 1.15, .08));
-      const plots = boolean(roundFootprint(room.flatMap(ringsOf), .22), [], Clipper.ClipType.ctUnion)
-        .filter(bed => areaOf(ringsOf(bed)) >= 2 && areaOf(offset(ringsOf(bed), -.32)) > .25);
-      return { rings, beds: plots.map(bed => ringsOf(bed).map(ring => ring.map(xy))) };
-    });
+    band.terraces = terraceProgram(shapePaths(band.shape), shapePaths(selected.bands[i + 1].shape), residentialTerraceUse);
   }
+}
 
-  function bandPaths({ polygon, holes }) {
-    return [polygon, ...holes].map(toPath);
-  }
-
-  function bandShape(footprint, lower, upper, roofPatches) {
-    const [polygon, ...holes] = ringsOf(footprint).map(ring => ring.map(xy));
-    const height = upper - lower;
-    const followsGround = lower === 0 && !!baseAt;
-    const wallRings = roofWallRings([polygon, ...holes], roofPatches ?? [], followsGround);
-    const roofAt = roofPatches ? point => form.roofAt(point) - lower : () => height;
-    for (const point of wallRings.flat()) {
-      point.roof = roofAt(point);
-      if (followsGround) point.base = baseAt(point);
+function terraceProgram(deck, occupied, use, broad = false) {
+  return difference(deck, occupied).filter(part => {
+    const paths = ringsOf(part);
+    return areaOf(paths) >= (broad ? 8 : 5) && areaOf(offset(paths, broad ? -1 : -.65, .08)) > .45;
+  }).map(part => {
+    const paths = ringsOf(part);
+    const seating = largestFootprint(boolean(offset(paths, -1.05, .08), [], Clipper.ClipType.ctUnion), 3);
+    let bench, longest = 1;
+    for (const [i, a] of (seating?.outer ?? []).entries()) {
+      const b = seating.outer[(i + 1) % seating.outer.length];
+      const length = Math.hypot(b.X - a.X, b.Y - a.Y) / scale;
+      if (length <= longest) continue;
+      longest = length;
+      bench = { ...xy({ X: (a.X + b.X) / 2, Y: (a.Y + b.Y) / 2 }),
+        kind: 'bench', radius: .85, turn: Math.atan2(b.Y - a.Y, b.X - a.X) };
     }
-    for (const point of roofPatches?.flat(2) ?? []) point.roof = roofAt(point);
-    return { x: form.x, y: form.y + lower, z: form.z, polygon, holes, wallRings, roofAt, roofPatches, height,
-      color: form.color, faceted: form.faceted };
-  }
+    const seatingClearance = bench ? [path(Array.from({ length: 12 }, (_, i) => {
+      const angle = i * Math.PI / 6;
+      return [bench.x + 1.5 * Math.cos(angle), bench.z + 1.5 * Math.sin(angle)];
+    }))] : [];
+    const room = use === 'paved' ? [] : difference(offset(paths, -.58, .08), [...offset(occupied, 1.15, .08), ...seatingClearance]);
+    const planted = boolean(roundFootprint(room.flatMap(ringsOf), .22), [], Clipper.ClipType.ctUnion)
+      .filter(bed => areaOf(ringsOf(bed)) >= 2 && areaOf(offset(ringsOf(bed), -.32)) > .25);
+    return { rings: paths.map(ring => ring.map(xy)), beds: planted.map(bed => ringsOf(bed).map(ring => ring.map(xy))),
+      features: bench ? [bench] : [] };
+  });
 }
 
 function projectedSlab(section, projection, slabs, bounds) {
@@ -1705,6 +1779,11 @@ function aboveSlabHeight(ring, level) {
   }));
 }
 
+function roofSection(patches, level) {
+  return union(patches.flatMap(patch => patch.map(ring => aboveSlabHeight(ring, level)))
+    .filter(ring => ring.length >= 3 && Clipper.Clipper.Area(ring)));
+}
+
 const plateCache = new WeakMap();
 export function storeySlabPlates(form) {
   if (plateCache.has(form)) return plateCache.get(form);
@@ -1719,10 +1798,12 @@ export function storeySlabPlates(form) {
     let section = footprint;
     for (let floor = 1; floor * storey <= shape.height - .12; floor++) {
       const level = floor * storey;
+      if (cap) {
+        plates.push({ top: shape.y + level, depth, paths: ringsOf(cap) });
+        continue;
+      }
       if (level > lowest && shape.roofPatches) {
-        const slices = shape.roofPatches.flatMap(patch => patch.map(ring => aboveSlabHeight(ring, level)))
-          .filter(ring => ring.length >= 3 && Clipper.Clipper.Area(ring));
-        const sliceFootprint = largestFootprint(intersection(union(slices), ringsOf(section)), .5);
+        const sliceFootprint = largestFootprint(intersection(roofSection(shape.roofPatches, level), ringsOf(section)), .5);
         // Project from the rounded roof section so slab overhangs keep the full radius.
         section = sliceFootprint && filletMassingCorners(sliceFootprint);
         if (!section) break;

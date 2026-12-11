@@ -103,6 +103,10 @@ export function* commercialFacadeSurfaces(form, ground) {
   const program = commercialFrontage(type, lifted ? 0 : 1, 0);
   const spec = storeySlabSpec(form.storeySlabs);
   if (!program || !lifted && (!spec || !['office', 'hotel'].includes(program))) return;
+  if (form.terraceBands) {
+    for (const { shape } of form.terraceBands) yield* commercialFacadeSurfaces({ ...shape, commercialType: type, storeySlabs: form.storeySlabs }, ground);
+    return;
+  }
   const ring = form.polygon, orientation = facadeOrientation(ring);
   const storey = lifted ? form.height : spec.storey;
   const panes = [];
@@ -272,7 +276,10 @@ function addRowArch(shell, glass, face, { start, end, underside, baseAt, crownBi
 function storeySlabJoins(form, { storey, depth }) {
   const { pattern } = form.storeySlabs;
   const staggered = pattern === 'staggered', diagonal = pattern === 'diagonal';
-  const plates = new Map(storeySlabPlates(form).map(({ top, paths }) => [Math.round((top - form.y) / storey), paths]));
+  const plates = new Map(storeySlabPlates(form).flatMap(({ top, paths }) => {
+    const floor = Math.round((top - form.y) / storey);
+    return Math.abs(top - form.y - floor * storey) < .001 ? [[floor, paths]] : [];
+  }));
   if (form.slabBase?.length) plates.set(0, form.slabBase);
   const firstFloor = plates.has(0) ? 1 : 2;
   const lastFloor = Math.floor((form.height - .14) / storey);
