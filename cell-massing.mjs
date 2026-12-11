@@ -1351,6 +1351,7 @@ export function generateMassing(cell, config, sample, palette, connect) {
       ? point => sample(point.x, point.z, cell.y) - form.y - .08 : null;
     terraceRoof(form, config, baseAt);
     if (!form.terraceBands && storeySlabs.profile === 'midrise') terraceMidrise(form, roof.clip, config, baseAt);
+    finishSlabRoof(form, roof.clip, config.residentialTerraceUse, baseAt);
   }
   if (podium === 'lifted') {
     const [minimum, maximum] = podiumLiftRange;
@@ -1649,6 +1650,43 @@ function terraceRoof(form, { residentialTerraceSide, residentialTerraceUse }, ba
   form.height = top;
 }
 
+const roofClearance = .04;
+
+function finishSlabRoof(form, clipRoof, use, baseAt) {
+  const bands = form.terraceBands ?? [];
+  const last = bands.at(-1);
+  if (last?.cap || ['row', 'detached'].includes(form.storeySlabs.profile)) return;
+  const shape = last?.shape ?? form;
+  const { storey, projection, depth } = storeySlabSpec(form.storeySlabs);
+  const lowest = Math.min(...shape.roofPatches.flat(2).map(point => point.roof));
+  const firstConflict = Math.max(storey, Math.ceil((lowest - roofClearance) / storey) * storey);
+  if (firstConflict > shape.height - .12) return;
+
+  // Replace a partially intersected floor with a full slab, then seat a smaller crown on it if it fits.
+  const lower = last?.lower ?? 0;
+  const upper = lower + firstConflict;
+  const [outer, ...holes] = shapePaths(shape);
+  const footprint = { outer, holes };
+  const cap = coveringSlab(footprint, projection, form);
+  const area = areaOf([outer, ...holes]);
+  const section = roofSection(shape.roofPatches, firstConflict + Math.max(2.4, storey * .68));
+  const usable = intersection(section, offset([outer, ...holes], -.055));
+  const crown = roundUsableFootprint(usable, Math.max(12, area * .12));
+  const crownPatches = crown && areaOf(ringsOf(crown)) <= area * .92
+    ? clipRoof(crown).map(part => ringsOf(part).map(ring => ring.map(xy))) : [];
+
+  const band = { lower, upper, cap, shape: terraceShape(form, footprint, lower, upper - depth, baseAt) };
+  form.terraceBands = [...bands.slice(0, -1), band];
+  form.height = upper;
+  if (!crownPatches.length) return;
+
+  const top = Math.max(...crownPatches.flat(2).map(form.roofAt));
+  const crownShape = terraceShape(form, crown, upper, top, baseAt, crownPatches);
+  band.terraces = terraceProgram(ringsOf(footprint), ringsOf(crown), use, true);
+  form.terraceBands.push({ lower: upper, upper: top, shape: crownShape });
+  form.height = top;
+}
+
 function roundUsableFootprint(parts, minimumArea) {
   const main = largestFootprint(parts, minimumArea);
   const rounded = main && filletMassingCorners(main);
@@ -1820,26 +1858,14 @@ export function storeySlabPlates(form) {
   const { storey, projection, depth } = spec;
   for (const { shape, upper, cap } of form.terraceBands ?? [{ shape: form }]) {
     const footprint = { outer: toPath(shape.polygon), holes: shape.holes.map(toPath) };
-    const area = areaOf(ringsOf(footprint));
     const lowest = Math.min(...(shape.roofPatches?.flat(2) ?? shape.polygon).map(point => point.roof));
-    let section = footprint;
-    for (let floor = 1; floor * storey <= shape.height - .12; floor++) {
-      const level = floor * storey;
-      if (cap) {
-        plates.push({ top: shape.y + level, depth, paths: ringsOf(cap) });
-        continue;
+    const clearHeight = Math.min(shape.height - .12, lowest - roofClearance);
+    if (clearHeight >= storey) {
+      const plate = cap ?? projectedSlab(footprint, projection, form.storeySlabs, form.slabBounds);
+      if (plate) {
+        const paths = ringsOf(plate);
+        for (let floor = 1; floor * storey <= clearHeight; floor++) plates.push({ top: shape.y + floor * storey, depth, paths });
       }
-      if (level > lowest && shape.roofPatches) {
-        const sliceFootprint = largestFootprint(intersection(roofSection(shape.roofPatches, level), ringsOf(section)), .5);
-        // Project from the rounded roof section so slab overhangs keep the full radius.
-        section = sliceFootprint && filletMassingCorners(sliceFootprint);
-        if (!section) break;
-        const slice = ringsOf(section);
-        if (areaOf(slice) < Math.max(8, area * .5) || !hasModuleSpace(slice, minMassingWidth)) break;
-      }
-      const taper = Math.sqrt(areaOf(ringsOf(section)) / area);
-      const plate = projectedSlab(section, projection * taper, form.storeySlabs, form.slabBounds);
-      if (plate) plates.push({ top: shape.y + level, depth, paths: ringsOf(plate) });
     }
     if (cap) plates.push({ top: form.y + upper, depth, paths: ringsOf(cap) });
   }
