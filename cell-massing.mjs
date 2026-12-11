@@ -57,8 +57,17 @@ function acuteCorners(outer) {
 }
 
 function filletMassingCorners(polygon) {
-  const tips = acuteCorners(polygon.outer);
-  if (!tips.length) return polygon;
+  // A rounded cap can meet another edge at a new sharp corner after clipping.
+  for (let pass = 0; pass < 3; pass++) {
+    const tips = acuteCorners(polygon.outer);
+    if (!tips.length) return polygon;
+    polygon = trimAcuteCorners(polygon, tips);
+    if (!polygon) return null;
+  }
+  return acuteCorners(polygon.outer).length ? null : polygon;
+}
+
+function trimAcuteCorners(polygon, tips) {
   const solid = ringsOf(polygon);
   // Find where a 2 m radius can roll inside the footprint, even beyond a short adjoining edge.
   const core = offset(solid, -massingFilletRadius, .004);
@@ -111,13 +120,16 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
   const shell = hasPodiumShell(config.use);
   const commercialType = config.use === 'commercial' ? config.commercialType : undefined;
   const opening = passage ? [passage.cut, ...(passage.branch ? [passage.branch.cut] : [])] : [];
+  // Round the source footprint before a podium spread can turn a sharp tip into a small arc.
+  const baseOutline = boolean(outline, [], Clipper.ClipType.ctUnion)
+    .map(filletMassingCorners).filter(Boolean).flatMap(ringsOf);
   const contours = Array.from({ length: podiumTiers }, (_, tier) => {
     const step = podiumTiers === 1 ? 0 : tier / (podiumTiers - 1);
     const spread = podiumSpread * (1 - step ** 1.2) + step * Math.min(.55, podiumSpread * .14);
-    const expanded = offset(outline, spread, .09);
+    const expanded = offset(baseOutline, spread, .09);
     const rim = podiumTiers > 1 && spread > .45 ? roundFootprint(expanded, Math.min(2.3, spread * .7)) : expanded;
     const shifted = shiftFootprint(rim, terraceDirection, spread * (.72 + step * .11));
-    const rounded = union([...shifted, ...outline]);
+    const rounded = union([...shifted, ...baseOutline]);
     const bounded = limits ? intersection(rounded, limits).flatMap(ringsOf) : rounded;
     return difference(bounded, courtyards).flatMap(ringsOf);
   });
@@ -288,7 +300,10 @@ function supportPodiumEdges({ slabs, posts }, rooms, level, sample, grade, passa
       const carried = union([...walls, ...coverage]);
       if (!difference(paths, carried).length) supported.push(slab);
       else for (const part of intersection(paths, carried)) {
-        const [polygon, ...holes] = ringsOf(part).map(ring => ring.map(point => ({ ...xy(point), roof: slab.height })));
+        // The bearing cut can introduce new exposed corners on the slab perimeter.
+        const rounded = filletMassingCorners(part);
+        if (!rounded || areaOf(ringsOf(rounded)) < .06) continue;
+        const [polygon, ...holes] = ringsOf(rounded).map(ring => ring.map(point => ({ ...xy(point), roof: slab.height })));
         supported.push({ ...slab, polygon, holes });
       }
     }
@@ -1468,12 +1483,17 @@ function buildingBridges({ masses: forms, podiums, passage }, limits, podiumTop,
   return selected.sort((a, b) => a.floor - b.floor).map(({ span, floor }) => {
     const bottom = podiumTop + floor * storey;
     const top = podiumTop + (floor + storeysHigh) * storey;
+    const landings = span.ends.flatMap(index => footprints[index]);
     const caps = [floor, floor + storeysHigh].flatMap(level => {
       const deck = podiumTop + level * storey;
       const existing = level === 0 ? podiumCaps : span.ends.flatMap(index =>
         storeySlabMasks(forms[index], level * storey));
-      // Reuse the existing floor edge wherever it meets the extension.
-      return difference(span.rings, existing).map(part => solid(ringsOf(part), deck - depth, depth, true));
+      // Round the exposed outline while the extension is joined to its landings.
+      const joined = boolean([...span.rings, ...existing, ...landings], [], Clipper.ClipType.ctUnion);
+      const boundary = joined.map(filletMassingCorners);
+      const rounded = boundary.every((part, index) => part === joined[index]) ? span.rings
+        : intersection(span.rings, boundary.filter(Boolean).flatMap(ringsOf)).flatMap(ringsOf);
+      return difference(rounded, existing).map(part => solid(ringsOf(part), deck - depth, depth, true));
     });
     return { ...solid(span.body, bottom, clearHeight, false), width: span.width, floor, topFloor: floor + storeysHigh, caps };
   });
@@ -1702,7 +1722,9 @@ export function storeySlabPlates(form) {
       if (level > lowest && shape.roofPatches) {
         const slices = shape.roofPatches.flatMap(patch => patch.map(ring => aboveSlabHeight(ring, level)))
           .filter(ring => ring.length >= 3 && Clipper.Clipper.Area(ring));
-        section = largestFootprint(intersection(union(slices), ringsOf(section)), .5);
+        const sliceFootprint = largestFootprint(intersection(union(slices), ringsOf(section)), .5);
+        // Project from the rounded roof section so slab overhangs keep the full radius.
+        section = sliceFootprint && filletMassingCorners(sliceFootprint);
         if (!section) break;
         const slice = ringsOf(section);
         if (areaOf(slice) < Math.max(8, area * .5) || !hasModuleSpace(slice, minMassingWidth)) break;
