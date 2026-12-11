@@ -4,6 +4,7 @@ import Clipper from './vendor/clipper.mjs';
 export const printDetailLevels = {
   auto: 'Automatic by scale', detailed: 'Detailed envelope', simplified: 'Simplified envelope', block: 'Flat-roof blocks',
 };
+export const defaultPrintArea = 248;
 
 export function physicalSettings(value = {}) {
   const { crop } = value ?? {};
@@ -15,6 +16,7 @@ export function physicalSettings(value = {}) {
     ] : null,
     scale: Math.round(limit(value?.scale, 10, 20000, 500)),
     base: limit(value?.base, 1, 30, 3),
+    printArea: Math.round(limit(value?.printArea, 80, 500, defaultPrintArea)),
     terrain: value?.terrain !== false, context: value?.context !== false,
     network: value?.network === true,
     layer: ['terrain', 'massing'].includes(value?.layer) ? value.layer : 'combined',
@@ -140,9 +142,7 @@ function clippedTriangles(mesh, [x, z, width, depth]) {
     .filter(triangle => Math.hypot(...cross(...triangle)) > 1e-8);
 }
 
-function terrainGrid([x, z, width, depth], ground) {
-  const nx = ground ? Math.max(1, Math.min(96, Math.ceil(width / 2.5))) : 1;
-  const nz = ground ? Math.max(1, Math.min(96, Math.ceil(depth / 2.5))) : 1;
+function terrainGrid([x, z, width, depth], ground, nx = terrainIntervals(width, ground), nz = terrainIntervals(depth, ground)) {
   const rows = [];
   for (let j = 0; j <= nz; j++) {
     const row = [];
@@ -153,6 +153,24 @@ function terrainGrid([x, z, width, depth], ground) {
     rows.push(row);
   }
   return rows;
+}
+
+const terrainIntervals = (length, ground) => ground ? Math.max(1, Math.min(96, Math.ceil(length / 2.5))) : 1;
+
+export function prepareTerrainTiles(crop, ground, columns, rows) {
+  const across = Math.ceil(terrainIntervals(crop[2], ground) / columns);
+  const down = Math.ceil(terrainIntervals(crop[3], ground) / rows);
+  const grid = terrainGrid(crop, ground, across * columns, down * rows);
+  let low = Infinity;
+  for (const row of grid) for (const [, y] of row) low = Math.min(low, y);
+  return Array.from({ length: columns * rows }, (_, i) => {
+    const column = i % columns, row = Math.floor(i / columns);
+    const x = column * across, z = row * down;
+    const [left, , north] = grid[z][x];
+    const [right, , south] = grid[z + down][x + across];
+    return { grid: grid.slice(z, z + down + 1).map(line => line.slice(x, x + across + 1)),
+      crop: [left, north, right - left, south - north], low, terrain: Boolean(ground), triangles: [] };
+  });
 }
 
 export function preparePhysicalModel(meshes, crop, ground) {
@@ -580,5 +598,6 @@ export function prepareMassingLayer(parcels, crop, settings) {
     }
   }
   return { triangles, crop, base: false, low: 0, high: high[1], repairedParcels,
-    footprintSize: triangles.length ? [high[0] - low[0], high[2] - low[2]] : [0, 0] };
+    footprintSize: triangles.length ? [high[0] - low[0], high[2] - low[2]] : [0, 0],
+    origin: [low[0], low[2]] };
 }

@@ -387,7 +387,8 @@
           <label for="physical-stock">Laser stock thickness (mm)</label>
           <input id="physical-stock" type="number" min=".5" max="25" step=".1">
         </div>
-        <div id="physical-massing-options" hidden>
+        <details id="physical-massing-options" open hidden>
+          <summary>Massing resolution and parcel overrides</summary>
           <label for="physical-detail">Massing resolution</label>
           <select id="physical-detail"></select>
           <p class="hint" id="physical-detail-readout"></p>
@@ -395,7 +396,7 @@
           <select id="physical-parcel"></select>
           <label for="physical-parcel-detail">Selected parcel resolution</label>
           <select id="physical-parcel-detail" disabled></select>
-        </div>
+        </details>
         <table id="physical-dimensions">
           <caption>Dimensions</caption>
           <thead><tr><th scope="col">Axis</th><th scope="col">Site (m)</th><th id="physical-print-heading" scope="col">1:500 (mm)</th></tr></thead>
@@ -411,6 +412,14 @@
           <button id="physical-laser" hidden>Download laser-cut SVG</button>
           <button id="physical-parcel-export" hidden disabled>Download parcel STL</button>
         </div>
+        <details>
+          <summary>3D print kit</summary>
+          <div class="physical-inputs">
+            <div><label for="physical-printArea">Print envelope (mm per axis)</label><input id="physical-printArea" type="number" min="80" max="500" step="1"></div>
+          </div>
+          <p id="physical-kit-hint" class="hint"></p>
+          <div class="actions"><button id="physical-kit">Download print kit ZIP</button></div>
+        </details>
         <p id="physical-status" class="hint" role="status"></p>
       </section>
       <div id="diagram-controls">
@@ -431,7 +440,7 @@
     const fresh = path => path + '?studio=' + revision;
     const modules = [
       'amenities', 'appearance', 'cell-massing', 'drawing-sheets', 'fauna', 'journey-presentation', 'journey-render', 'massing-smooth', 'model-view', 'network-decks',
-      'parcel-migration', 'park-landscape', 'parks', 'people', 'plan-core', 'quick-render', 'site-grading', 'solar-study', 'tectonics'
+      'parcel-migration', 'park-landscape', 'parks', 'people', 'physical-model', 'plan-core', 'print-kit', 'quick-render', 'site-grading', 'solar-study', 'tectonics'
     ];
     const imports = { three: './vendor/three.module.js' };
     for (const name of modules) {

@@ -36,6 +36,7 @@ const files = {
   '/data/journey-elder-pond.webp': 'data/journey-elder-pond.webp',
   '/data/journey-elder-garden.webp': 'data/journey-elder-garden.webp',
   '/physical-model.mjs': 'physical-model.mjs',
+  '/print-kit.mjs': 'print-kit.mjs',
   '/casino-study.mjs': 'casino-study.mjs',
   '/parcel-migration.mjs': 'parcel-migration.mjs',
   '/vendor/clipper.mjs': 'vendor/clipper.mjs',

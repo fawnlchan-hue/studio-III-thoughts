@@ -17,6 +17,7 @@ import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
 import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
 import { physicalDimensions, physicalSettings, physicalStl, prepareMassingLayer, preparePhysicalModel,
   printDetailLevels, resolvedPrintDetail, terrainCutSvg } from './physical-model.mjs';
+import { buildPrintKit } from './print-kit.mjs';
 import { calgaryInstant, calgaryLabel, openSolarWorker, solarPosition, solarSettings } from './solar-study.mjs';
 import {
   tiers, profiles, destinationUses, parcelUses, landmarks, fillDefaults, landmarkDefaults, generateParcelRules, meters,
@@ -411,9 +412,13 @@ function bindFields(container, fields, callback, live = true) {
         diagonal.hidden = diagonal.disabled = values.residentialType !== 'midrise';
         select.querySelector('option[value="single"]').textContent = rowHousing ? 'Aligned arches' : residentialSlabPatterns.single;
         select.querySelector('option[value="staggered"]').textContent = rowHousing ? 'Staggered arches' : residentialSlabPatterns.staggered;
+        const pattern = slabPatternFor(values.residentialType, values[name]);
+        const hint = pattern === 'diagonal'
+          ? 'Diagonal stars lean from terrace edges to the slab above. Perforated screens follow the lean in selected bays.'
+          : massingFieldHints[name];
         show[name].querySelector('.field-hint').textContent = rowHousing
-          ? 'Choose centered arch crowns or stagger them across adjacent bays and floors.' : massingFieldHints[name];
-        update(slabPatternFor(values.residentialType, values[name]));
+          ? 'Choose centered arch crowns or stagger them across adjacent bays and floors.' : hint;
+        update(pattern);
       } else if (name.endsWith('SlabProjection')) update(values[name] ?? spec?.projection);
       else if (name.endsWith('SlabDepth')) update(values[name] ?? spec?.depth);
       else if (name.endsWith('SlabSide') || name === 'residentialTerraceSide') update(values[name] ?? 'auto');
@@ -3851,14 +3856,20 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('physical-stock').value = stock;
     $('physical-assembly-options').hidden = layer !== 'combined';
     $('physical-terrain-options').hidden = $('physical-laser').hidden = layer !== 'terrain';
-    $('physical-massing-options').hidden = $('physical-parcel-export').hidden = layer !== 'massing';
+    $('physical-massing-options').hidden = layer === 'terrain';
+    $('physical-parcel-export').hidden = layer !== 'massing';
     $('physical-base').disabled = layer === 'massing';
     $('physical-export').textContent = physicalLayerOptions[layer];
     $('physical-export-hint').textContent = layer === 'massing'
       ? 'Each parcel sits flat on the print bed and keeps its location within the crop.'
       : layer === 'terrain' ? 'The SVG gives full-scale profiles to stack from the bottom up. The STL uses millimetres.'
         : 'Model height includes the base. The STL uses millimetres.';
-    if (layer === 'massing') {
+    $('physical-kit-hint').textContent = {
+      combined: 'Numbered terrain tiles and proposed parcel STLs with an assembly plan. The combined STL above includes the selected context layers.',
+      terrain: 'Numbered terrain tiles with matching heights along shared edges and a placement plan.',
+      massing: 'Numbered parcel STLs with a placement plan. Each piece follows the selected resolution and parcel overrides.',
+    }[layer];
+    if (layer !== 'terrain') {
       options($('physical-parcel'), physicalMassingEntries(), 'Choose a parcel');
       $('physical-parcel').value = parcel;
       const selectedParcel = $('physical-parcel').value;
@@ -3873,7 +3884,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   function updatePhysicalControls() {
     const settings = state.drawing.physical;
     const crop = physicalCrop();
-    for (const field of ['scale', 'base']) $('physical-' + field).value = settings[field];
+    for (const field of ['scale', 'base', 'printArea']) $('physical-' + field).value = settings[field];
     for (const field of ['terrain', 'context', 'network']) $('physical-' + field).checked = settings[field];
     syncPhysicalExportControls(settings);
     for (const [i, field] of physicalCropFields.entries()) $('physical-' + field).value = crop[i].toFixed(2);
@@ -3950,13 +3961,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   function changePhysical(change) {
     state.drawing.physical = physicalSettings({ ...state.drawing.physical, ...change });
-    if (Object.keys(change).some(name => !['base', 'stock', 'parcel'].includes(name))) physicalCache = null;
+    if (Object.keys(change).some(name => !['base', 'stock', 'parcel', 'printArea'].includes(name))) physicalCache = null;
     $('physical-status').textContent = '';
     updatePhysicalControls();
     stash();
   }
 
-  for (const field of ['scale', 'base', 'terrain', 'context', 'network', 'layer', 'stock', 'detail']) $('physical-' + field).addEventListener('change', event => {
+  for (const field of ['scale', 'base', 'terrain', 'context', 'network', 'layer', 'stock', 'detail', 'printArea']) $('physical-' + field).addEventListener('change', event => {
     const input = event.target;
     if (input.type === 'number' && !Number.isFinite(input.valueAsNumber)) { updatePhysicalControls(); return; }
     changePhysical({ [field]: input.type === 'checkbox' ? input.checked : input.type === 'number' ? input.valueAsNumber : input.value });
@@ -4017,6 +4028,36 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
     });
   }
+  $('physical-kit').addEventListener('click', async () => {
+    const button = $('physical-kit'), status = $('physical-status');
+    const settings = state.drawing.physical;
+    const crop = physicalCrop();
+    button.disabled = true;
+    status.textContent = 'Preparing the print kit…';
+    const onProgress = async message => {
+      status.textContent = message;
+      await yieldToBrowser();
+      if (settings !== state.drawing.physical) throw new DOMException('Print settings changed', 'AbortError');
+    };
+    try {
+      await onProgress(status.textContent);
+      const [x, z, w, d] = crop;
+      const datum = sample(x + w / 2, z + d / 2, -10);
+      const ground = settings.layer === 'terrain' || settings.terrain ? (x, z) => designGround(x, z, datum) : null;
+      const parcels = settings.layer === 'terrain' ? [] : physicalMassingEntries().map(([id, label]) => ({ label, parcel: massingForPrint(id, settings) }));
+      const result = await buildPrintKit({ crop, ground, parcels, settings, onProgress });
+      const layer = settings.layer === 'combined' ? '' : '-' + settings.layer;
+      download(result.blob, 'application/zip', 'west-village' + layer + '-print-kit-1to' + settings.scale + '.zip');
+      status.textContent = result.count + ' checked STL ' + (result.count === 1 ? 'piece' : 'pieces') + ' and an assembly plan downloaded.'
+        + (result.repaired ? ' ' + result.repaired + (result.repaired === 1 ? ' parcel rebuilt' : ' parcels rebuilt') + ' as solid print envelopes.' : '');
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+      console.error(error);
+      status.textContent = error instanceof RangeError ? error.message : 'The print kit could not be exported.';
+    } finally {
+      button.disabled = false;
+    }
+  });
 
   function setFrame(name) {
     frame = [...frames[name]];
