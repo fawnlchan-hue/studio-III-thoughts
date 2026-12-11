@@ -160,13 +160,13 @@ const massingFieldHints = {
   heightVariation: 'Vary roof height gradually along the parcel.',
   residentialType: 'Choose a starting height and slab profile. Stacked row housing uses low-rise arched bays, and apartments make room for balconies.',
   residentialStorey: 'Set the vertical distance between successive slabs above the base or podium.',
-  residentialSlabPattern: 'Staggered stars reach left and right on alternating floors, framing two storeys on each side. Diagonal stars follow the setbacks of mid-rise terraces.',
+  residentialSlabPattern: 'Stars repeat evenly on long façades. Selected bays have perforated shade, and terrace setbacks stay open.',
   residentialTerraceSide: 'Choose the side the upper floors step back from. North opens the terraces to the north.',
   residentialTerraceUse: 'Add planting and a paved walk on wider roof terraces, or keep the full deck paved.',
   residentialSlabBias: 'Increase this for a deeper overhang on the chosen side and a shallower one opposite.',
   commercialType: 'Set the storefront, dining, bar, hotel, or office frontage. Parcel settings override the starting dimensions.',
   commercialSlabs: 'Choose shallow floor bands or deeper projections for canopies and terraces.',
-  commercialSlabPattern: 'Keep the bands clean or join them with single-storey or staggered stars.',
+  commercialSlabPattern: 'Choose clean bands or evenly spaced stars with perforated shade in selected bays.',
   commercialStorey: 'Set the vertical distance between successive slabs above the base or podium.',
   commercialSlabBias: 'Increase this to project farther on the chosen side and less on the opposite side.',
   podium: 'Choose how the building meets the ground and where people can pass through.',
@@ -2994,7 +2994,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         const geometry = organicGeometry(slab);
         if (!geometry) continue;
         const mesh = { positions: geometry.getAttribute('position').array, indices: geometry.index.array,
-          uv: geometry.getAttribute('uv').array, renderRole: program ?? 'detail', keepStudyColor: customProgramColor(program) };
+          uv: geometry.getAttribute('uv').array, renderRole: slab.band ? 'detail' : program ?? 'detail', keepStudyColor: customProgramColor(program) };
         const color = program ? slab.band ? storeySlabTone(style.color) : style.color
           : slab.band ? podiumPaving : podiumTone(style.color, slab.tier);
         batchSurface(color, mesh,
@@ -3049,6 +3049,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
               }
             }
             if (slabs.joins) batchSurface(color, slabs.joins);
+            if (slabs.shades) batchSurface(color, slabs.shades);
             if (slabs.panes) batchSurface('#96b4ca', slabs.panes);
           }
           for (const [color, surface] of commercialFacadeSurfaces(form, designGround)) {
@@ -3675,7 +3676,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           for (const { shape } of item.terraceBands ?? [{ shape: item }]) solid(shape, 'study');
           if (item.roofSlab) solid(item.roofSlab, 'study');
           const slabs = storeySlabMesh(item);
-          for (const surface of spec.physical ? [slabs] : [slabs, slabs.joins, slabs.panes]) {
+          for (const surface of spec.physical ? [slabs] : [slabs, slabs.joins, slabs.shades, slabs.panes]) {
             if (surface?.indices.length) addMesh(surface.positions, surface.indices, 'study');
           }
           if (!spec.physical) for (const [, surface] of commercialFacadeSurfaces(item, designGround)) {
