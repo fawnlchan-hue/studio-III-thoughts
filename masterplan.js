@@ -3888,7 +3888,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   }
 
   function massingForPrint(id, settings) {
-    const platform = massingCache.get(id);
+    const platform = displayed.has(id) ? massingCache.get(id) : undefined;
     const forms = [...(displayed.get(id) ?? [])];
     const podiums = [...(platform?.podiums ?? [])];
     if (platform?.amenity?.solids) forms.push(...platform.amenity.solids.filter(part => !['water', 'lanes', 'glass'].includes(part.kind)));
