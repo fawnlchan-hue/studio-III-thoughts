@@ -82,6 +82,7 @@
         <div class="views" aria-label="View">
           <button id="plan-view" aria-pressed="true">Plan</button><button id="model-view" aria-pressed="false">3D</button>
           <button id="quick-render" hidden disabled>Quick Render</button>
+          <button id="smooth-massing" type="button" aria-pressed="false" title="Catmull–Clark subdivision of generated massing" hidden disabled>Smooth massing</button>
           <button id="open-sheets" aria-pressed="false" hidden>Quick sheets</button>
           <button id="open-studio" aria-pressed="false" hidden>Drawing Studio</button>
           <button id="open-physical" aria-pressed="false" hidden>Physical model</button>
@@ -404,7 +405,7 @@
     const revision = Date.now().toString(36);
     const fresh = path => path + '?studio=' + revision;
     const modules = [
-      'amenities', 'appearance', 'cell-massing', 'drawing-sheets', 'fauna', 'journey-presentation', 'journey-render', 'model-view', 'network-decks',
+      'amenities', 'appearance', 'cell-massing', 'drawing-sheets', 'fauna', 'journey-presentation', 'journey-render', 'massing-smooth', 'model-view', 'network-decks',
       'parcel-migration', 'park-landscape', 'parks', 'people', 'plan-core', 'quick-render', 'site-grading', 'solar-study', 'tectonics'
     ];
     const imports = { three: './vendor/three.module.js' };

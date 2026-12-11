@@ -10,6 +10,7 @@ const files = {
   '/masterplan.js': 'masterplan.js',
   '/plan-core.mjs': 'plan-core.mjs',
   '/cell-massing.mjs': 'cell-massing.mjs',
+  '/massing-smooth.mjs': 'massing-smooth.mjs',
   '/drawing-sheets.mjs': 'drawing-sheets.mjs',
   '/appearance.mjs': 'appearance.mjs',
   '/amenities.mjs': 'amenities.mjs',

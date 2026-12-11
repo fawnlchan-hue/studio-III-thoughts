@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OBJLoader } from './vendor/OBJLoader.js';
 import { cameraFocalLength, createViewport, focalLengthRange, groups, terrainColor } from './model-view.mjs';
+import { smoothMassingGeometry } from './massing-smooth.mjs';
 import { amenityProgramFor, blockFaces, buildCells, buildingPodium, generateMassing, layeredPodium, projectedFootprint, pathOracle, mergeAcrossPath, mergeDefaults } from './cell-massing.mjs';
 import { amenityFinishes, amenityMassColors } from './amenities.mjs';
 import { makeAppearance, pathRoles, terrainPaint, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
@@ -233,7 +234,7 @@ const readSceneLayers = source => Object.fromEntries(sceneLayers.map(([, key]) =
 function blankStudy(parcelRevision) {
   return { version: 3, parcelRevision, fills: {}, placed: {}, merges: [], nodes: [], edges: [], grounds: {}, links: [], separate: {}, notes: [], assets: {}, walk: null,
     context3D: readSceneLayers(), appearance: makeAppearance(), grading: { ...gradingDefaults, parcels: {} }, solar: solarSettings(), journeys: journeySettings(),
-    casinoConcept: true, viewpoints: [],
+    casinoConcept: true, viewpoints: [], smoothMassing: false,
     site: { enabled: false, rules: {}, riverGradient: 0 }, programRules: {}, classifications: {}, excluded: {}, drawing: {
     title: 'West Village · Ground connections',
     physical: physicalSettings(),
@@ -614,6 +615,7 @@ function readStudy(value, cells, legacyCenters, partition) {
   result.context3D = readSceneLayers(value.context3D);
   result.journeys = journeySettings(value.journeys);
   result.viewpoints = readViewpoints(value.viewpoints);
+  result.smoothMassing = value.smoothMassing === true;
   result.casinoConcept = value.casinoConcept !== false;
   result.solar = solarSettings(value.solar);
   result.appearance = makeAppearance(value.appearance);
@@ -2827,6 +2829,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   function* buildStudyScene(scene) {
     const activity = state.context3D.activity;
+    const smoothMassing = state.smoothMassing;
     const visible = key => state.context3D[key] && (activity || !activityLayers.has(key));
     const customPathColor = tier => state.appearance.paths[tier].color.toLowerCase() !== defaultPathStyles[tier].color;
     const customProgramColor = program => Object.hasOwn(parcelUses, program)
@@ -2946,12 +2949,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         if (surface && part.top) surface.userData.studyGround = true;
       }
     }
-    const addSoftMass = (form, parent = scene, style, renderRole = 'unassigned', keepStudyColor = customProgramColor(renderRole)) => {
+    const addSoftMass = (form, parent = scene, style, renderRole = 'unassigned', keepStudyColor = customProgramColor(renderRole), smooth = false) => {
       const { x, y, z, color, faceted = false } = form;
-      const geometry = organicGeometry(form);
+      const subdivided = smooth && smoothMassingGeometry(form);
+      const geometry = subdivided || organicGeometry(form);
       if (!geometry) return;
       const material = new THREE.MeshLambertMaterial({ color: style?.color ?? color, map: style ? textureFor(style) : null,
-        side: THREE.DoubleSide, flatShading: faceted });
+        side: THREE.DoubleSide, flatShading: faceted && !subdivided });
       if (keepStudyColor) material.userData.keepStudyColor = true;
       const mesh = new THREE.Mesh(geometry, material);
       mesh.position.set(x, y, z);
@@ -3010,7 +3014,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         const renderRole = civic?.program === 'library' ? 'amenityLibrary' : civic?.program === 'museum' ? 'amenityMuseum' : program;
         addPodium(platform, style, program);
         for (const form of forms) {
-          for (const { shape } of form.terraceBands ?? [{ shape: form }]) addSoftMass(shape, scene, civicStyle, renderRole, customProgramColor(program));
+          for (const { shape } of form.terraceBands ?? [{ shape: form }]) {
+            addSoftMass(shape, scene, civicStyle, renderRole, customProgramColor(program), smoothMassing);
+          }
           if (form.storeySlabs) {
             const color = storeySlabTone(style.color);
             const slabs = storeySlabMesh(form);
@@ -3319,7 +3325,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   }
 
   function setViewportToolsReady(ready) {
-    $('quick-render').disabled = $('saved-view-menu').disabled = !ready;
+    $('quick-render').disabled = $('saved-view-menu').disabled = $('smooth-massing').disabled = !ready;
+    $('smooth-massing').setAttribute('aria-pressed', state.smoothMassing);
     if (ready) openCameraEditor();
   }
 
@@ -3434,7 +3441,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('plan-stage').hidden = view === '3d' ? Boolean(currentGroup) : mode === 'drawing' && !['diagram', 'physical'].includes(drawingTab);
     $('stage').hidden = view !== '3d' || !currentGroup;
     $('model-layers').hidden = view !== '3d';
-    $('saved-views').hidden = $('quick-render').hidden = view !== '3d';
+    $('saved-views').hidden = $('quick-render').hidden = $('smooth-massing').hidden = view !== '3d';
     setViewportToolsReady(Boolean(currentGroup) && view === '3d');
     $('plan-view').setAttribute('aria-pressed', view === 'plan');
     $('model-view').setAttribute('aria-pressed', view === '3d');
@@ -4236,6 +4243,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   $('sync-studio').addEventListener('click', () => syncStudio(true));
   $('edit-building').addEventListener('click', () => document.querySelector('[data-mode="building"]').click());
   $('model-view').addEventListener('click', () => setView('3d'));
+  $('smooth-massing').addEventListener('click', () => {
+    state.smoothMassing = !state.smoothMassing;
+    modelRevision++;
+    journeyFrames = new WeakMap();
+    unavailableJourneyRenders = new WeakSet();
+    void rebuild3D();
+    void stash();
+  });
   $('sun-parcel').addEventListener('change', event => selectCell(event.target.value));
   $('sun-time').addEventListener('input', event => {
     state.solar.minutes = event.target.valueAsNumber;
