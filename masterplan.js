@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OBJLoader } from './vendor/OBJLoader.js';
-import { createViewport, groups, terrainColor } from './model-view.mjs';
+import { cameraFocalLength, createViewport, focalLengthRange, groups, terrainColor } from './model-view.mjs';
 import { amenityProgramFor, blockFaces, buildCells, buildingPodium, generateMassing, layeredPodium, projectedFootprint, pathOracle, mergeAcrossPath, mergeDefaults } from './cell-massing.mjs';
 import { amenityFinishes, amenityMassColors } from './amenities.mjs';
 import { makeAppearance, pathRoles, terrainPaint, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
@@ -253,7 +253,9 @@ function readViewpoints(values) {
     const { position, target, size, zoom, view, frame } = camera;
     return [{ name, camera: { position, target, size, zoom,
       view: ['axo', 'plan', 'elevation'].includes(view) ? view : 'axo',
-      frame: ['project', 'site'].includes(frame) ? frame : 'project' } }];
+      frame: ['project', 'site'].includes(frame) ? frame : 'project',
+      projection: camera.projection === 'perspective' ? 'perspective' : 'orthographic',
+      focalLength: cameraFocalLength(camera.focalLength) } }];
   });
 }
 
@@ -3253,6 +3255,62 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   const viewChoice = $('saved-view-choice');
   const viewStatus = $('saved-view-status');
+  const cameraEditor = $('view-camera-controls');
+  const cameraProjection = $('view-camera-projection');
+  const focalRange = $('view-camera-focal-range');
+  const focalLength = $('view-camera-focal-length');
+  const cameraPositionForm = $('view-camera-position');
+  const cameraFields = Object.fromEntries(['position', 'target'].map(key =>
+    [key, [...cameraPositionForm.querySelectorAll('[data-coordinate="' + key + '"]')]]));
+  let cameraPositionDirty = false;
+  for (const input of [focalRange, focalLength]) [input.min, input.max] = focalLengthRange;
+
+  function syncCameraEditor(camera, resetPosition = false) {
+    if (resetPosition) {
+      cameraPositionDirty = false;
+      $('view-camera-status').textContent = '';
+    }
+    cameraProjection.value = camera.projection;
+    $('view-camera-lens').hidden = camera.projection !== 'perspective';
+    focalRange.value = focalLength.value = camera.focalLength;
+    if (!cameraPositionDirty) {
+      for (const [key, inputs] of Object.entries(cameraFields)) {
+        inputs.forEach((input, i) => { input.value = camera[key][i].toFixed(2); });
+      }
+    }
+  }
+
+  function openCameraEditor() {
+    if ($('saved-views').open && cameraEditor.open && view3D?.available()) syncCameraEditor(view3D.cameraState(), true);
+  }
+  $('saved-views').addEventListener('toggle', openCameraEditor);
+  cameraEditor.addEventListener('toggle', openCameraEditor);
+
+  function applyCameraLens(input) {
+    if (view === '3d' && view3D?.available()) view3D.setCameraLens(cameraProjection.value, input.valueAsNumber);
+  }
+  cameraProjection.addEventListener('change', () => applyCameraLens(focalLength));
+  focalRange.addEventListener('input', () => applyCameraLens(focalRange));
+  focalLength.addEventListener('change', () => applyCameraLens(focalLength));
+  cameraPositionForm.addEventListener('input', () => { cameraPositionDirty = true; });
+
+  function applyCameraPosition() {
+    if (!cameraPositionDirty) return true;
+    cameraEditor.open = true;
+    if (!cameraPositionForm.reportValidity()) return false;
+    const coordinates = Object.fromEntries(Object.entries(cameraFields).map(([key, inputs]) =>
+      [key, inputs.map(input => input.valueAsNumber)]));
+    if (!view3D.restoreCamera({ ...view3D.cameraState(), ...coordinates })) {
+      $('view-camera-status').textContent = 'Choose a separate camera and aim point within range of the site.';
+      return false;
+    }
+    syncCameraEditor(view3D.cameraState(), true);
+    return true;
+  }
+  cameraPositionForm.addEventListener('submit', event => {
+    event.preventDefault();
+    if (view === '3d' && view3D?.available()) applyCameraPosition();
+  });
 
   function updateSavedViews(index = viewChoice.selectedIndex) {
     options(viewChoice, state.viewpoints.map(({ name }, i) => [String(i), name]));
@@ -3262,6 +3320,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   function setViewportToolsReady(ready) {
     $('quick-render').disabled = $('saved-view-menu').disabled = !ready;
+    if (ready) openCameraEditor();
   }
 
   function recallView(index) {
@@ -3270,6 +3329,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (!presentation.open) {
       savedCamera = view3D.cameraState();
       frame3D = savedCamera.frame;
+      syncCameraEditor(savedCamera, true);
       saveWorkspace();
     }
     return true;
@@ -3285,6 +3345,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       input.focus();
       return;
     }
+    if (!applyCameraPosition()) return;
     state.viewpoints.push({ name, camera: view3D.cameraState() });
     updateSavedViews(state.viewpoints.length - 1);
     viewStatus.textContent = 'View saved.';
@@ -3296,7 +3357,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   });
   $('update-view').addEventListener('click', () => {
     const entry = state.viewpoints[viewChoice.selectedIndex];
-    if (!entry || !view3D?.available()) return;
+    if (!entry || !view3D?.available() || !applyCameraPosition()) return;
     entry.camera = view3D.cameraState();
     viewStatus.textContent = 'Camera updated.';
     void stash();
@@ -3402,6 +3463,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         onCameraChange(camera) {
           if (presentation.open) return;
           savedCamera = camera;
+          if ($('saved-views').open && cameraEditor.open) syncCameraEditor(camera);
           saveWorkspace();
         },
         onContextLost() { if (view === '3d') show3DUnavailable(); },

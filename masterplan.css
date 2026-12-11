@@ -163,14 +163,24 @@
 #model-layer-options button { text-align:left; }
 #model-layer-options button::before { content:'□'; display:inline-block; width:1.25em; }
 #model-layer-options button[aria-pressed=true]::before { content:'✓'; }
-#saved-view-menu { position:absolute; z-index:6; top:calc(100% + 3px); right:0; width:min(320px,calc(100vw - 34px)); min-width:0; margin:0; padding:12px; border:1px solid var(--line); border-radius:8px; background:var(--surface); box-shadow:var(--panel-shadow); }
+#saved-view-menu { position:absolute; z-index:6; top:calc(100% + 3px); right:0; width:min(340px,calc(100vw - 34px)); min-width:0; max-height:min(620px,65dvh); overflow:auto; margin:0; padding:12px; border:1px solid var(--line); border-radius:8px; background:var(--surface); box-shadow:var(--panel-shadow); }
 #saved-view-menu label { display:block; margin-bottom:5px; font-size:.85rem; font-weight:650; }
 #saved-view-name { flex:1; min-width:0; padding:5px 8px; border:1px solid var(--control-line); background:var(--surface); color:inherit; font:inherit; }
 #saved-view-library { display:grid; gap:5px; margin-top:12px; }
 #saved-view-choice { width:100%; min-width:0; }
 .saved-view-actions { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
-#saved-view-status, #presentation-view-status { margin:8px 0 0; color:var(--muted); font-size:.82rem; }
-#saved-view-status:empty, #presentation-view-status:empty { display:none; }
+#saved-view-status, #presentation-view-status, #view-camera-status { margin:8px 0 0; color:var(--muted); font-size:.82rem; }
+#saved-view-status:empty, #presentation-view-status:empty, #view-camera-status:empty { display:none; }
+#view-camera-controls { margin-top:10px; padding-top:8px; border-top:1px solid var(--line); }
+#view-camera-controls summary { margin-bottom:8px; padding:3px 0; border:0; }
+#view-camera-projection { width:100%; }
+#view-camera-lens { margin-top:8px; }
+.camera-lens-inputs { display:grid; grid-template-columns:minmax(0,1fr) 74px; align-items:center; gap:8px; }
+#view-camera-controls input { width:100%; min-width:0; }
+#view-camera-controls input[type=number] { padding:5px 6px; font:inherit; }
+.camera-coordinates { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; min-width:0; margin:9px 0; padding:2px 0 0; border:0; }
+.camera-coordinates legend { padding:0; font-size:.85rem; font-weight:650; }
+#view-camera-controls .camera-coordinates label { margin:0; color:var(--muted); font-size:.77rem; font-weight:500; }
 #model-presentation { position:fixed; inset:0; width:100%; max-width:none; height:100%; max-height:none; margin:0; padding:0; border:0; color:var(--ink); background:var(--surface); }
 #model-presentation #stage { position:absolute; inset:0; width:100%; height:100%; min-height:0; }
 .presentation-view-bar { position:absolute; z-index:2; bottom:clamp(8px,3vw,28px); left:clamp(8px,3vw,28px); right:clamp(8px,3vw,28px); display:flex; gap:10px 16px; flex-wrap:wrap; align-items:center; justify-content:space-between; padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--surface); box-shadow:var(--panel-shadow); }

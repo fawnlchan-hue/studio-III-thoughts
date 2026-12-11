@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mega Fawna's Studio III | West Village</title>
-<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=saved-views"><link rel="stylesheet" href="./brand.css?v=white-blue">
+<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=saved-view-camera"><link rel="stylesheet" href="./brand.css?v=white-blue">
 </head>
 <body>
 <header class="masthead">
@@ -112,6 +112,37 @@
                 <button id="remove-view">Remove view</button><button id="present-views" class="primary">Present</button>
               </div>
             </div>
+            <details id="view-camera-controls">
+              <summary>Camera controls</summary>
+              <label for="view-camera-projection">Projection</label>
+              <select id="view-camera-projection">
+                <option value="orthographic">Orthographic</option>
+                <option value="perspective">Perspective</option>
+              </select>
+              <div id="view-camera-lens" hidden>
+                <label for="view-camera-focal-length">Focal length (mm)</label>
+                <div class="camera-lens-inputs">
+                  <input id="view-camera-focal-range" type="range" aria-label="Focal length slider">
+                  <input id="view-camera-focal-length" type="number" step="any">
+                </div>
+              </div>
+              <form id="view-camera-position">
+                <fieldset class="camera-coordinates">
+                  <legend>Camera position (m)</legend>
+                  <label>X<input data-coordinate="position" type="number" step=".01" required aria-label="Camera X"></label>
+                  <label>Y<input data-coordinate="position" type="number" step=".01" required aria-label="Camera Y"></label>
+                  <label>Z<input data-coordinate="position" type="number" step=".01" required aria-label="Camera Z"></label>
+                </fieldset>
+                <fieldset class="camera-coordinates">
+                  <legend>Aim point (m)</legend>
+                  <label>X<input data-coordinate="target" type="number" step=".01" required aria-label="Aim X"></label>
+                  <label>Y<input data-coordinate="target" type="number" step=".01" required aria-label="Aim Y"></label>
+                  <label>Z<input data-coordinate="target" type="number" step=".01" required aria-label="Aim Z"></label>
+                </fieldset>
+                <button type="submit">Apply position</button>
+              </form>
+              <p id="view-camera-status" role="status"></p>
+            </details>
             <p id="saved-view-status" role="status"></p>
           </fieldset>
         </details>

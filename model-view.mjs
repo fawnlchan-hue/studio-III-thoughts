@@ -22,6 +22,11 @@ export const programs = {
 };
 
 export const terrainColor = '#bdbf9f';
+export const focalLengthRange = [12, 200];
+export function cameraFocalLength(value) {
+  return Number.isFinite(value) ? THREE.MathUtils.clamp(value, ...focalLengthRange) : 35;
+}
+
 const fixedColors = {
   terrain: terrainColor,
   river: '#8cadb8',
@@ -73,12 +78,17 @@ export function createViewport(stage, data, onSelect, {
   renderer.domElement.dataset.bicycles = people?.group.userData.bicycles ?? 0;
   if (fauna) scene.add(fauna.group);
   if (people) scene.add(people.group);
-  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 12000);
+  const orthographic = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 12000);
+  const perspective = new THREE.PerspectiveCamera(45, 1, orthographic.near, orthographic.far);
+  let camera = orthographic;
+  let focalLength = cameraFocalLength();
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = false;
   controls.zoomToCursor = true;
   controls.minZoom = 0.07;
   controls.maxZoom = 1000;
+  controls.minDistance = .01;
+  controls.maxDistance = orthographic.far * .9;
 
   const sun = new THREE.DirectionalLight(illustrationDaylight.sun, illustrationDaylight.sunIntensity);
   sun.position.set(-420, 700, 450);
@@ -248,7 +258,8 @@ export function createViewport(stage, data, onSelect, {
   document.addEventListener('visibilitychange', repaint);
   reducedMotion.addEventListener('change', wakeFauna);
   function cameraState() {
-    return { view, frame, size, zoom: camera.zoom, position: camera.position.toArray(), target: controls.target.toArray() };
+    return { view, frame, size, zoom: camera.zoom, position: camera.position.toArray(), target: controls.target.toArray(),
+      projection: camera.isPerspectiveCamera ? 'perspective' : 'orthographic', focalLength };
   }
   controls.addEventListener('change', () => {
     repaint();
@@ -264,31 +275,67 @@ export function createViewport(stage, data, onSelect, {
     const target = new THREE.Vector3().fromArray(saved.target);
     const distance = position.distanceTo(target);
     const span = bounds.getSize(new THREE.Vector3()).length();
-    if (distance < .01 || distance > camera.far * .9 || saved.size > span * 20
+    if (distance < controls.minDistance - 1e-8 || distance > controls.maxDistance + 1e-8 || saved.size > span * 20
       || !bounds.clone().expandByScalar(span * .25).containsPoint(target)) return false;
     if (['axo', 'plan', 'elevation'].includes(saved.view)) view = saved.view;
     if (['project', 'site'].includes(saved.frame)) frame = saved.frame;
+    camera = controls.object = saved.projection === 'perspective' ? perspective : orthographic;
+    focalLength = cameraFocalLength(saved.focalLength);
     size = saved.size;
     camera.zoom = saved.zoom;
     camera.position.copy(position);
     controls.target.copy(target);
-    camera.lookAt(controls.target);
-    resize();
-    controls.update();
+    commitCamera();
     return true;
+  }
+
+  const viewportAspect = () => Math.max(stage.clientWidth, 1) / Math.max(stage.clientHeight, 1);
+  const filmHeight = () => perspective.filmGauge / Math.max(1, viewportAspect());
+  const cameraDistance = height => THREE.MathUtils.clamp(height * focalLength / filmHeight(), controls.minDistance, controls.maxDistance);
+  const drawSize = new THREE.Vector2();
+
+  function setCameraLens(projection, length) {
+    const next = projection === 'perspective' ? perspective : orthographic;
+    const nextLength = cameraFocalLength(length);
+    if (next !== camera) {
+      const offset = camera.position.clone().sub(controls.target);
+      // Match the size of objects at the aim point when changing projection.
+      const height = camera.isPerspectiveCamera
+        ? offset.length() * filmHeight() / (focalLength * camera.zoom) : size / camera.zoom;
+      focalLength = nextLength;
+      next.zoom = 1;
+      if (next === perspective) {
+        next.position.copy(controls.target).addScaledVector(offset.normalize(), cameraDistance(height));
+      } else {
+        next.position.copy(camera.position);
+        size = height;
+      }
+      camera = controls.object = next;
+    }
+    focalLength = nextLength;
+    commitCamera();
+  }
+
+  function commitCamera() {
+    resize();
+    if (!controls.update()) onCameraChange?.(cameraState());
   }
 
   function resize() {
     const width = Math.max(stage.clientWidth, 1);
     const height = Math.max(stage.clientHeight, 1);
-    const radius = size / 2;
     const aspect = width / height;
-    camera.left = -radius * aspect;
-    camera.right = radius * aspect;
-    camera.top = radius;
-    camera.bottom = -radius;
-    camera.updateProjectionMatrix();
-    renderer.setSize(width, height, false);
+    if (camera.isPerspectiveCamera) {
+      camera.aspect = aspect;
+      camera.setFocalLength(focalLength);
+    } else {
+      const radius = size / 2;
+      Object.assign(camera, { left: -radius * aspect, right: radius * aspect, top: radius, bottom: -radius });
+      camera.updateProjectionMatrix();
+    }
+    // Lens and position edits usually leave the drawing buffer dimensions unchanged.
+    renderer.getSize(drawSize);
+    if (drawSize.x !== width || drawSize.y !== height) renderer.setSize(width, height, false);
     repaint();
     wakeFauna();
   }
@@ -309,10 +356,15 @@ export function createViewport(stage, data, onSelect, {
       elevation: new THREE.Vector3(0, 0, 1),
     }[view];
     box.getCenter(controls.target);
-    const aspect = Math.max(stage.clientWidth, 1) / Math.max(stage.clientHeight, 1);
-    size = fitOrthographic(camera, box, direction, aspect);
-    resize();
-    controls.update();
+    if (view !== 'axo') camera = controls.object = orthographic;
+    size = fitOrthographic(orthographic, box, direction, viewportAspect());
+    if (camera.isPerspectiveCamera) {
+      const depth = box.getSize(new THREE.Vector3()).length() / 2;
+      const distance = Math.min(controls.maxDistance, cameraDistance(size) + depth);
+      camera.zoom = 1;
+      camera.position.copy(controls.target).addScaledVector(direction.clone().normalize(), distance);
+    }
+    commitCamera();
   }
 
   function apply(state) {
@@ -425,7 +477,7 @@ export function createViewport(stage, data, onSelect, {
 
 
   return {
-    meshes, bounds, apply, select, setView, exportObj, showFauna, showPeople, setStudyPaths, cameraState, restoreCamera, available, setSolar,
+    meshes, bounds, apply, select, setView, exportObj, showFauna, showPeople, setStudyPaths, cameraState, restoreCamera, setCameraLens, available, setSolar,
     setStudyObjects(objects) {
       studyObjects?.removeFromParent();
       studyObjects = objects;
