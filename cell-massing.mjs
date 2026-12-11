@@ -41,6 +41,52 @@ function roundFootprint(paths, radius) {
   return inset.length ? offset(inset, radius, .09) : paths;
 }
 
+const acuteCornerAngle = 40 * Math.PI / 180;
+const massingFilletRadius = 2 * scale;
+
+function filletMassingCorners(polygon) {
+  const { outer, holes } = polygon;
+  const winding = Math.sign(Clipper.Clipper.Area(outer));
+  const solid = ringsOf(polygon);
+  const rounded = outer.flatMap((point, i) => {
+    const previous = outer[(i + outer.length - 1) % outer.length];
+    const next = outer[(i + 1) % outer.length];
+    const ax = previous.X - point.X, az = previous.Y - point.Y;
+    const bx = next.X - point.X, bz = next.Y - point.Y;
+    const cross = ax * bz - az * bx;
+    if (cross * winding >= 0) return [point];
+    const angle = Math.atan2(Math.abs(cross), ax * bx + az * bz);
+    if (angle >= acuteCornerAngle) return [point];
+
+    const a = Math.hypot(ax, az), b = Math.hypot(bx, bz);
+    const half = angle / 2, tangent = Math.tan(half);
+    let trim = Math.min(massingFilletRadius / tangent, .4 * a, .4 * b);
+    const ux = ax / a, uz = az / a, vx = bx / b, vz = bz / b;
+    const start = Math.atan2(winding * ux, -winding * uz);
+    const sweep = winding * (Math.PI - angle);
+    // A narrow return or a courtyard may limit how much of the corner can be removed.
+    for (let attempt = 0; attempt < 4 && trim * tangent >= 2; attempt++, trim /= 2) {
+      const radius = trim * tangent;
+      const centerX = point.X + trim * (ux + vx) / (2 * Math.cos(half) ** 2);
+      const centerZ = point.Y + trim * (uz + vz) / (2 * Math.cos(half) ** 2);
+      // Keep the arc segments several grid units apart when the radius is small.
+      const segments = Math.min(16, Math.max(3, Math.floor(Math.abs(sweep) * radius / 4)));
+      const arc = [{ X: Math.round(point.X + trim * ux), Y: Math.round(point.Y + trim * uz) }];
+      for (let j = 1; j < segments; j++) {
+        const t = start + sweep * j / segments;
+        arc.push({ X: Math.round(centerX + radius * Math.cos(t)), Y: Math.round(centerZ + radius * Math.sin(t)) });
+      }
+      arc.push({ X: Math.round(point.X + trim * vx), Y: Math.round(point.Y + trim * vz) });
+      const cut = solidPath([point, ...arc]);
+      // Ignore sub-millimetre drift from snapping the tangent points to Clipper's grid.
+      const outside = areaOf(difference([cut], solid).flatMap(ringsOf));
+      if (outside <= 2 * trim / scale ** 2) return arc;
+    }
+    return [point];
+  });
+  return rounded.length > outer.length ? { outer: rounded, holes } : polygon;
+}
+
 function shiftFootprint(paths, direction, distance) {
   if (!direction || !distance) return paths;
   const x = Math.round(direction.x * distance * scale), z = Math.round(direction.z * distance * scale);
@@ -132,6 +178,7 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
   return { ...standing, terraces: occupiedTerraces, glazing: occupiedGlazing };
 
   function addSlab(part, floor, ceiling, tier, followsGround, spansPassage = false) {
+    part = filletMassingCorners(part);
     const area = areaOf(ringsOf(part));
     if (area < .06) return;
     const rims = ringsOf(part);
@@ -162,6 +209,7 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
     if (thickness) push(part, ceiling - thickness, ceiling, true, false).spansPassage = spansPassage;
 
     function addBody(shape, top) {
+      shape = filletMassingCorners(shape);
       if (shell) enclosures[tier].push(...ringsOf(shape));
       const { solids, panes } = glazed && top - floor >= 1
         ? podiumWindowBays(shape, commercialType, tier) : { solids: [shape], panes: [] };
@@ -1199,7 +1247,7 @@ export function generateMassing(cell, config, sample, palette, connect) {
     }
   }
 
-  const pieces = final.filter(polygon => areaOf(ringsOf(polygon)) >= 2);
+  const pieces = final.map(filletMassingCorners).filter(polygon => areaOf(ringsOf(polygon)) >= 2);
   const roof = parcelRoof(config, basis, bounds, nominal, parcelGrade);
   let podiumTop = null;
   if (hasPodium && pieces.length) {
@@ -1504,8 +1552,11 @@ function slabFootprint(polygon, slabs, balconies) {
   for (const depth of [projection, projection * .65]) {
     const setback = Math.max(0, depth - allowance);
     const inset = intersection(shiftFootprint(offset(bounds, -setback, .04), slabs.direction, -slabShift(setback, slabs)), bounds);
-    if (inset.length === 1 && inset[0].holes.length === polygon.holes.length && usableFootprint(inset[0], minMassingWidth)) {
-      return { polygon: inset[0], bounds: balconies ? bounds : undefined, storeySlabs: { ...slabs, projection: depth } };
+    if (inset.length === 1 && inset[0].holes.length === polygon.holes.length) {
+      const rounded = filletMassingCorners(inset[0]);
+      if (usableFootprint(rounded, minMassingWidth)) {
+        return { polygon: rounded, bounds: balconies ? bounds : undefined, storeySlabs: { ...slabs, projection: depth } };
+      }
     }
   }
   return { polygon, storeySlabs: { ...slabs, projection: Math.min(projection, .24) } };
@@ -1544,7 +1595,8 @@ function terraceMidrise(form, clipRoof, { residentialTerraceSide: side, resident
       const nextCut = Math.max(start, cut) + step;
       if (nextCut > start + span * .61) break;
       const mask = path([[nextCut, v0 - 2], [u1 + 2, v0 - 2], [u1 + 2, v1 + 2], [nextCut, v1 + 2]].map(([u, v]) => basis.world(u, v)));
-      const [next, extra] = intersection(ringsOf(current), [mask]);
+      const [clipped, extra] = intersection(ringsOf(current), [mask]);
+      const next = clipped && filletMassingCorners(clipped);
       if (!next || extra || !usableFootprint(next, minMassingWidth) || areaOf(ringsOf(current)) - areaOf(ringsOf(next)) < 1) break;
       const nextPatches = clipRoof(next).map(part => ringsOf(part).map(ring => ring.map(xy)));
       if (!nextPatches.length) break;
@@ -1609,7 +1661,8 @@ function projectedSlab(section, projection, slabs, bounds) {
   const projected = shiftFootprint(outer, slabs.direction, slabShift(projection, slabs));
   const parts = intersection(projected, bounds ?? projected);
   // Use the original openings so that projection follows the outer facade and preserves the courtyard.
-  return largestSlabSection(difference(parts.flatMap(ringsOf), section.holes.map(solidPath)));
+  const plate = largestSlabSection(difference(parts.flatMap(ringsOf), section.holes.map(solidPath)));
+  return plate && filletMassingCorners(plate);
 }
 
 function largestSlabSection(parts) {
