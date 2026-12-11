@@ -41,7 +41,7 @@ function roundFootprint(paths, radius) {
   return inset.length ? offset(inset, radius, .09) : paths;
 }
 
-const acuteCornerAngle = 40 * Math.PI / 180;
+const acuteCornerAngle = 60 * Math.PI / 180;
 const massingFilletRadius = 2;
 
 function acuteCorners(outer) {
