@@ -367,36 +367,123 @@ function terrainContours(grid, level) {
   return contourBoolean(contours);
 }
 
-export function terrainCutSvg(model, settings) {
+export function terrainCutProfiles(model, settings) {
   const [x, z, w, d] = model.crop;
   const factor = 1000 / settings.scale;
-  const layers = Math.max(1, Math.round(((model.high - model.low) * factor + settings.base) / settings.stock));
-  if (layers > 512) throw new RangeError('This crop needs ' + layers + ' sheets. Increase the stock thickness or use a smaller model scale.');
-  const width = w * factor, depth = d * factor, gap = 4;
-  const columns = Math.max(1, Math.min(layers, Math.ceil(Math.sqrt(layers * (depth + gap) / (width + gap)))));
-  const rows = Math.ceil(layers / columns);
-  const svgWidth = columns * (width + gap) + gap, svgHeight = rows * (depth + gap) + gap;
+  const count = Math.max(1, Math.round(((model.high - model.low) * factor + settings.base) / settings.stock));
+  if (count > 512) throw new RangeError('This crop needs ' + count + ' layers. Increase the stock thickness or use a smaller model scale.');
   // Limit the contour union workload independently of the denser STL surface.
   const keepSamples = (_, index, line) => index === line.length - 1 || index % Math.ceil((line.length - 1) / 96) === 0;
   const grid = model.grid.filter(keepSamples).map(row => row.filter(keepSamples));
-  const group = (part, i) => {
-    const position = [gap + i % columns * (width + gap), gap + Math.floor(i / columns) * (depth + gap)];
-    const paths = part.flatMap(contourRings).map(ring =>
-      'M' + ring.map(({ X, Y }) => [(X / contourScale - x) * factor, (Y / contourScale - z) * factor]
-        .map(value => value.toFixed(3)).join(',')).join('L') + 'Z').join('');
-    return '<g id="terrain-layer-' + String(i + 1).padStart(3, '0') + '" transform="translate(' + position.join(' ') + ')">'
-      + '<title>Layer ' + (i + 1) + ' from bottom</title><path d="' + paths + '"/></g>';
-  };
-  const cuts = [];
-  for (let i = 0; i < layers; i++) {
+  const layers = [];
+  for (let i = 0; i < count; i++) {
     const level = model.low + ((i + .5) * settings.stock - settings.base) / factor;
     const part = level <= model.low || i === 0 ? [{ outer: rectangle(x, z, w, d), holes: [] }] : terrainContours(grid, level);
-    if (part.length) cuts.push(group(part, i));
+    if (part.length) layers.push({ number: i + 1, parts: part });
   }
-  return { layers: cuts.length, svg: '<svg xmlns="http://www.w3.org/2000/svg" width="' + svgWidth + 'mm" height="' + svgHeight
-    + 'mm" viewBox="0 0 ' + svgWidth + ' ' + svgHeight + '"><title>West Village terrain at 1:' + settings.scale
-    + '</title><desc>Cut once per layer from ' + settings.stock + ' mm stock. Stack the numbered profiles from the bottom up.</desc>'
-    + '<g fill="none" stroke="#ff0000" stroke-width="0.01">' + cuts.join('') + '</g></svg>' };
+  return layers;
+}
+
+export function clipTerrainCutParts(parts, crop) {
+  return contourBoolean(parts.flatMap(contourRings), [rectangle(...crop)], Clipper.ClipType.ctIntersection);
+}
+
+const laserCoordinate = point => point.map(value => +value.toFixed(4)).join(',');
+
+function roundedCutPath(ring, fixed) {
+  const corners = ring.map((point, i) => {
+    const previous = ring[(i + ring.length - 1) % ring.length], next = ring[(i + 1) % ring.length];
+    const before = Math.hypot(previous[0] - point[0], previous[1] - point[1]);
+    const after = Math.hypot(next[0] - point[0], next[1] - point[1]);
+    const along = Math.min(2, before * .38, after * .38);
+    if (fixed(point) || along < .025) return { start: point, end: point };
+    const turn = (previous[0] - point[0]) * (next[1] - point[1]) - (previous[1] - point[1]) * (next[0] - point[0]);
+    if (Math.abs(turn) < before * after * .015) return { start: point, end: point };
+    const toward = (target, length) => point.map((value, axis) => value + (target[axis] - value) * along / length);
+    return { start: toward(previous, before), end: toward(next, after), control: point };
+  });
+  return corners.map(({ start, end, control }, i) => (i ? 'L' : 'M') + laserCoordinate(start)
+    + (control ? `Q${laserCoordinate(control)} ${laserCoordinate(end)}` : '')).join('') + 'Z';
+}
+
+const engravingDigits = {
+  0: 'M0 1V0H.6V1Z', 1: 'M.1 .2L.3 0V1M.1 1H.5', 2: 'M0 .16L.12 0H.48L.6 .16V.36L0 1H.6',
+  3: 'M0 0H.6V1H0M.14 .5H.6', 4: 'M0 0V.55H.6M.6 0V1', 5: 'M.6 0H0V.5H.6V1H0',
+  6: 'M.6 0H0V1H.6V.5H0', 7: 'M0 0H.6L.21 1', 8: 'M0 1V0H.6V1ZM0 .5H.6',
+  9: 'M.6 .5H0V0H.6V1H0', '-': 'M.09 .52H.51',
+};
+
+export function laserNumber(label, x, y, size, attribute = 'data-engrave-label') {
+  return `<g ${attribute}="${label}" transform="translate(${laserCoordinate([x, y])}) scale(${size.toFixed(5)})" stroke-width=".065" stroke-linecap="round" stroke-linejoin="round">`
+    + [...label].map((digit, i) => `<path d="${engravingDigits[digit]}" transform="translate(${+(i * .8).toFixed(2)},0)"/>`).join('') + '</g>';
+}
+
+function terrainLabelPosition(rings, label) {
+  const loops = rings.map(ring => ring.map(([x, y]) => new Vector2(x, y)));
+  const points = loops.flat();
+  let anchor, radius = 0;
+  for (const face of ShapeUtils.triangulateShape(loops[0], loops.slice(1))) {
+    const triangle = face.map(index => points[index]);
+    const sides = triangle.map((_, i) => triangle[(i + 1) % 3].distanceTo(triangle[(i + 2) % 3]));
+    const perimeter = sides.reduce((sum, length) => sum + length, 0);
+    const clearance = 2 * Math.abs(ShapeUtils.area(triangle)) / perimeter;
+    if (clearance <= radius) continue;
+    anchor = triangle.reduce((center, point, i) => center.addScaledVector(point, sides[i] / perimeter), new Vector2());
+    radius = clearance;
+  }
+  if (!anchor) return null;
+  const width = label.length * .8 - .2;
+  const size = Math.min(4, 1.5 * radius / Math.hypot(width, 1));
+  return { x: anchor.x, y: anchor.y, size, width };
+}
+
+export function terrainCutArtwork(parts, crop, scale, number, firstPiece = 1, pieces = parts.length) {
+  const [x, z, w, d] = crop;
+  const factor = 1000 / scale;
+  const fixedX = [x, x + w].map(value => Math.round(value * contourScale));
+  const fixedZ = [z, z + d].map(value => Math.round(value * contourScale));
+  const coordinate = (value, [near, far], origin, span) => (value === near ? 0 : value === far ? span : value / contourScale - origin) * factor;
+  const toMillimetres = ({ X, Y }) => [coordinate(X, fixedX, x, w), coordinate(Y, fixedZ, z, d)];
+  const fixedPoint = ({ X, Y }) => fixedX.includes(X) || fixedZ.includes(Y);
+  const fixed = ([u, v]) => u < .001 || v < .001 || u > w * factor - .001 || v > d * factor - .001;
+  const layerNumber = String(number).padStart(3, '0');
+  const cuts = [], marks = [];
+  for (const [index, part] of parts.entries()) {
+    const identifier = pieces > 1 ? `${layerNumber}-${String(firstPiece + index).padStart(2, '0')}` : layerNumber;
+    const loops = contourRings(part).map(ring => {
+      const clean = Clipper.Clipper.CleanPolygon(ring, .32 * contourScale / factor);
+      const corners = new Set(clean.map(({ X, Y }) => `${X},${Y}`));
+      const preservesBoundary = ring.every(point => !fixedPoint(point) || corners.has(`${point.X},${point.Y}`));
+      return (clean.length >= 3 && preservesBoundary ? clean : ring).map(toMillimetres);
+    });
+    cuts.push(`<path data-cut-piece="${identifier}" d="${loops.map(ring => roundedCutPath(ring, fixed)).join('')}"/>`);
+    const anchor = terrainLabelPosition(loops, identifier);
+    if (anchor) marks.push({ ...anchor, identifier });
+  }
+  const engrave = marks.filter(({ size }) => size >= 1.5).map(({ identifier, size, width, x, y }) =>
+    laserNumber(identifier, x - width * size / 2, y - size / 2, size)).join('');
+  return { cut: cuts.join(''), engrave, marks };
+}
+
+export function terrainCutSvg(model, settings) {
+  const layers = terrainCutProfiles(model, settings);
+  const factor = 1000 / settings.scale, gap = 4, headingHeight = 7;
+  const width = model.crop[2] * factor, depth = model.crop[3] * factor;
+  const columns = Math.max(1, Math.min(layers.length, Math.ceil(Math.sqrt(layers.length * (depth + gap) / (width + gap)))));
+  const rows = Math.ceil(layers.length / columns);
+  const rowHeight = depth + headingHeight + gap;
+  const svgWidth = columns * (width + gap) + gap, svgHeight = rows * rowHeight + gap;
+  const artwork = layers.map(({ number, parts }, i) => {
+    const position = [gap + i % columns * (width + gap), gap + headingHeight + Math.floor(i / columns) * rowHeight];
+    const id = String(number).padStart(3, '0');
+    return { ...terrainCutArtwork(parts, model.crop, settings.scale, number), position, id, number };
+  });
+  const drawings = (operation, stroke) => `<g id="${operation}" fill="none" stroke="${stroke}" stroke-width="0.01">`
+    + artwork.map(({ position, id, number, [operation]: shapes }) => `<g id="${operation === 'cut' ? 'terrain-layer-' : 'engrave-layer-'}${id}" transform="translate(${position.join(' ')})">`
+      + `<title>Layer ${number} from bottom</title>${operation === 'engrave' ? laserNumber(id, 0, -headingHeight, 4, 'data-layer-number') : ''}${shapes}</g>`).join('') + '</g>';
+  return { layers: layers.length, svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${svgWidth}mm" height="${svgHeight}mm" viewBox="0 0 ${svgWidth} ${svgHeight}">`
+    + `<title>West Village terrain at 1:${settings.scale}</title><desc>Blue paths engrave layer numbers. Red paths cut the profiles. Use ${settings.stock} mm stock and stack from 001 upward.</desc>`
+    + drawings('engrave', '#0000ff') + drawings('cut', '#ff0000') + '</svg>' };
 }
 
 export function resolvedPrintDetail(settings, id) {

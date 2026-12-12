@@ -4344,7 +4344,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('physical-export').textContent = physicalLayerOptions[layer];
     $('physical-export-hint').textContent = isolate ? 'Includes the complete massings for the selected parcels at the chosen scale.' : layer === 'massing'
       ? 'Massing pieces print with flat undersides. Podium columns print as 2 mm cylinders, with fewer columns at 1:1000 and smaller scales.'
-      : layer === 'terrain' ? 'Site elevations at the chosen scale, with a flat underside. Use the laser profiles to build the relief in stacked layers.'
+      : layer === 'terrain' ? 'Site elevations at the chosen scale, with a flat underside. The laser SVG uses red for cuts and blue for engraved layer numbers.'
         : 'Model height includes the base. The STL uses millimetres.';
     $('physical-kit-hint').textContent = {
       combined: 'Numbered terrain tiles and proposed parcel STLs with an assembly plan. The combined STL above includes the selected context layers.',
@@ -4556,7 +4556,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         if (laser) {
           const result = terrainCutSvg(model, settings);
           download(result.svg, 'image/svg+xml', filename + '-laser.svg');
-          $('physical-status').textContent = result.layers + ' cut profiles downloaded.';
+          $('physical-status').textContent = result.layers + ' numbered terrain layers downloaded.';
         } else if (model.base === false && !model.triangles.length) {
           $('physical-status').textContent = settings.layer === 'parcels' ? 'The selected parcels have no printable massing.' : 'There are no printable massings in this crop.';
         } else {
