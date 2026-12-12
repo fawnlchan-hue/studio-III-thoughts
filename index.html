@@ -410,6 +410,7 @@
         <div class="actions">
           <button id="physical-export" class="primary">Download scaled STL</button>
           <button id="physical-laser" hidden>Download laser-cut SVG</button>
+          <button id="physical-placement" hidden>Download parcel placement SVG</button>
           <button id="physical-parcel-export" hidden disabled>Download parcel STL</button>
         </div>
         <details>
@@ -440,7 +441,7 @@
     const fresh = path => path + '?studio=' + revision;
     const modules = [
       'amenities', 'appearance', 'cell-massing', 'drawing-sheets', 'fauna', 'journey-presentation', 'journey-render', 'massing-smooth', 'model-view', 'network-decks',
-      'parcel-migration', 'park-landscape', 'parks', 'people', 'physical-model', 'plan-core', 'print-kit', 'quick-render', 'site-grading', 'solar-study', 'tectonics'
+      'parcel-migration', 'park-landscape', 'parks', 'people', 'physical-model', 'plan-core', 'print-kit', 'print-solids', 'quick-render', 'site-grading', 'solar-study', 'tectonics'
     ];
     const imports = { three: './vendor/three.module.js' };
     for (const name of modules) {

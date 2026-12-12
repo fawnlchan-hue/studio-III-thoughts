@@ -15,8 +15,8 @@ import { journeyAreaRing, journeyPathLabels, journeyPeople, journeySettings, jou
 import { areaCirculation, focusPlanBounds, journeyBoard, perspectiveMoment, riverViewpoint } from './journey-presentation.mjs';
 import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
 import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
-import { physicalDimensions, physicalSettings, physicalStl, prepareMassingLayer, preparePhysicalModel,
-  printDetailLevels, resolvedPrintDetail, terrainCutSvg } from './physical-model.mjs';
+import { parcelPlacementSvg, physicalDimensions, physicalSettings, physicalStl, prepareMassingLayer, preparePhysicalModel,
+  printDetailLevels, resolvedPrintDetail, smoothPrintTerrain, terrainCutSvg } from './physical-model.mjs';
 import { buildPrintKit } from './print-kit.mjs';
 import { calgaryInstant, calgaryLabel, openSolarWorker, solarPosition, solarSettings } from './solar-study.mjs';
 import {
@@ -3855,14 +3855,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('physical-detail').value = detail;
     $('physical-stock').value = stock;
     $('physical-assembly-options').hidden = layer !== 'combined';
-    $('physical-terrain-options').hidden = $('physical-laser').hidden = layer !== 'terrain';
+    $('physical-terrain-options').hidden = $('physical-laser').hidden = $('physical-placement').hidden = layer !== 'terrain';
     $('physical-massing-options').hidden = layer === 'terrain';
     $('physical-parcel-export').hidden = layer !== 'massing';
     $('physical-base').disabled = layer === 'massing';
     $('physical-export').textContent = physicalLayerOptions[layer];
     $('physical-export-hint').textContent = layer === 'massing'
       ? 'Each parcel sits flat on the print bed and keeps its location within the crop.'
-      : layer === 'terrain' ? 'The SVG gives full-scale profiles to stack from the bottom up. The STL uses millimetres.'
+      : layer === 'terrain' ? 'Smooth terrain relief with full-scale laser profiles and a numbered parcel placement guide.'
         : 'Model height includes the base. The STL uses millimetres.';
     $('physical-kit-hint').textContent = {
       combined: 'Numbered terrain tiles and proposed parcel STLs with an assembly plan. The combined STL above includes the selected context layers.',
@@ -3891,21 +3891,28 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     drawPhysicalCrop();
     showPhysicalDimensions(physicalCache?.model);
     clearTimeout(physicalMeasureTimer);
-    physicalMeasureTimer = setTimeout(() => {
+    physicalMeasureTimer = setTimeout(async () => {
       if (!physicalActive() || physicalDraft) return;
-      try { showPhysicalDimensions(measurePhysicalModel()); }
-      catch (error) { $('physical-status').textContent = 'The crop could not be measured.'; console.error(error); }
+      try {
+        const measured = await measurePhysicalModel();
+        if (physicalActive() && !physicalDraft && settings === state.drawing.physical) showPhysicalDimensions(measured);
+      }
+      catch (error) {
+        if (settings === state.drawing.physical) $('physical-status').textContent = 'The crop could not be measured.';
+        console.error(error);
+      }
     }, 80);
   }
 
-  function massingForPrint(id, settings) {
+  function massingForPrint(id, settings, outlineOnly = false) {
     const platform = displayed.has(id) ? massingCache.get(id) : undefined;
     const forms = [...(displayed.get(id) ?? [])];
-    const podiums = [...(platform?.podiums ?? [])];
+    let podiums = [...(platform?.podiums ?? [])];
     if (platform?.amenity?.solids) forms.push(...platform.amenity.solids.filter(part => !['water', 'lanes', 'glass'].includes(part.kind)));
-    const detailed = resolvedPrintDetail(settings, id) === 'detailed';
-    const slabs = detailed && platform ? parcelSlabs(platform).plates : [];
-    if (detailed) forms.push(...forms.flatMap(form => form.roofSlab ?? []));
+    const detailed = !outlineOnly && resolvedPrintDetail(settings, id) === 'detailed';
+    const slabGeometry = detailed && platform ? parcelSlabs(platform) : null;
+    if (slabGeometry) podiums = [...slabGeometry.podiums];
+    if (detailed) forms.push(...forms.flatMap(form => form.roofSlab ?? []), ...(platform?.bridges ?? []));
     if (state.placed[id]) {
       const item = placementFor(id, state.placed[id]);
       const rings = item.podiumOutline.length ? item.podiumOutline : [item.polygon];
@@ -3919,10 +3926,19 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       const y = Math.min(...outer.map(point => designGround(point.x, point.z, cells.get(id).y)));
       forms.push({ polygon: outer, holes, y, height: wing.roof - y });
     }
-    return { id, forms, podiums, slabs };
+    return { id, forms, podiums, slabs: slabGeometry?.plates, posts: detailed ? platform?.posts : undefined };
   }
 
-  function measurePhysicalModel(parcel) {
+  function printParcels(settings, outlineOnly = false) {
+    return physicalMassingEntries().filter(([id]) => resolvedPrintDetail(settings, id) !== 'omit')
+      .map(([id, label]) => ({ label, parcel: massingForPrint(id, settings, outlineOnly) }));
+  }
+
+  function printGround([x, z, w, d], scale) {
+    return smoothPrintTerrain(sample, scale, sample(x + w / 2, z + d / 2, -10));
+  }
+
+  async function measurePhysicalModel(parcel) {
     const settings = state.drawing.physical;
     const { context, network, terrain, layer, detail, scale, overrides } = settings;
     const crop = physicalCrop();
@@ -3931,13 +3947,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     let measured;
     if (layer === 'massing') {
       const entries = physicalMassingEntries().filter(([id]) => (!parcel || id === parcel) && resolvedPrintDetail(settings, id) !== 'omit');
-      measured = prepareMassingLayer(entries.map(([id]) => massingForPrint(id, settings)), crop, settings);
+      measured = await prepareMassingLayer(entries.map(([id]) => massingForPrint(id, settings)), crop, settings);
     } else {
       const geometry = layer === 'terrain' ? [] : drawingSnapshot({ scope: 'site', physical: true, layers: { study: true, landmarks: true, context, network } });
       const datum = sample(crop[0] + crop[2] / 2, crop[1] + crop[3] / 2, -10);
-      measured = preparePhysicalModel(geometry, crop, layer === 'terrain' || terrain ? (x, z) => designGround(x, z, datum) : null);
+      const ground = layer === 'terrain' ? printGround(crop, scale) : terrain ? (x, z) => designGround(x, z, datum) : null;
+      measured = preparePhysicalModel(geometry, crop, ground);
     }
-    if (!parcel) physicalCache = { key, model: measured };
+    if (!parcel && settings === state.drawing.physical) physicalCache = { key, model: measured };
     return measured;
   }
 
@@ -4003,7 +4020,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       try {
         await yieldToBrowser();
         if (settings !== state.drawing.physical) return;
-        const model = measurePhysicalModel(parcel);
+        const model = await measurePhysicalModel(parcel);
+        if (settings !== state.drawing.physical) return;
         if (!parcel) showPhysicalDimensions(model);
         const layer = parcel ? '-' + cells.get(parcel).label.toLowerCase().replaceAll(' ', '-') : settings.layer === 'combined' ? '' : '-' + settings.layer;
         const filename = 'west-village' + layer + '-1to' + settings.scale;
@@ -4028,6 +4046,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
     });
   }
+  $('physical-placement').addEventListener('click', () => {
+    const settings = state.drawing.physical;
+    const guide = parcelPlacementSvg(printParcels(settings, true), physicalCrop(), settings);
+    download(guide, 'image/svg+xml', 'west-village-parcel-placement-1to' + settings.scale + '.svg');
+    $('physical-status').textContent = 'Parcel placement guide downloaded.';
+  });
   $('physical-kit').addEventListener('click', async () => {
     const button = $('physical-kit'), status = $('physical-status');
     const settings = state.drawing.physical;
@@ -4041,10 +4065,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     };
     try {
       await onProgress(status.textContent);
-      const [x, z, w, d] = crop;
-      const datum = sample(x + w / 2, z + d / 2, -10);
-      const ground = settings.layer === 'terrain' || settings.terrain ? (x, z) => designGround(x, z, datum) : null;
-      const parcels = settings.layer === 'terrain' ? [] : physicalMassingEntries().map(([id, label]) => ({ label, parcel: massingForPrint(id, settings) }));
+      const ground = settings.layer === 'terrain' || settings.terrain ? printGround(crop, settings.scale) : null;
+      const parcels = printParcels(settings, settings.layer === 'terrain');
       const result = await buildPrintKit({ crop, ground, parcels, settings, onProgress });
       const layer = settings.layer === 'combined' ? '' : '-' + settings.layer;
       download(result.blob, 'application/zip', 'west-village' + layer + '-print-kit-1to' + settings.scale + '.zip');

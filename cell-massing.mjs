@@ -1362,7 +1362,7 @@ export function generateMassing(cell, config, sample, palette, connect) {
       const wallRings = base.wallRings.map(ring => ring.map(point => ({ ...point, roof: elevation - thickness + (point.base ?? 0) })));
       const [polygon, ...holes] = wallRings;
       const platform = { x: base.x, z: base.z, y: base.y, polygon, holes, wallRings, color, height: elevation - thickness,
-        tier: 0, faceted: true, grounded: true };
+        tier: 0, faceted: true, grounded: true, lifted: true };
       if (config.podiumGlazing === 'blue' && commercialFrontage(form.commercialType, 0, 0)) {
         platform.commercialType = form.commercialType;
         platform.liftedFrontage = true;

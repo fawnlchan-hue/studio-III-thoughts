@@ -1,4 +1,4 @@
-import { physicalStl, prepareMassingLayer, prepareTerrainTiles, resolvedPrintDetail } from './physical-model.mjs';
+import { parcelPlacementSvg, physicalStl, prepareMassingLayer, prepareTerrainTiles, resolvedPrintDetail } from './physical-model.mjs';
 
 function checkPart(buffer, label, printArea) {
   const view = new DataView(buffer);
@@ -159,7 +159,7 @@ export async function buildPrintKit({ crop, ground, parcels, settings, onProgres
     const detail = resolvedPrintDetail(settings, parcel.id);
     if (detail === 'omit') continue;
     if (index % 8 === 0) await onProgress?.('Checking parcel ' + (index + 1) + ' of ' + parcels.length + '…');
-    const model = prepareMassingLayer([parcel], crop, settings);
+    const model = await prepareMassingLayer([parcel], crop, settings);
     if (!model.triangles.length) continue;
     const [x, z] = model.origin;
     const [w, d] = model.footprintSize;
@@ -174,7 +174,7 @@ export async function buildPrintKit({ crop, ground, parcels, settings, onProgres
     let splitVolume = 0, splitRepaired = model.repairedParcels;
     for (let row = 0; row < rows; row++) for (let column = 0; column < columns; column++) {
       const section = [x + column * w / columns, z + row * d / rows, w / columns, d / rows];
-      const piece = prepareMassingLayer([parcel], section, settings);
+      const piece = await prepareMassingLayer([parcel], section, settings);
       if (!piece.triangles.length) continue;
       splitRepaired ||= piece.repairedParcels;
       const partLabel = label + ' R' + (row + 1) + ' C' + (column + 1);
@@ -193,6 +193,7 @@ export async function buildPrintKit({ crop, ground, parcels, settings, onProgres
     ['parts.csv', csv.map(row => row.map(csvField).join(',')).join('\r\n') + '\r\n'],
     ['placement.json', JSON.stringify({ units: 'mm', scale, printArea, siteCropMetres: crop, planSize: [printWidth, printDepth], parts }, null, 2)],
     ['assembly.svg', assemblyDrawing(parts, printWidth, printDepth, scale)],
+    ['parcel-placement.svg', parcelPlacementSvg(parcels, crop, settings)],
     ['README.txt', [
       'West Village print kit · 1:' + scale,
       '',
@@ -200,6 +201,7 @@ export async function buildPrintKit({ crop, ground, parcels, settings, onProgres
       'The files fit the ' + printArea + ' mm print envelope. Review overhangs and support settings in the slicer.',
       '',
       'Use assembly.svg for placement in plan and parts.csv for part numbers and sizes.',
+      'Print parcel-placement.svg at 100% for an overlay with the massing footprints and parcel numbers.',
       'placement.json gives XY offsets from the crop’s lower-left corner in the placement drawing.',
       'Match the numbered terrain tile edges using the plan. All terrain tiles share one elevation datum.',
       'Parcels with a row and column suffix print in multiple sections. Match their seams using the placement plan.',

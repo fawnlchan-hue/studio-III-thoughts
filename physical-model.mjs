@@ -157,6 +157,20 @@ function terrainGrid([x, z, width, depth], ground, nx = terrainIntervals(width, 
 
 const terrainIntervals = (length, ground) => ground ? Math.max(1, Math.min(96, Math.ceil(length / 2.5))) : 1;
 
+export function smoothPrintTerrain(sample, scale, fallback) {
+  const radius = Math.max(6, scale * .006);
+  return (x, z) => {
+    let elevation = 0, total = 0;
+    for (const [u, w] of [[-1, 1], [0, 2], [1, 1]]) for (const [v, weight] of [[-1, 1], [0, 2], [1, 1]]) {
+      const y = sample(x + u * radius, z + v * radius);
+      if (!Number.isFinite(y)) continue;
+      elevation += y * w * weight;
+      total += w * weight;
+    }
+    return total ? elevation / total : fallback;
+  };
+}
+
 export function prepareTerrainTiles(crop, ground, columns, rows) {
   const across = Math.ceil(terrainIntervals(crop[2], ground) / columns);
   const down = Math.ceil(terrainIntervals(crop[3], ground) / rows);
@@ -249,6 +263,51 @@ function contourBoolean(subject, clip = [], operation = Clipper.ClipType.ctUnion
   return Clipper.JS.PolyTreeToExPolygons(tree);
 }
 
+export function parcelPlacementSvg(parcels, crop, settings) {
+  const [x, z, width, depth] = crop;
+  const factor = 1000 / settings.scale, w = width * factor, h = depth * factor;
+  const sheetWidth = Math.max(w + 12, 122);
+  const boundary = [rectangle(...crop)];
+  const coordinate = (X, Y) => [(X / contourScale - x) * factor, (Y / contourScale - z) * factor];
+  const escape = text => text.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[char]);
+  const labels = [], paths = [];
+  for (const { label, parcel } of parcels) {
+    if (resolvedPrintDetail(settings, parcel.id) === 'omit') continue;
+    const footprints = [...parcel.forms, ...parcel.podiums].flatMap(shape =>
+      [shape.polygon, ...shape.holes].map(ring => ring.map(point => contourPoint(point.x, point.z))));
+    const pieces = contourBoolean(footprints, boundary, Clipper.ClipType.ctIntersection)
+      .sort((a, b) => contourArea(b) - contourArea(a));
+    if (!pieces.length) continue;
+    const rings = contourRings(pieces[0]).map(ring => ring.map(({ X, Y }) => new Vector2(...coordinate(X, Y))));
+    const flat = rings.flat();
+    const candidates = ShapeUtils.triangulateShape(rings[0], rings.slice(1)).map(face => face.map(i => flat[i]));
+    const area = triangle => Math.abs(ShapeUtils.area(triangle));
+    const anchor = candidates.reduce((best, triangle) => !best || area(triangle) > area(best) ? triangle : best, null);
+    if (!anchor) continue;
+    const cx = anchor.reduce((sum, point) => sum + point.x / 3, 0), cy = anchor.reduce((sum, point) => sum + point.y / 3, 0);
+    const name = escape(label);
+    const d = pieces.flatMap(contourRings).map(ring => 'M' + ring.map(({ X, Y }) =>
+      coordinate(X, Y).map(value => value.toFixed(3)).join(',')).join('L') + 'Z').join('');
+    const size = Math.min(3.6, Math.max(1.5, Math.sqrt(contourArea(pieces[0])) * factor * .31));
+    paths.push(`<path d="${d}"><title>${name}</title></path>`);
+    labels.push(`<text x="${cx.toFixed(3)}" y="${cy.toFixed(3)}" font-size="${size.toFixed(2)}"><title>${name}</title>${name.replace(/^Parcel /, '')}</text>`);
+  }
+  const guide = labels.length ? 'Numbers identify the parcels. Align the rectangle with the terrain edges.' : 'No proposed massings within this crop.';
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${sheetWidth}mm" height="${h + 24}mm" viewBox="-6 -14 ${sheetWidth} ${h + 24}">
+  <title>West Village parcel placement plan at 1:${settings.scale}</title>
+  <desc>Print at 100 percent. The rectangle matches the printed terrain in millimetres.</desc>
+  <rect x="-6" y="-14" width="${sheetWidth}" height="${h + 24}" fill="white"/>
+  <g font-family="sans-serif" fill="#152c42">
+    <text y="-8" font-size="4" font-weight="bold">West Village · Parcel placement · 1:${settings.scale}</text>
+    <text y="-3" font-size="2.7">${guide}</text>
+    <rect width="${w}" height="${h}" fill="none" stroke="#152c42" stroke-width=".25"/>
+    <g fill="#deecf6" fill-rule="evenodd" stroke="#376783" stroke-width=".19">${paths.join('\n')}</g>
+    <g text-anchor="middle" dominant-baseline="central" font-weight="bold" paint-order="stroke" stroke="white" stroke-width=".45">${labels.join('\n')}</g>
+    <text y="${h + 5}" font-size="2.7">Print at 100% · Crop ${w.toFixed(1)} × ${h.toFixed(1)} mm</text>
+  </g>
+</svg>`;
+}
+
 function contourAbove(ring, level) {
   return ring.flatMap(([x, y, z], i) => {
     const [nx, ny, nz] = ring[(i + 1) % ring.length];
@@ -317,7 +376,7 @@ export function terrainCutSvg(model, settings) {
 
 export function resolvedPrintDetail(settings, id) {
   const detail = settings.overrides[id] ?? settings.detail;
-  return detail === 'auto' ? (settings.scale <= 250 ? 'detailed' : settings.scale <= 1000 ? 'simplified' : 'block') : detail;
+  return detail === 'auto' ? (settings.scale <= 500 ? 'detailed' : settings.scale <= 1000 ? 'simplified' : 'block') : detail;
 }
 
 function printableProfiles(parcel, boundary, settings) {
@@ -580,14 +639,25 @@ function solidPrintGrid(profiles, settings) {
   return triangles;
 }
 
-export function prepareMassingLayer(parcels, crop, settings) {
+export async function prepareMassingLayer(parcels, crop, settings) {
   const boundary = [rectangle(...crop)];
   let repairedParcels = 0;
+  const exact = parcel => resolvedPrintDetail(settings, parcel.id) === 'detailed'
+    || resolvedPrintDetail(settings, parcel.id) === 'simplified' && parcel.podiums.some(shape => shape.lifted);
+  const builder = parcels.some(exact) ? await import('./print-solids.mjs') : null;
+  const engine = await builder?.printSolidEngine();
   const triangles = parcels.flatMap(parcel => {
+    if (exact(parcel)) {
+      for (const rooted of [false, true]) {
+        const smooth = builder.detailedParcelTriangles(engine, parcel, crop, settings, rooted);
+        if (smooth && closedPrintShell(smooth)) return smooth;
+      }
+      repairedParcels++;
+    }
     const profiles = printableProfiles(parcel, boundary, settings);
     const mesh = profileTriangles(profiles);
     if (closedPrintShell(mesh)) return mesh;
-    repairedParcels++;
+    if (!exact(parcel)) repairedParcels++;
     return solidPrintGrid(profiles, settings);
   });
   const low = [Infinity, 0, Infinity], high = [-Infinity, 0, -Infinity];

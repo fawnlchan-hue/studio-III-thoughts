@@ -37,6 +37,9 @@ const files = {
   '/data/journey-elder-garden.webp': 'data/journey-elder-garden.webp',
   '/physical-model.mjs': 'physical-model.mjs',
   '/print-kit.mjs': 'print-kit.mjs',
+  '/print-solids.mjs': 'print-solids.mjs',
+  '/vendor/manifold.mjs': 'vendor/manifold.mjs',
+  '/vendor/manifold.wasm': 'vendor/manifold.wasm',
   '/casino-study.mjs': 'casino-study.mjs',
   '/parcel-migration.mjs': 'parcel-migration.mjs',
   '/vendor/clipper.mjs': 'vendor/clipper.mjs',
@@ -62,6 +65,7 @@ const files = {
 const types = {
   html: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', json: 'application/json',
   obj: 'text/plain', txt: 'text/plain', svg: 'image/svg+xml', png: 'image/png', webp: 'image/webp', ico: 'image/x-icon', webmanifest: 'application/manifest+json',
+  wasm: 'application/wasm',
 };
 
 const server = createServer(async (request, response) => {
