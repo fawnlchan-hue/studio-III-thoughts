@@ -160,9 +160,10 @@ export const amenityTypes = {
   museum: ['Museum', { height: 16, split: 'continuous', depthProfile: 'flat', roofStyle: 'saddle', roofFlow: 72, heightVariation: 8, courtyards: 'none' }],
   plaza: ['Open-air plaza', {}],
   pool: ['Swimming pool', {}],
+  splash: ['Splash park', {}],
 };
 export const amenityPreset = type => amenityTypes[type]?.[1];
-export const openAmenity = type => ['transit', 'plaza', 'pool'].includes(type);
+export const openAmenity = type => ['transit', 'plaza', 'pool', 'splash'].includes(type);
 export const commercialFrontages = {
   retail: { bay: 5, pier: .36, glass: '#aacbd7', trim: '#494e58', fascia: '#dad3bd', divisions: 2 },
   dining: { bay: 6.3, pier: .38, glass: '#dfb78f', trim: '#78563f', fascia: '#b77855', divisions: 3, awning: .72 },

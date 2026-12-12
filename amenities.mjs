@@ -7,6 +7,11 @@ export const amenityFinishes = {
   planting: ['#648463', 'planting'], water: ['#388cad', 'poolWater'], lanes: ['#d8ece2', 'poolLane'],
   glass: ['#8dbfc7', 'glazing'], frame: ['#667c7e', 'amenityTrim'], rooflight: ['#9bc3ca', 'glazing'],
   bronze: ['#ad754d', 'amenityTrim'], entry: ['#53646d', 'glazing'],
+  splashCourt: ['#cfc6b3', 'splashCourt'], splashWalk: ['#f4ead1', 'splashWalk'],
+  splashPad: ['#66aebb', 'splashPad'], splashInlay: ['#bfdfdd', 'splashInlay'],
+  splashGarden: ['#739565', 'splashGarden'], splashFlowers: ['#9785a9', 'splashFlowers'],
+  splashRoof: ['#e9d2a1', 'splashRoof'], splashPosts: ['#73898a', 'amenityTrim'],
+  splashNozzle: ['#4a7d88', 'poolWater'],
 };
 
 const spanRing = ([left, right, near, far], point) => [[left, near], [right, near], [right, far], [left, far]].map(([u, v]) => point(u, v));

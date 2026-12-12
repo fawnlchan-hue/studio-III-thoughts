@@ -198,6 +198,62 @@ export function journeyFigure(person) {
   return group;
 }
 
+export function createSplashActivity({ sprays, players }, ground, showPeople) {
+  const visitors = new THREE.Group();
+  visitors.visible = showPeople;
+  const actors = players.map((spot, i) => {
+    const arms = spot.child ? {
+      '-1': { elbow: [.13,1.34,-.32], hand: [.24,1.52,-.42] },
+      1: { elbow: [.16,1.20,.33], hand: [.35,1.35,.44] },
+    } : undefined;
+    const figure = sculpt('walk', i + 2, arms);
+    if (spot.child) figure.group.scale.setScalar(.64 + i % 3 * .075);
+    visitors.add(figure.group);
+    return { ...figure, spot };
+  });
+  const dropsPerJet = 11;
+  const droplets = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 7, 5),
+    new THREE.MeshBasicMaterial({ color: '#d4f8ff' }), sprays.length * dropsPerJet);
+  droplets.userData = { studyMaterial: true, studyGeometry: true, noShadow: true };
+  droplets.frustumCulled = false;
+  droplets.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  const drop = new THREE.Object3D();
+  function step(time, animate = true) {
+    let active = 0, activeJets = 0;
+    for (const [index, jet] of sprays.entries()) {
+      const phase = (time + jet.zone * 3.6 + index % 3 * .42) % 12;
+      if (phase > 4.8) continue;
+      activeJets++;
+      const burst = Math.min(1, (phase + .12) * 2, (4.85 - phase) * 2);
+      for (let bead = 0; bead < dropsPerJet; bead++) {
+        const flight = (bead / dropsPerJet + time * (1.1 + index % 3 * .16)) % 1;
+        const direction = bead * 2.4 + index;
+        const spread = (.07 + flight ** 2 * .47) * (index % 3 === 1 ? .75 : 1);
+        const height = 4 * flight * (1 - flight) * jet.height * burst;
+        drop.position.set(jet.x + Math.cos(direction) * spread, jet.y + height, jet.z + Math.sin(direction) * spread);
+        const radius = (.073 + bead % 3 * .014) * burst;
+        drop.scale.set(radius, radius * 1.5, radius);
+        drop.updateMatrix();
+        droplets.setMatrixAt(active++, drop.matrix);
+      }
+    }
+    droplets.count = active;
+    droplets.instanceMatrix.needsUpdate = true;
+    if (visitors.visible || !animate) for (const [i, { group, legs, spot }] of actors.entries()) {
+      const angle = time * (1.3 + i % 3 * .32) + i * 1.83;
+      const x = spot.x + Math.cos(angle) * spot.radius * .60;
+      const z = spot.z + Math.sin(angle) * spot.radius * .60;
+      const running = spot.child ? Math.sin(time * 10 + i) : 0;
+      group.position.set(x, ground(x, z) + (spot.child ? .23 + Math.abs(running) * .11 : .16), z);
+      group.rotation.y = spot.child ? -angle - Math.PI / 2 : -(spot.turn ?? 0);
+      legs.forEach((leg, side) => { leg.rotation.z = running * (side ? .43 : -.43); });
+    }
+    return activeJets;
+  }
+  step(.65, false);
+  return { droplets, visitors, step, jets: sprays.length, children: players.filter(spot => spot.child).length };
+}
+
 function kneelingParent(catching = false) {
   const group = new THREE.Group();
   const coat = '#d17645', skin = '#e4b48c', pants = '#414459';
@@ -775,12 +831,20 @@ export function createPeople(data, tracks){
   const courtyardPeople = [...models.filter(model => ['family','stroller','older','dog','student','walk'].includes(model.kind)),
     ...models.filter(model => model.kind === 'chair').slice(0,7), ...models.filter(model => model.kind === 'crutches').slice(0,7)];
   const laneTraffic = models.filter(model => model.kind === 'bike' || model.laneOnly);
-  function setStudyPaths(paths, lanes, destinations = {}){
+  function setStudyPaths(paths, lanes, destinations = {}, siteRoutes = []){
+    const roam=siteRoutes.map(item=>route(item.points,item.closed)).filter(Boolean);
     const court=paths.map(item=>route(item.points,item.closed)).filter(Boolean);
     const rides=lanes.map(item=>route(item.points,item.closed)).filter(Boolean);
+    if (roam.length) models.forEach((model, i) => {
+      model.baseRoute = roam[i % roam.length];
+      if (!model.laneOnly) model.route = model.baseRoute;
+      model.phase = model.baseRoute.length * ((i * .61803398875) % 1);
+    });
     for(const [index,body] of courtyardPeople.entries()){
-      body.isCourt=index<court.length*2&&court.length>0;
-      body.route=body.isCourt?court[index%court.length]:body.baseRoute;
+      const excursion = index % 3 === 0 && court.length ? court[Math.floor(index / 3) % court.length] : null;
+      body.route=excursion ?? body.baseRoute;
+      body.isCourt=Boolean(excursion);
+      if (excursion && roam.length) body.phase = excursion.length * ((index * .61803398875) % 1);
     }
     for (const [index, model] of laneTraffic.entries()) {
       model.onLane = rides.length > 0;
@@ -791,6 +855,8 @@ export function createPeople(data, tracks){
       models.filter(model => model.kind === kind).forEach((model, i) => { model.route = routes[i % routes.length] ?? model.baseRoute; });
     }
     scene.userData.mobility = [...new Set(laneTraffic.filter(model => model.onLane).map(model => model.kind))];
+    scene.userData.roamingRoutes = roam.length;
+    scene.userData.roamingVisits = court.length + Object.values(destinations).flat().length;
   }
   function step(time,moving){
     for(const model of models){

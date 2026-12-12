@@ -163,7 +163,7 @@ export function createViewport(stage, data, onSelect, {
   const illustration = createIllustrationPass(renderer, scene);
   illustration.refreshMaterials();
 
-  let studyObjects, studyOutline;
+  let studyObjects, studyOutline, splashActivities = [];
   let view = 'axo';
   let frame = 'project';
   let size = 100;
@@ -218,9 +218,15 @@ export function createViewport(stage, data, onSelect, {
     renderer.domElement.dataset.sunShadows = String(sun.castShadow);
     repaint();
   }
+  function updateSplash(time, animate) {
+    if (!splashActivities.length) return;
+    const active = splashActivities.reduce((sum, effect) => sum + effect.step(time, animate), 0);
+    renderer.domElement.dataset.activeSplashJets = active;
+  }
+  const hasActivity = () => fauna?.group.visible || people?.group.visible || splashActivities.length;
   function moveFauna(time) {
     animalFrame = 0;
-    if (!(fauna?.group.visible || people?.group.visible) || !visible() || reducedMotion.matches) {
+    if (!hasActivity() || !visible() || reducedMotion.matches) {
       lastAnimalFrame = 0;
       return;
     }
@@ -229,12 +235,13 @@ export function createViewport(stage, data, onSelect, {
       lastAnimalFrame = time;
       if (fauna?.group.visible) fauna.step(wildlifeTime, true);
       if (people?.group.visible) people.step(wildlifeTime, true);
+      updateSplash(time / 1000, true);
       repaint();
     }
     animalFrame = requestAnimationFrame(moveFauna);
   }
   function wakeFauna() {
-    if ((fauna?.group.visible || people?.group.visible) && !animalFrame) animalFrame = requestAnimationFrame(moveFauna);
+    if (hasActivity() && !animalFrame) animalFrame = requestAnimationFrame(moveFauna);
   }
   function showFauna(visible) {
     if (!fauna) return;
@@ -248,16 +255,21 @@ export function createViewport(stage, data, onSelect, {
     repaint();
     wakeFauna();
   }
-  function setStudyPaths(paths, lanes, destinations) {
+  function setStudyPaths(paths, lanes, destinations, siteRoutes) {
     if (!people) return;
-    people.setStudyPaths(paths, lanes, destinations);
+    people.setStudyPaths(paths, lanes, destinations, siteRoutes);
     renderer.domElement.dataset.mobility = people.group.userData.mobility.join(', ');
+    renderer.domElement.dataset.roamingRoutes = people.group.userData.roamingRoutes;
+    renderer.domElement.dataset.roamingVisits = people.group.userData.roamingVisits;
     people.step(wildlifeTime, false);
     repaint();
   }
   document.addEventListener('visibilitychange', wakeFauna);
   document.addEventListener('visibilitychange', repaint);
-  reducedMotion.addEventListener('change', wakeFauna);
+  reducedMotion.addEventListener('change', () => {
+    if (reducedMotion.matches) { updateSplash(.65, false); repaint(); }
+    else wakeFauna();
+  });
   function cameraState() {
     return { view, frame, size, zoom: camera.zoom, position: camera.position.toArray(), target: controls.target.toArray(),
       projection: camera.isPerspectiveCamera ? 'perspective' : 'orthographic', focalLength };
@@ -482,15 +494,27 @@ export function createViewport(stage, data, onSelect, {
     setStudyObjects(objects) {
       studyObjects?.removeFromParent();
       studyObjects = objects;
+      splashActivities = objects.userData.splashActivities ?? [];
+      const counts = renderer.domElement.dataset;
+      if (splashActivities.length) {
+        counts.splashJets = splashActivities.reduce((sum, effect) => sum + effect.jets, 0);
+        counts.splashChildren = splashActivities.reduce((sum, effect) => sum + (effect.visitors.visible ? effect.children : 0), 0);
+        updateSplash(.65, false);
+      } else {
+        delete counts.splashJets;
+        delete counts.splashChildren;
+        delete counts.activeSplashJets;
+      }
       objects.traverse(node => {
         if (!node.isMesh) return;
-        node.receiveShadow = true;
-        node.castShadow = !node.userData.glazing;
+        node.receiveShadow = !node.userData.noShadow;
+        node.castShadow = !node.userData.glazing && !node.userData.noShadow;
       });
       scene.add(objects);
       illustration.refreshMaterials();
       if (sun.castShadow) renderer.shadowMap.needsUpdate = true;
       repaint();
+      wakeFauna();
     },
     setStudyOutline(outline) {
       if (studyOutline) {

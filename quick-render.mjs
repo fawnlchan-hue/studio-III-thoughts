@@ -5,6 +5,9 @@ const palette = {
   residential: '#83a9ca', commercial: '#467da9', amenities: '#d2e9ef', public: '#c5e7d1', unassigned: '#bcd5de',
   detail: '#e4f6ef', planting: '#478760', glazing: '#91d9f5',
   amenityLibrary: '#c5dada', amenityMuseum: '#e0cfbb', amenityTrim: '#83817e', amenityCanopy: '#549cab', poolWater: '#419eb9', poolLane: '#ebf5eb',
+  splashCourt: '#cfc6b3', splashWalk: '#f4ead1', splashPad: '#69afbf', splashInlay: '#c8e7e6',
+  splashGarden: '#6b9364', splashFlowers: '#9a7caa', splashRoof: '#e8d2a1',
+  parkGround: '#8db780', planterWall: '#c4c6b4', planterSoil: '#647b58',
 };
 
 export const illustrationBackground = '#aee6f2';

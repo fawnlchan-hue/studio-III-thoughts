@@ -5,6 +5,7 @@ import { landscapeSurface, reliefContours } from './park-landscape.mjs';
 export const parkPalette = {
   grass: '#9ca97b', planting: '#71865d', tree: '#526d51', relief: '#677d55',
   paving: '#d4d1c4', frame: '#e2dfd4', court: '#c6bdab', step: '#b6b3a7', bench: '#8c694b', table: '#8c694b',
+  parkGround: '#93aa78', planterWall: '#bdb7a5', planterSoil: '#5e6650',
 };
 export const parkLabels = { relief: 'Landform contour', planting: 'Manicured planting', tree: 'Tree',
   paving: 'Terraced walk', frame: 'Concrete edging', court: 'Seating court', step: 'Stair tread', bench: 'Bench', table: 'Table' };
@@ -227,6 +228,15 @@ export function generatePark(cell, config, seed, terrain, context, group = lands
     }
   }
   const plantedPaths = beds.flatMap(ringsOf);
+  // Keep a continuous surface beneath cut edges and underpasses in the imported terrain.
+  const cover = landscapeSurface(cell.rings, (x, z) => elevation(x, z) - .19, 'parkGround', 1.8);
+  cover.renderRole = 'parkGround';
+  cover.noShadow = true;
+  structures.push(cover);
+  const planters = retainingPlanters(cell, context, elevation, pavements);
+  structures.push(...planters.structures);
+  features.push(...planters.features);
+  finishes.push(...planters.finishes);
   const treeSpacing = 9 - config.parkDensity * .038;
   const localBounds = cell.rings[0].map(group.axis.local);
   const us = localBounds.map(p => p[0]), vs = localBounds.map(p => p[1]);
@@ -249,6 +259,61 @@ export function generatePark(cell, config, seed, terrain, context, group = lands
   }
   function addFurniture(item) {
     if (parkFeatureRing(item).every(point => contains(courts.flatMap(ringsOf), point))) features.push(item);
+  }
+}
+
+function retainingPlanters(cell, context, elevation, walk) {
+  const wall = { kind: 'planterWall', renderRole: 'planterWall', positions: [], indices: [] };
+  const soil = { kind: 'planterSoil', renderRole: 'planterSoil', positions: [], indices: [] };
+  const finishes = [], features = [];
+  const ring = cell.rings[0];
+  const orientation = Math.sign(Clipper.Clipper.Area(planRing(ring)));
+  for (const [i, a] of ring.entries()) {
+    const b = ring[(i+1)%ring.length], length = Math.hypot(b[0]-a[0],b[1]-a[1]);
+    if (length < 2.8) continue;
+    const dx = (b[0]-a[0])/length, dz = (b[1]-a[1])/length;
+    const normal = [-dz*orientation, dx*orientation];
+    const point = (s,t) => [a[0]+dx*s+normal[0]*t,a[1]+dz*s+normal[1]*t];
+    const count = Math.max(1, Math.round(length / 2.62));
+    const profile = distance => {
+      const foot = elevation(...point(distance,.46));
+      const bank = Math.max(...[-.35,-.85,-1.5].map(t => elevation(...point(distance,t))));
+      const decks = [-.32,-.85,-1.5].flatMap(t => context.decksAt(...point(distance,t)));
+      const high = Math.max(bank, ...decks.map(deck => deck.y));
+      return { foot, bank, high };
+    };
+    for (let j=0; j<count; j++) {
+      const start = j * length / count, end = (j+1) * length / count, middle = (start+end)/2;
+      const { foot, bank, high } = profile(middle);
+      if (bank-foot < 1.05 || high-foot < 1.65) continue;
+      const ends = [profile(start+.04),profile(end-.04)];
+      const levels = ends.map(p => [p.foot-.25,Math.max(p.foot+.75,Math.min(p.high,high+1)) - .055]);
+      const panel = [point(start,.015),point(end,.015),point(end,.34),point(start,.34)];
+      prism(wall,panel,levels.map(p=>p[0]),levels.map(p=>p[1]));
+      finishes.push({ kind:'planterWall', rings:[panel] });
+      const pot = [point(start+.095,.28),point(end-.095,.28),point(end-.095,.91),point(start+.095,.91)];
+      if (!pot.every(p => cell.inCell(...p)) || intersect([planRing(pot)], walk).some(part => areaOf(part) > .015)) continue;
+      const stacks = Math.min(6, Math.max(1, Math.floor((high-foot) / 1.05)));
+      for (let row=0; row<stacks; row++) {
+        const fraction = (row+1)/(stacks+1);
+        const rim = levels.map(([low,top]) => low + (top-low)*fraction + .10);
+        prism(wall,pot,rim.map(y=>y-.34),rim);
+        const bed = [point(start+.17,.33),point(end-.17,.33),point(end-.17,.80),point(start+.17,.80)];
+        prism(soil,bed,rim.map(y=>y-.02),rim.map(y=>y+.014));
+        for (const [k,t] of [.17,.37,.59,.82].entries()) {
+          const [x,z] = point(start+(end-start)*t,.81 + .025*(k%2));
+          features.push({ kind:'trailPlant', x,z,y:rim[0]+(rim[1]-rim[0])*t+.11, turn:Math.atan2(dz,dx),
+            radius:.24 + .07*((i+j+k+row)%3), drop:.40 + .15*((i*2+j+k+row)%4), flowers:(j+row+k)%4===0 });
+        }
+      }
+    }
+  }
+  return { finishes, features, structures: [wall,soil].filter(mesh=>mesh.indices.length) };
+
+  function prism(mesh, loop, bottom, top) {
+    const first = mesh.positions.length/3;
+    for (const levels of [bottom,top]) for (const [i,[x,z]] of loop.entries()) mesh.positions.push(x,levels[i===0 || i===3 ? 0 : 1],z);
+    mesh.indices.push(...[0,2,1,0,3,2,4,5,6,4,6,7,0,1,5,0,5,4,1,2,6,1,6,5,2,3,7,2,7,6,3,0,4,3,4,7].map(i=>first+i));
   }
 }
 
@@ -279,7 +344,7 @@ export function addParkObjects(parent, parks) {
     part.updateMatrix();
     groups.get(key).transforms.push(part.matrix);
   }
-  for (const park of parks) for (const { x, z, radius, kind, turn } of park.features) {
+  for (const park of parks) for (const { x, z, radius, kind, turn, y, drop, flowers } of park.features) {
     const grade = park.elevation(x, z);
     if (kind === 'tree') {
       plant('trunk', '#625344', x, grade + radius * .72, z, .19, radius * 1.44, .19);
@@ -294,6 +359,10 @@ export function addParkObjects(parent, parks) {
         const px = x + Math.cos(turn) * side * .77, pz = z + Math.sin(turn) * side * .77;
         plant('timber', parkPalette.bench, px, park.elevation(px, pz) + .23, pz, .33, .46, .33, turn);
       }
+    } else if (kind === 'trailPlant') {
+      plant('foliage', '#68894a', x, y + .07, z, radius * 2.45, radius * 1.12, radius * 1.65, turn);
+      plant('foliage', '#5d824d', x, y - drop * .36, z, radius * 1.3, drop * 1.28, radius * 1.4, turn);
+      if (flowers) plant('foliage', '#be8f98', x + .06, y + .19, z - .05, .14, .12, .14);
     }
   }
   for (const { shape, color, transforms } of groups.values()) {

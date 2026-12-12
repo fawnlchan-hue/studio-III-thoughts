@@ -188,6 +188,95 @@ class Frontier {
   }
 }
 
+export function siteRoamingRoutes(network) {
+  const slopeLimit = .19;
+  const seen = new Uint8Array(network.length);
+  let largest = [];
+  for (const [start, node] of network.entries()) {
+    if (seen[start] || !node.edges.size) continue;
+    const members = [start];
+    seen[start] = 1;
+    for (const i of members) for (const [j, edge] of network[i].edges) {
+      if (seen[j] || edge.slope > slopeLimit) continue;
+      seen[j] = 1;
+      members.push(j);
+    }
+    if (members.length > largest.length) largest = members;
+  }
+  if (largest.length < 2) return { routes: [], visit: () => null };
+  const [west, east, north, south] = largest.reduce(([w,e,n,s], i) => {
+    const { x, z } = network[i];
+    return [Math.min(w,x),Math.max(e,x),Math.min(n,z),Math.max(s,z)];
+  }, [Infinity,-Infinity,Infinity,-Infinity]);
+  const anchors = [...new Set(Array.from({ length: 12 }, (_, i) => {
+    const x = west + (east-west) * (i % 6 + .25) / 5.5;
+    const z = north + (south-north) * (i < 6 ? .28 : .72);
+    return nearest([x,z], Infinity)[0]?.i;
+  }))].filter(Number.isInteger);
+  const trees = new Map();
+  const points = indices => indices.map(i => [network[i].x,network[i].z,network[i].y + .04]);
+  function nearest([x, z, y], reach, limit = 1) {
+    const local = [];
+    for (const i of largest) {
+      const node = network[i], run = Math.hypot(node.x-x,node.z-z);
+      const rise = Number.isFinite(y) ? Math.abs(node.y-y) : 0;
+      if (run > reach || rise > .20 + run * .16) continue;
+      const score = run + rise * 4;
+      if (local.length === limit && local.at(-1).score <= score) continue;
+      local.push({ i, score });
+      local.sort((a,b) => a.score-b.score);
+      if (local.length > limit) local.pop();
+    }
+    return local;
+  }
+  function trace(start, end) {
+    if (!trees.has(start)) {
+      const previous = new Int32Array(network.length).fill(-1), costs = new Float64Array(network.length).fill(Infinity);
+      const queue = new Frontier();
+      costs[start] = 0;
+      queue.push({ i: start, cost: 0 });
+      while (queue.items.length) {
+        const { i, cost } = queue.take();
+        if (cost > costs[i]) continue;
+        for (const [j, edge] of network[i].edges) {
+          if (edge.slope > slopeLimit) continue;
+          const next = cost + edge.length * (1 + 2 * edge.slope) + (edge.transfer ? 1.2 : 0);
+          if (next >= costs[j]) continue;
+          previous[j] = i;
+          costs[j] = next;
+          queue.push({ i: j, cost: next });
+        }
+      }
+      trees.set(start, previous);
+    }
+    const indices = [end], previous = trees.get(start);
+    for (let i = previous[end]; i >= 0; i = previous[i]) indices.push(i);
+    return indices.at(-1) === start ? points(indices.reverse()) : [];
+  }
+  const routes = anchors.flatMap((start,i) => {
+    const middle = anchors[(i + 4) % anchors.length], end = anchors[(i + 8) % anchors.length];
+    const first = trace(start,middle), second = trace(middle,end), last = trace(end,start);
+    return first.length > 1 && second.length > 1 && last.length > 1
+      ? [{ points: [...first,...second.slice(1),...last.slice(1)], closed: true }] : [];
+  });
+  function visit(path, index, canJoin) {
+    if (path.length < 2) return null;
+    const ends = [path[0],path.at(-1)];
+    for (const [side, end] of ends.entries()) {
+      for (const { i } of nearest(end, 8, 8)) {
+        const [join] = points([i]);
+        if (!canJoin(end, join)) continue;
+        const options = anchors.filter(anchor => Math.hypot(network[anchor].x-end[0],network[anchor].z-end[1]) > 90);
+        const start = options.length ? options[index % options.length] : anchors[0];
+        const approach = trace(start,i);
+        if (approach.length > 1) return [...approach,...(side ? path.slice().reverse() : path)];
+      }
+    }
+    return null;
+  }
+  return { routes, visit };
+}
+
 const planarDistance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
 function groundOffset(a, b) {
