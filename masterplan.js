@@ -4339,6 +4339,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         if (physicalActive() && !physicalDraft && settings === state.drawing.physical) showPhysicalDimensions(measured);
       }
       catch (error) {
+        if (error.name === 'AbortError') return;
         if (settings === state.drawing.physical) $('physical-status').textContent = 'The print dimensions could not be measured.';
         console.error(error);
       }
@@ -4386,14 +4387,27 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const { context, network, layer, detail, scale, base, overrides, selectedParcels } = settings;
     const crop = physicalCrop();
     const key = JSON.stringify([crop, layer, context, network, scale, base, detail, overrides, selectedParcels, parcel]);
-    if (physicalCache?.key === key) return physicalCache.model;
-    let measured;
-    if (layer === 'terrain') measured = preparePhysicalModel([], crop, null);
-    else {
+    if (physicalCache?.key === key && (physicalCache.model || physicalCache.settings === settings)) return physicalCache.task;
+    const revision = modelRevision;
+    let frameStart = performance.now();
+    async function beforeParcel() {
+      if (performance.now() - frameStart >= 16) {
+        await yieldToBrowser();
+        frameStart = performance.now();
+      }
+      if (revision !== modelRevision || settings !== state.drawing.physical) throw new DOMException('Print settings changed', 'AbortError');
+    }
+    async function measure() {
+      if (layer === 'terrain') return preparePhysicalModel([], crop, null);
       const entries = printableMassingEntries(settings).filter(([id]) => !parcel || id === parcel);
-      const massings = entries.map(([id]) => massingForPrint(id, settings));
+      const massings = [];
+      for (const [id] of entries) {
+        await beforeParcel();
+        massings.push(massingForPrint(id, settings));
+      }
       const printCrop = layer === 'parcels' ? printMassingCrop(massings, scale) ?? crop : crop;
-      measured = await prepareMassingLayer(massings, printCrop, settings);
+      let measured = await prepareMassingLayer(massings, printCrop, settings, beforeParcel);
+      await beforeParcel();
       if (layer === 'parcels' && measured.triangles.length) measured.crop = [...measured.origin, ...measured.footprintSize];
       if (layer === 'combined') {
         const geometry = drawingSnapshot({ scope: 'site', physical: true, layers: { context, network } });
@@ -4406,9 +4420,16 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         measured = { ...contextModel, low: 0, high: Math.max(contextModel.high, measured.high),
           triangles: [...contextModel.triangles, ...measured.triangles], repairedParcels: measured.repairedParcels };
       }
+      return measured;
     }
-    if (!parcel && settings === state.drawing.physical) physicalCache = { key, model: measured };
-    return measured;
+    if (parcel) return measure();
+    const cache = physicalCache = { key, settings, task: measure() };
+    try {
+      return cache.model = await cache.task;
+    } catch (error) {
+      if (physicalCache === cache) physicalCache = null;
+      throw error;
+    }
   }
 
   function showPhysicalDimensions(model) {
@@ -4500,6 +4521,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
             ? ' ' + count + (count === 1 ? ' parcel was' : ' parcels were') + ' rebuilt as solid print envelopes.' : '');
         }
       } catch (error) {
+        if (error.name === 'AbortError') return;
         console.error(error);
         $('physical-status').textContent = error instanceof RangeError && laser ? error.message : 'The model could not be exported.';
       } finally {

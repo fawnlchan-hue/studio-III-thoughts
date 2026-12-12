@@ -660,7 +660,7 @@ function solidPrintGrid(profiles, settings) {
   return triangles;
 }
 
-export async function prepareMassingLayer(parcels, crop, settings) {
+export async function prepareMassingLayer(parcels, crop, settings, beforeParcel) {
   const boundary = [rectangle(...crop)];
   let repairedParcels = 0;
   const exact = (parcel, detail) => detail === 'detailed'
@@ -668,7 +668,7 @@ export async function prepareMassingLayer(parcels, crop, settings) {
   const builder = parcels.some(parcel => resolvedPrintDetail(settings, parcel.id) !== 'omit'
     && (parcel.forms.length || parcel.podiums.length)) ? await import('./print-solids.mjs') : null;
   const engine = await builder?.printSolidEngine();
-  const triangles = parcels.flatMap(original => {
+  function buildParcel(original) {
     const detail = resolvedPrintDetail(settings, original.id);
     if (detail === 'omit') return [];
     const parcel = { ...original, posts: detail === 'block' ? [] : selectPrintPosts(original.posts ?? [], settings.scale) };
@@ -693,7 +693,13 @@ export async function prepareMassingLayer(parcels, crop, settings) {
       if (solid?.length && closedPrintShell(solid)) return solid;
     }
     return solidPrintGrid(profiles, settings);
-  });
+  }
+  const batches = [];
+  for (const parcel of parcels) {
+    if (beforeParcel) await beforeParcel();
+    batches.push(buildParcel(parcel));
+  }
+  const triangles = batches.flat();
   const low = [Infinity, 0, Infinity], high = [-Infinity, 0, -Infinity];
   for (const triangle of triangles) for (const point of triangle) {
     for (let axis = 0; axis < 3; axis++) {
