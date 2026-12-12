@@ -233,7 +233,7 @@ export function generatePark(cell, config, seed, terrain, context, group = lands
   cover.renderRole = 'parkGround';
   cover.noShadow = true;
   structures.push(cover);
-  const planters = retainingPlanters(cell, context, elevation, pavements);
+  const planters = retainingPlanters(cell, context, elevation, pavements, seed);
   structures.push(...planters.structures);
   features.push(...planters.features);
   finishes.push(...planters.finishes);
@@ -262,10 +262,11 @@ export function generatePark(cell, config, seed, terrain, context, group = lands
   }
 }
 
-function retainingPlanters(cell, context, elevation, walk) {
+function retainingPlanters(cell, context, elevation, walk, seed) {
   const wall = { kind: 'planterWall', renderRole: 'planterWall', positions: [], indices: [] };
   const soil = { kind: 'planterSoil', renderRole: 'planterSoil', positions: [], indices: [] };
   const finishes = [], features = [];
+  const random = randomSequence(seed ^ 0x7de35a);
   const ring = cell.rings[0];
   const orientation = Math.sign(Clipper.Clipper.Area(planRing(ring)));
   for (const [i, a] of ring.entries()) {
@@ -300,10 +301,12 @@ function retainingPlanters(cell, context, elevation, walk) {
         prism(wall,pot,rim.map(y=>y-.34),rim);
         const bed = [point(start+.17,.33),point(end-.17,.33),point(end-.17,.80),point(start+.17,.80)];
         prism(soil,bed,rim.map(y=>y-.02),rim.map(y=>y+.014));
-        for (const [k,t] of [.17,.37,.59,.82].entries()) {
-          const [x,z] = point(start+(end-start)*t,.81 + .025*(k%2));
-          features.push({ kind:'trailPlant', x,z,y:rim[0]+(rim[1]-rim[0])*t+.11, turn:Math.atan2(dz,dx),
-            radius:.24 + .07*((i+j+k+row)%3), drop:.40 + .15*((i*2+j+k+row)%4), flowers:(j+row+k)%4===0 });
+        for (const station of [.17, .37, .59, .82]) {
+          const t = station + (random() - .5) * .065;
+          const [x,z] = point(start + (end-start)*t, .62 + (random() - .5) * .08);
+          features.push({ kind: 'trailPlant', x, z, y: rim[0] + (rim[1]-rim[0])*t + .018, normal,
+            height: Math.min(.82, (high-foot)/(stacks+1) * (.76 + random()*.35)), drop: .34 + random()*.53,
+            seed: Math.floor(random()*0x100000000), flowers: random() > .26 });
         }
       }
     }
@@ -334,6 +337,7 @@ export function addParkObjects(parent, parks) {
     table: () => new THREE.CylinderGeometry(.5, .5, 1, 12),
   };
   const groups = new Map();
+  const planters = [];
   function plant(shape, color, x, y, z, width, height, depth, turn = 0) {
     const key = shape + color;
     if (!groups.has(key)) groups.set(key, { shape, color, transforms: [] });
@@ -344,7 +348,9 @@ export function addParkObjects(parent, parks) {
     part.updateMatrix();
     groups.get(key).transforms.push(part.matrix);
   }
-  for (const park of parks) for (const { x, z, radius, kind, turn, y, drop, flowers } of park.features) {
+  for (const park of parks) for (const feature of park.features) {
+    const { x, z, radius, kind, turn } = feature;
+    if (kind === 'trailPlant') { planters.push(feature); continue; }
     const grade = park.elevation(x, z);
     if (kind === 'tree') {
       plant('trunk', '#625344', x, grade + radius * .72, z, .19, radius * 1.44, .19);
@@ -359,10 +365,6 @@ export function addParkObjects(parent, parks) {
         const px = x + Math.cos(turn) * side * .77, pz = z + Math.sin(turn) * side * .77;
         plant('timber', parkPalette.bench, px, park.elevation(px, pz) + .23, pz, .33, .46, .33, turn);
       }
-    } else if (kind === 'trailPlant') {
-      plant('foliage', '#68894a', x, y + .07, z, radius * 2.45, radius * 1.12, radius * 1.65, turn);
-      plant('foliage', '#5d824d', x, y - drop * .36, z, radius * 1.3, drop * 1.28, radius * 1.4, turn);
-      if (flowers) plant('foliage', '#be8f98', x + .06, y + .19, z - .05, .14, .12, .14);
     }
   }
   for (const { shape, color, transforms } of groups.values()) {
@@ -371,4 +373,143 @@ export function addParkObjects(parent, parks) {
     mesh.userData = { studyGeometry: true, studyMaterial: true, renderRole: shape === 'foliage' ? 'planting' : 'detail' };
     parent.add(mesh);
   }
+  if (planters.length) addPlanterPlanting(parent, planters);
+}
+
+function addPlanterPlanting(parent, planters) {
+  const up = new THREE.Vector3(0, 1, 0), front = new THREE.Vector3(0, 0, 1);
+  const basis = new THREE.Matrix4();
+  const geometries = {
+    'Plant stems': new THREE.CylinderGeometry(.36, .5, 1, 5).translate(0, .5, 0),
+    'Upright leaves': foldedLeaf(.39, .69),
+    'Trailing leaves': foldedLeaf(.48, .63),
+    'Tulip blooms': tulipCup(),
+    'Trailing blossoms': fivePetalFlower(),
+  };
+  const groups = new Map(Object.keys(geometries).map(name => [name, []]));
+  const stems = ['#708951', '#526c44', '#4e763e'];
+  const blades = ['#6d9a55', '#8ab66c', '#4f8351', '#466c49', '#93b578'];
+  const vines = ['#d1df7e', '#9fbe66', '#7c9d57', '#583f60', '#557744', '#b6d270'];
+  const tulips = ['#ff7663', '#fa8e86', '#f36369', '#f5876c', '#fa9889'];
+  const blossoms = ['#e49ab9', '#d66da8', '#c06b9b', '#edb0c5', '#976086'];
+
+  for (const { x, y, z, normal, height, drop, seed, flowers } of planters) {
+    const random = randomSequence(seed);
+    const pick = palette => palette[Math.floor(random() * palette.length)];
+    const [nx, nz] = normal;
+    const outward = new THREE.Vector3(nx, 0, nz);
+    const at = (across, up, out) => new THREE.Vector3(x + nz*across + nx*out, y + up, z - nx*across + nz*out);
+    const root = at(0, 0, 0), stem = pick(stems);
+    const stalk = at((random()-.5)*.23, height, .05 + random()*.11);
+    if (flowers) {
+      segment(root, stalk, .019, stem);
+      const size = .20 + random()*.102;
+      const rotation = new THREE.Quaternion().setFromUnitVectors(up, stalk.clone().sub(root).normalize());
+      add('Tulip blooms', pick(tulips), stalk, rotation, size, size*1.35, size);
+    }
+    for (const side of [-1, 1, 0]) {
+      const leafBase = at(side*.035, height*(.055 + random()*.34), .022);
+      const tip = at(side*(.15 + random()*.17), height*(.62 + random()*.41), .10 + random()*.23);
+      leaf('Upright leaves', leafBase, tip, .13 + random()*.087, pick(blades), outward, (random()-.5)*.78);
+    }
+
+    // Start each vine inside the soil and ease it over the rim before the cascade drops.
+    for (const side of [-1, 1]) {
+      const length = drop*(.68 + random()*.43);
+      const reach = .39 + random()*.19;
+      const sweep = side*(.12 + random()*.14);
+      const grow = t => at(side*.055 + sweep*t, Math.sin(Math.PI*t)*.112 - length*t*t, reach*(1-(1-t)**2));
+      let previous = grow(0);
+      for (let j = 1; j <= 4; j++) {
+        const t = j/4, p = grow(t), sign = (j % 2 ? -1 : 1)*side;
+        segment(previous, p, .012, stem);
+        const end = at(side*.055 + sweep*t + sign*(.09 + random()*.10), p.y-y-.105-random()*.13, reach*(1-(1-t)**2)+.05);
+        leaf('Trailing leaves', p, end, .155 + random()*.11, pick(vines), outward, (random()-.5)*1.2);
+        if (j < 4 && random() < .38) {
+          const direction = outward.clone().add(new THREE.Vector3((random()-.5)*.58, .38 + random()*.58, 0)).normalize();
+          const rotation = new THREE.Quaternion().setFromUnitVectors(front, direction);
+          const size = .135 + random()*.102;
+          add('Trailing blossoms', pick(blossoms), p.clone().addScaledVector(outward,.055), rotation, size, size, size);
+        }
+        previous = p;
+      }
+    }
+  }
+
+  for (const [name, instances] of groups) {
+    if (!instances.length) { geometries[name].dispose(); continue; }
+    const geometry = geometries[name];
+    const material = new THREE.MeshLambertMaterial({ color: '#ffffff', side: THREE.DoubleSide,
+      flatShading: true, vertexColors: geometry.hasAttribute('color') });
+    material.userData.keepStudyColor = true;
+    const mesh = new THREE.InstancedMesh(geometry, material, instances.length);
+    mesh.name = name;
+    instances.forEach(({ matrix, color }, i) => {
+      mesh.setMatrixAt(i,matrix);
+      mesh.setColorAt(i,new THREE.Color(color));
+    });
+    mesh.userData = { studyGeometry: true, studyMaterial: true, renderRole: 'planting' };
+    parent.add(mesh);
+  }
+
+  function add(name, color, position, rotation, x, y, z) {
+    const matrix = new THREE.Matrix4().compose(position, rotation, new THREE.Vector3(x,y,z));
+    groups.get(name).push({ matrix, color });
+  }
+  function segment(start, end, width, color) {
+    const axis = end.clone().sub(start), length = axis.length();
+    const rotation = new THREE.Quaternion().setFromUnitVectors(up, axis.divideScalar(length));
+    add('Plant stems', color, start, rotation, width, length, width);
+  }
+  function leaf(shape, start, end, width, color, facing, roll) {
+    const axis = end.clone().sub(start), length = axis.length();
+    const y = axis.divideScalar(length), x = y.clone().cross(facing).normalize(), z = x.clone().cross(y);
+    const rotation = new THREE.Quaternion().setFromRotationMatrix(basis.makeBasis(x,y,z));
+    rotation.multiply(new THREE.Quaternion().setFromAxisAngle(up,roll));
+    add(shape,color,start,rotation,width,length,width);
+  }
+}
+
+function foldedLeaf(shoulder, taper) {
+  return plantGeometry([[0,0,0],[-.50,shoulder,0],[0,.51,.21],[.50,shoulder,.02],[-.27,taper,.04],[.27,taper,.06],[0,1,.16]],
+    [0,2,1,0,3,2,1,2,4,2,6,4,2,5,6,2,3,5], [.67,.72,1,.94,.81,.94,1]);
+}
+
+function tulipCup() {
+  const positions = [], tones = [], indices = [], segments = 8;
+  const profile = [[.25,0,.78],[.46,.24,.98],[.49,.59,1],[.38,.89,1],[.23,.83,.57],[.16,.49,.42]];
+  for (const [ring,[r,y,tone]] of profile.entries()) for (let i=0; i<segments; i++) {
+    const turn = i/segments*Math.PI*2;
+    positions.push([Math.cos(turn)*r, y + (ring>=3 && i%2===0 ? .11 : 0), Math.sin(turn)*r]);
+    tones.push(tone*(i%2 ? .91 : 1));
+    if (ring === 0) continue;
+    const a = (ring-1)*segments+i, b = (ring-1)*segments+(i+1)%segments;
+    indices.push(a,b,a+segments,b,b+segments,a+segments);
+  }
+  for (const ring of [0,profile.length-1]) for (let i=1; i<segments-1; i++) {
+    const a = ring*segments;
+    indices.push(a,a+i+1,a+i);
+  }
+  return plantGeometry(positions, indices, tones);
+}
+
+function fivePetalFlower() {
+  const positions = [[0,0,.13]], tones = [.71], indices = [];
+  const segments = 20;
+  for (let i=0; i<segments; i++) {
+    const angle = i/segments*Math.PI*2, r = [.30,.49,.55,.49][i%4];
+    positions.push([Math.cos(angle)*r, Math.sin(angle)*r, i%2*.032]);
+    tones.push(i%4 === 2 ? 1 : .85);
+    indices.push(0,i+1,(i+1)%segments+1);
+  }
+  return plantGeometry(positions, indices, tones);
+}
+
+function plantGeometry(points, faces, light) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(points.flat(),3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(light.flatMap(tone => [tone,tone,tone]),3));
+  geometry.setIndex(faces);
+  geometry.computeVertexNormals();
+  return geometry;
 }

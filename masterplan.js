@@ -225,6 +225,9 @@ const mergeFields = {
 const drawingLayers = { river: 'River', guide: 'Main network', cells: 'Site and parcels', massing: 'Proposed massing', merges: 'Overhead merges', envelopes: 'Parent form outlines', routes: 'Traced routes', test: 'Tested walk', notes: 'Callouts' };
 const planNetworkColors = { high: ['#e8e6ed', '#bfb9c9'], moderate: ['#f0eef2', '#d5d0d9'], low: ['#fdfcfb', '#ded9da'] };
 const planParcelColors = { parcel: '#f5f3f0', landscape: '#eef1e8' };
+const planMassColor = '#e6e2e3', planMassEdge = '#ae9fa7';
+const planParkColors = { grass: planParcelColors.landscape, planting: '#dce6d6', tree: '#9caf93', relief: '#9aab8e',
+  frame: '#e8e5db', paving: '#f8f6f0', court: '#f2ece1', planterWall: '#d6d0c3', bench: '#a69078', table: '#a69078' };
 const planUnderpass = { fill: 'none', stroke: '#726578', 'stroke-width': .8, 'stroke-opacity': .34,
   'stroke-dasharray': '1 3', 'stroke-linecap': 'round', 'vector-effect': 'non-scaling-stroke' };
 const profileLabels = { resident: 'Resident', visitor: 'Visitor', event: 'Event crowd' };
@@ -2033,43 +2036,49 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   function draw() {
     if (journeysActive()) { drawJourneys(); return; }
     if (mode === 'drawing' && drawingTab === 'diagram') { drawPresentationPlan(); return; }
-    map.removeAttribute('data-drawing');
+    const masterplan = mode !== 'drawing';
+    clearPlan(masterplan ? 'masterplan' : null);
     const svgGroup = (name, attrs) => {
       if (!drawingLayer(name)) return null;
       const node = svg('g', { 'data-layer': name, ...attrs });
       map.append(node);
       return node;
     };
-    map.replaceChildren(svg('rect', { x: -10000, y: -10000, width: 20000, height: 20000, fill: '#fff' }));
     patternDefinitions(map, svg, state.appearance);
-    svgGroup('river')?.append(svg('path', { d: riverBase, fill: '#c6d7d9' }));
-    const guide = svgGroup('guide');
-    if (guide) for (const [d, tier] of networkBase) guide.append(svg('path', { d, fill: planPaint(state.appearance, 'paths', tier), 'fill-rule': 'evenodd' }));
-    const parcels = svgGroup('cells', { stroke: '#b4a8ac', 'stroke-width': '0.55', 'stroke-linejoin': 'round' });
-    if (parcels) {
-      for (const [id, d] of cellGraphics) {
-        const color = state.appearance.programs[cellUse(id)].color;
-        const active = selected === id && mode !== 'drawing';
-        parcels.append(svg('path', { d, fill: color, 'fill-rule': 'evenodd', 'fill-opacity': active ? '.92' : '.65',
-          stroke: active ? '#251629' : 'none', 'stroke-width': active ? 1.4 : 0, 'data-cell': id, 'data-program': cellUse(id) }));
+    const showMapped = drawingLayer('guide');
+    let network;
+    if (masterplan) {
+      if (drawingLayer('river')) appendPlanRiver(map);
+      if (drawingLayer('cells')) appendPlanParcels(map, true);
+      network = appendPlanNetwork(map, showMapped, drawingLayer('routes'), true);
+    } else {
+      svgGroup('river')?.append(svg('path', { d: riverBase, fill: '#c6d7d9' }));
+      const guide = svgGroup('guide');
+      if (guide) for (const [d, tier] of networkBase) guide.append(svg('path', { d, fill: planPaint(state.appearance, 'paths', tier), 'fill-rule': 'evenodd' }));
+      const parcels = svgGroup('cells', { 'stroke-linejoin': 'round' });
+      if (parcels) for (const [id, d] of cellGraphics) {
+        parcels.append(svg('path', { d, fill: state.appearance.programs[cellUse(id)].color, 'fill-rule': 'evenodd',
+          'fill-opacity': '.65', 'data-cell': id, 'data-program': cellUse(id) }));
       }
     }
-    const massing = svgGroup('massing', { stroke: '#483847', 'stroke-width': '.55' });
+    const parkColor = kind => masterplan ? planParkColors[kind] ?? parkPalette[kind] : parkPalette[kind];
+    const fillProgram = (id, fallback = planMassColor) => masterplan ? planProgramFill(id, fallback) : planPaint(state.appearance, 'programs', cellUse(id));
+    const massing = svgGroup('massing', { stroke: masterplan ? planMassEdge : '#483847', 'stroke-width': '.55' });
     if (massing) {
       const passageDrawings = svg('g', { 'pointer-events': 'none' });
       for (const [id, park] of displayedParks) {
-        massing.append(svg('path', { d: cellGraphics.get(id), fill: parkPalette.grass, 'fill-rule': 'evenodd',
-          stroke: selected === id && mode !== 'drawing' ? '#37264e' : park.joined ? 'none' : '#789360', 'stroke-width': selected === id && mode !== 'drawing' ? 1.5 : .55,
+        massing.append(svg('path', { d: cellGraphics.get(id), fill: parkColor('grass'), 'fill-rule': 'evenodd',
+          stroke: park.joined ? 'none' : masterplan ? '#cad5c5' : '#789360', 'stroke-width': .55,
           'data-cell': id, 'data-park': id }));
         if (park.contours.length) massing.append(svg('path', { d: park.contours.map(line => 'M' + line.map(point =>
-          point.map(value => value.toFixed(2)).join(',')).join('L')).join(''), fill: 'none', stroke: parkPalette.relief,
+          point.map(value => value.toFixed(2)).join(',')).join('L')).join(''), fill: 'none', stroke: parkColor('relief'),
           'stroke-width': .46, 'stroke-linecap': 'round', 'pointer-events': 'none', 'data-park-relief': id }));
         for (const { kind, rings } of park.finishes) massing.append(svg('path', { d: ringPath(rings),
-          fill: parkPalette[kind], 'fill-rule': 'evenodd', stroke: kind === 'step' ? '#aaa698' : 'none', 'stroke-width': .12,
+          fill: parkColor(kind), 'fill-rule': 'evenodd', stroke: kind === 'step' ? '#aaa698' : 'none', 'stroke-width': .12,
           'data-cell': id, 'data-park-surface': kind }));
         for (const item of park.features) {
           if (!parkLabels[item.kind]) continue;
-          const feature = svg('path', { d: ringPath([parkFeatureRing(item)]), fill: parkPalette[item.kind], stroke: '#69734f',
+          const feature = svg('path', { d: ringPath([parkFeatureRing(item)]), fill: parkColor(item.kind), stroke: masterplan ? '#809279' : '#69734f',
             'stroke-width': '.35', 'data-cell': id, 'data-park-feature': item.kind });
           feature.append(svg('title', {}, parkLabels[item.kind]));
           massing.append(feature);
@@ -2094,7 +2103,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         for (const bed of groundBeds) massing.append(svg('path', { d: massPath(bed), 'fill-rule': 'evenodd', fill: podiumGarden,
           stroke: '#56804e', 'stroke-width': .32, 'data-cell': id, 'data-podium-ground': id }));
         for (const slab of podiums) if (!slab.band || slab.openDeck) massing.append(svg('path', { d: massPath([slab.polygon, ...slab.holes]), 'fill-rule': 'evenodd',
-          fill: slab.openDeck ? podiumPaving : podiumTone(state.appearance.programs[cellUse(id)].color, slab.tier), 'stroke-linejoin': 'round', 'stroke-width': '.45',
+          fill: slab.openDeck ? podiumPaving : podiumTone(masterplan ? planMassColor : state.appearance.programs[cellUse(id)].color, slab.tier), 'stroke-linejoin': 'round', 'stroke-width': '.45',
           'data-cell': id, 'data-podium-tier': slab.tier, ...(slab.bearingBridge && { 'data-podium-bearing-bridge': id }) }));
         for (const terrace of terraces) if (!terrace.roof) drawTerrace(id, terrace);
         for (const { a, b, tier, program } of glazing) massing.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z,
@@ -2104,16 +2113,16 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           fill: podiumPaving, stroke: '#78614d', 'stroke-width': .25, 'data-podium-post': id, 'data-column-storeys': post.levels }));
         for (const bridge of bridges) {
           const span = svg('path', { d: massPath([bridge.polygon, ...bridge.holes]), 'fill-rule': 'evenodd',
-            fill: planPaint(state.appearance, 'programs', cellUse(id)), 'stroke-linejoin': 'round',
+            fill: fillProgram(id), 'stroke-linejoin': 'round',
             'data-cell': id, 'data-podium-bridge': id, 'data-bridge-floor': bridge.floor, 'data-bridge-top-floor': bridge.topFloor });
           span.append(svg('title', {}, `${bridge.width.toFixed(1)} m wide × ${bridge.height.toFixed(2)} m high · Floors ${bridge.floor}–${bridge.topFloor} above podium`));
           massing.append(span);
         }
       }
       function drawPodiumPassage(id, passage) {
-        if (!passage) return;
+        if (!passage || masterplan && tool !== 'network') return;
         for (const walk of [passage, passage.branch].filter(Boolean)) {
-          const line = svg('polyline', { points: outline(walk.points), fill: 'none', stroke: '#ffe8b9', 'stroke-width': walk === passage ? 1.2 : .85,
+          const line = svg('polyline', { points: outline(walk.points), fill: 'none', stroke: masterplan ? '#8e7d91' : '#ffe8b9', 'stroke-width': walk === passage ? 1.2 : .85,
             'stroke-dasharray': '2.5 1.4', 'stroke-linecap': 'round', 'pointer-events': 'none',
             [walk === passage ? 'data-podium-passage' : 'data-podium-branch']: id });
           line.append(svg('title', {}, passage.headroom.toFixed(1) + ' m clear beneath the podium'));
@@ -2133,14 +2142,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         drawPodium(id, platform);
         for (const form of forms) {
           const graphic = svg('path', { d: massPath([form.polygon, ...form.holes]), 'fill-rule': 'evenodd',
-            fill: civicPaint ?? planPaint(state.appearance, 'programs', cellUse(id)), 'stroke-linejoin': 'round', 'data-cell': id, 'data-mass': id,
+            fill: masterplan ? fillProgram(id) : civicPaint ?? fillProgram(id), 'stroke-linejoin': 'round', 'data-cell': id, 'data-mass': id,
             ...(form.block ? { 'data-block-faces': form.polygon.length + 2 } : {}),
             ...(civic && { 'data-amenity-type': civic.program }) });
           if (civic) graphic.append(svg('title', {}, amenityTypes[civic.program][0]));
           massing.append(graphic);
           for (const { shape } of form.terraceBands?.slice(1) ?? []) {
             massing.append(svg('path', { d: massPath([shape.polygon, ...shape.holes]), fill: 'none',
-              stroke: storeySlabTone(state.appearance.programs[cellUse(id)].color), 'stroke-width': .35,
+              stroke: masterplan ? planMassEdge : storeySlabTone(style.color), 'stroke-width': .35,
               'stroke-linejoin': 'round', 'pointer-events': 'none', 'data-massing-terrace': id }));
           }
         }
@@ -2158,17 +2167,20 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         const item = placementFor(id, config);
         drawPodium(id, item);
         const rings = item.podiumOutline.length ? item.podiumOutline : [item.polygon];
-        massing.append(svg('path', { d: massPath(rings), 'fill-rule': 'evenodd', fill: planPaint(state.appearance, 'programs', cellUse(id)),
-          stroke: item.fit ? '#531f4b' : '#a2292d', 'stroke-width': 1.3, 'data-cell': id }));
+        massing.append(svg('path', { d: massPath(rings), 'fill-rule': 'evenodd', fill: fillProgram(id),
+          stroke: item.fit ? (masterplan ? planMassEdge : '#531f4b') : '#a2292d', 'stroke-width': 1.3, 'data-cell': id }));
         if (item.plaza.length) massing.append(svg('polygon', { points: outline(item.plaza), fill: '#e4be7c', stroke: item.plazaFits ? '#8c683c' : '#a2292d', 'data-cell': id }));
         const target = item.node ?? item.pathEntry;
-        if (target && drawingLayer('routes')) massing.append(svg('line', { x1: item.entrance.x, y1: item.entrance.z, x2: target.x, y2: target.z, stroke: '#625047', 'stroke-width': 1.2, 'stroke-dasharray': '2 2' }));
+        if (target && drawingLayer('routes') && (!masterplan || tool === 'network')) {
+          massing.append(svg('line', { x1: item.entrance.x, y1: item.entrance.z, x2: target.x, y2: target.z, stroke: '#625047', 'stroke-width': 1.2, 'stroke-dasharray': '2 2' }));
+        }
         drawPodiumPassage(id, item.passage);
         massing.append(svg('circle', { cx: item.entrance.x, cy: item.entrance.z, r: 2.5, fill: '#fff9e8', stroke: '#6d3b4b' }));
-        massing.append(svg('text', { x: item.x, y: item.z, 'text-anchor': 'middle', 'font-family': 'sans-serif', 'font-size': 5.5, fill: 'white', stroke: 'none', 'pointer-events': 'none' }, item.label));
+        massing.append(svg('text', { x: item.x, y: item.z, 'text-anchor': 'middle', 'font-family': 'sans-serif', 'font-size': 5.5,
+          fill: masterplan ? '#53475a' : 'white', stroke: masterplan ? 'white' : 'none', 'paint-order': 'stroke', 'pointer-events': 'none' }, item.label));
       }
       if (passageDrawings.childElementCount) {
-        if (guide) {
+        if (showMapped) {
           const [x, y, width, height] = frames.site;
           const mask = svg('mask', { id: 'podium-network-junctions', maskUnits: 'userSpaceOnUse', x, y, width, height });
           mask.append(svg('rect', { x, y, width, height, fill: '#fff', stroke: 'none' }));
@@ -2181,17 +2193,18 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (casinoVisible()) {
         const study = svg('g', { 'pointer-events': 'none', 'aria-label': 'Temporary casino and cultural centre' });
         for (const [i, wing] of casino.wings.entries()) {
-          study.append(svg('path', { d: ringPath(wing.plan), fill: casinoColors.shell, 'fill-rule': 'evenodd',
-            stroke: '#735063', 'stroke-width': '.8', 'data-casino-wing': i === 0 ? 'casino' : 'cultural-centre' }));
-          for (const { kind, rings } of wing.details) study.append(svg('path', { d: ringPath(rings), fill: casinoColors[kind], 'fill-rule': 'evenodd',
-            stroke: casinoColors.edge, 'stroke-width': '.34', 'data-casino-roof': kind }));
-          for (const { role, rings } of wing.portals) study.append(svg('path', { d: ringPath(rings),
+          study.append(svg('path', { d: ringPath(wing.plan), fill: masterplan ? planMassColor : casinoColors.shell, 'fill-rule': 'evenodd',
+            stroke: masterplan ? planMassEdge : '#735063', 'stroke-width': '.8', 'data-casino-wing': i === 0 ? 'casino' : 'cultural-centre' }));
+          for (const { kind, rings } of wing.details) study.append(svg('path', { d: ringPath(rings),
+            fill: masterplan ? (kind === 'garden' ? parkColor('planting') : '#f3eff0') : casinoColors[kind], 'fill-rule': 'evenodd',
+            stroke: masterplan ? planMassEdge : casinoColors.edge, 'stroke-width': '.34', 'data-casino-roof': kind }));
+          if (!masterplan || tool === 'network') for (const { role, rings } of wing.portals) study.append(svg('path', { d: ringPath(rings),
             fill: planPaint(state.appearance, 'paths', pathRoles[role]), 'fill-opacity': '.48', 'fill-rule': 'evenodd',
             stroke: '#66465c', 'stroke-dasharray': '1.6 1.2', 'stroke-width': '.65' }));
         }
-        study.append(svg('path', { d: ringPath(casino.bridgePlan), fill: casinoColors.shell, stroke: '#735063',
+        study.append(svg('path', { d: ringPath(casino.bridgePlan), fill: masterplan ? planMassColor : casinoColors.shell, stroke: masterplan ? planMassEdge : '#735063',
           'stroke-width': '.75', 'data-casino-upper': '' }));
-        study.append(svg('polyline', { points: outline(casino.lower), fill: 'none', stroke: '#66465c',
+        if (!masterplan || tool === 'network') study.append(svg('polyline', { points: outline(casino.lower), fill: 'none', stroke: '#66465c',
           'stroke-width': '.88', 'stroke-dasharray': '2.4 1.4', 'data-casino-lower': '' }));
         massing.append(study);
       }
@@ -2200,7 +2213,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (overhead) for (const span of spans) {
       if (span.error) continue;
       overhead.append(svg('path', {
-        d: massPath([span.polygon]), fill: planPaint(state.appearance, 'programs', cellUse(span.config.a)), 'fill-opacity': '.42',
+        d: massPath([span.polygon]), fill: fillProgram(span.config.a), 'fill-opacity': masterplan ? '.65' : '.42',
         stroke: '#4b2c4a', 'stroke-width': 1.15, 'stroke-dasharray': '3 2', 'data-overpath': span.config.a,
       }));
     }
@@ -2230,13 +2243,27 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       for (const { a, b, tier, index } of graph.guides) {
         if (!graph.grounds[tier].visible) continue;
         const style = tiers[tier];
+        if (masterplan) {
+          const active = tool === 'network' && edgeSelection === index;
+          if (active) {
+            const ground = graph.grounds[tier];
+            const height = (x, z) => groundLevel(ground, x, z, sample) + .35;
+            const points = [[a.x,height(a.x,a.z),a.z],[b.x,height(b.x,b.z),b.z]];
+            const { visible, hidden } = network.trace(points, 'route-' + index);
+            if (visible) routes.append(planPath(visible, 'none', '#605273', 1.4));
+            if (hidden) routes.append(svg('path', { d: hidden, ...planUnderpass, stroke: '#605273' }));
+          }
+          if (tool === 'network') routes.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z, stroke: 'transparent',
+            'stroke-width': Math.max(7, graph.grounds[tier].width), 'pointer-events': 'stroke', 'data-edge': index }));
+          continue;
+        }
         routes.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z, stroke: planPaint(state.appearance, 'paths', tier),
           'stroke-width': graph.grounds[tier].width, 'stroke-opacity': '.22', 'pointer-events': 'none' }));
         routes.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z, stroke: edgeSelection === index && mode === 'development' ? '#291524' : style.color,
           'stroke-width': edgeSelection === index && mode === 'development' ? style.width + 1.5 : style.width,
           'stroke-dasharray': style.dash ?? 'none', 'data-edge': index }));
       }
-      for (const connection of graph.connections.filter(link => !link.automatic)) {
+      if (!masterplan || tool === 'network') for (const connection of graph.connections.filter(link => !link.automatic)) {
         const { a, b, kind, valid, run } = connection;
         if (!graph.grounds[a.tier].visible || !graph.grounds[b.tier].visible) continue;
         const stroke = valid ? '#372032' : '#bc3030';
@@ -2251,7 +2278,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('test-result').textContent = result?.message ?? 'Trace connected paths to compare walks.';
     if (result?.points) {
       const test = svgGroup('test');
-      test?.append(svg('polyline', { points: outline(result.points), fill: 'none', stroke: '#dc951c', 'stroke-width': 3.4, 'stroke-linejoin': 'round', 'stroke-dasharray': '4 2' }));
+      if (network) {
+        const path = network.trace(result.points.map(({ x, y, z }) => [x, y, z]));
+        if (path.visible) test?.append(planPath(path.visible, 'none', '#a4702e', 1.7));
+        if (path.hidden) test?.append(svg('path', { d: path.hidden, ...planUnderpass, stroke: '#a4702e' }));
+      } else test?.append(svg('polyline', { points: outline(result.points), fill: 'none', stroke: '#dc951c', 'stroke-width': 3.4, 'stroke-linejoin': 'round', 'stroke-dasharray': '4 2' }));
       for (const stop of result.stops) test?.append(svg('circle', { cx: stop.x, cy: stop.z, r: 4.6, fill: 'none', stroke: '#944320',
         'stroke-width': 1.4, 'data-walk-stop': stop.node, 'pointer-events': 'none' }));
     }
@@ -2274,6 +2305,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     const notes = svgGroup('notes', { 'font-family': 'sans-serif', stroke: '#fbf5ed', 'paint-order': 'stroke' });
     if (notes) appendPlanNotes(notes);
+    if (masterplan && selected && cellGraphics.has(selected)) {
+      const mark = planPath(cellGraphics.get(selected), 'none', '#69547e', 1.8);
+      mark.setAttribute('pointer-events', 'none');
+      mark.setAttribute('data-parcel-selection', selected);
+      map.append(mark);
+    }
     if (mode === 'building') drawBuildingSite();
     if (physicalActive()) drawPhysicalCrop();
   }
@@ -2464,6 +2501,34 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   let planContext, mappedPlan, tracedPlan;
   const emptyPlan = networkPlan([]);
 
+  function planProgramFill(id, fallback) {
+    const use = cellUse(id), style = state.appearance.programs[use];
+    return style.color.toLowerCase() === parcelUses[use][1] && style.texture === 'solid'
+      ? fallback : planPaint(state.appearance, 'programs', use);
+  }
+
+  function appendPlanRiver(base) {
+    base.append(svg('path', { d: riverBase, fill: '#e5eff0', 'data-layer': 'river' }));
+  }
+
+  function appendPlanParcels(base, editable = false) {
+    planContext ??= meshDrawing(model.objects.filter(object => object.group === 'context'));
+    const parcels = svg('g', { 'data-layer': 'cells' });
+    parcels.append(svg('path', { d: planContext, fill: '#edebed', 'data-plan-context': '' }));
+    for (const [id, d] of cellGraphics) {
+      const tone = displayedParks.has(id) || cellUse(id) === 'public' ? planParcelColors.landscape : planParcelColors.parcel;
+      const fill = editable ? planProgramFill(id, tone) : tone;
+      const parcel = planPath(d, fill, '#dfdad7');
+      if (editable) {
+        parcel.setAttribute('data-cell', id);
+        parcel.setAttribute('data-program', cellUse(id));
+        if (fill !== tone) parcel.setAttribute('fill-opacity', '.24');
+      }
+      parcels.append(parcel);
+    }
+    base.append(parcels);
+  }
+
   function appendPlanNotes(notes) {
     for (const item of state.notes) {
       notes.append(svg('path', { d: 'M' + XY(item) + 'l7 -8h4', stroke: '#5b3b51', fill: 'none', 'stroke-width': 1 }));
@@ -2502,14 +2567,17 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     return plan;
   }
 
-  function appendPlanNetwork(base, showMapped, showTraced) {
+  function appendPlanNetwork(base, showMapped, showTraced, editable = false) {
     const plan = presentationNetwork(showMapped, showTraced);
     const network = svg('g', { 'data-layer': 'guide' });
     const hidden = svg('g', { 'data-layer': 'underpasses' });
     const defs = svg('defs');
     const [x, y, width, height] = frames.site;
     for (const { key, tier, outline, mask, underpasses, authored } of plan.layers) {
-      const deck = planPath(outline, ...planNetworkColors[tier]);
+      const [tone, edge] = planNetworkColors[tier];
+      const style = state.appearance.paths[tier];
+      const custom = editable && (style.color.toLowerCase() !== defaultPathStyles[tier].color || style.texture !== 'solid');
+      const deck = planPath(outline, custom ? planPaint(state.appearance, 'paths', tier) : tone, edge);
       deck.setAttribute(authored ? 'data-presentation-route' : 'data-plan-network', tier);
       if (mask) {
         const id = 'plan-deck-' + key;
@@ -2527,24 +2595,17 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   function appendPlanBase(base, presentation = false) {
     const show = name => !presentation || drawingLayer(name);
-    if (show('river')) base.append(svg('path', { d: riverBase, fill: '#e5eff0', 'data-layer': 'river' }));
-    if (show('cells')) {
-      planContext ??= meshDrawing(model.objects.filter(object => object.group === 'context'));
-      const parcels = svg('g', { 'data-layer': 'cells' });
-      parcels.append(svg('path', { d: planContext, fill: '#edebed' }));
-      for (const [id, d] of cellGraphics) parcels.append(planPath(d,
-        displayedParks.has(id) || cellUse(id) === 'public' ? planParcelColors.landscape : planParcelColors.parcel, '#dfdad7'));
-      base.append(parcels);
-    }
+    if (show('river')) appendPlanRiver(base);
+    if (show('cells')) appendPlanParcels(base);
     const plan = appendPlanNetwork(base, show('guide'), presentation && show('routes'));
     if (!show('massing')) return plan;
     const massing = svg('g', { 'data-layer': 'massing' });
     for (const [id, forms] of displayed) {
-      for (const piece of forms) massing.append(planPath(massPath([piece.polygon, ...piece.holes]), '#e6e2e3', '#ae9fa7', .85));
+      for (const piece of forms) massing.append(planPath(massPath([piece.polygon, ...piece.holes]), planMassColor, planMassEdge, .85));
       for (const part of massingCache.get(id).amenity?.solids ?? []) {
-          if (part.kind.startsWith('splash')) {
-            massing.append(planPath(massPath([part.polygon, ...part.holes]), amenityFinishes[part.kind][0], 'none'));
-          } else if (['paving', 'canopy', 'water'].includes(part.kind)) {
+        if (part.kind.startsWith('splash')) {
+          massing.append(planPath(massPath([part.polygon, ...part.holes]), amenityFinishes[part.kind][0]));
+        } else if (['paving', 'canopy', 'water'].includes(part.kind)) {
           massing.append(planPath(massPath([part.polygon, ...part.holes]), part.kind === 'water' ? '#dcebec' : '#e9e5df', '#bdb6b3'));
         }
       }
@@ -2562,7 +2623,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   }
 
   function clearPlan(drawing) {
-    map.setAttribute('data-drawing', drawing);
+    if (drawing) map.setAttribute('data-drawing', drawing);
+    else map.removeAttribute('data-drawing');
     map.replaceChildren(svg('rect', { x: -10000, y: -10000, width: 20000, height: 20000, fill: '#fff' }));
   }
 
