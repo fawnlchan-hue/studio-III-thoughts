@@ -235,6 +235,12 @@ const planNetworkColors = Object.fromEntries(Object.entries(networkMaterials).ma
   return [tier, ['#' + color.getHexString(), '#' + edge.getHexString()]];
 }));
 const planParcelColors = { parcel: '#f5f3f0', landscape: '#eef1e8' };
+const planPrograms = {
+  residential: { label: 'Residential', fill: '#b0b8e9', highlight: '#9ca8f6' },
+  commercial: { label: 'Commercial', fill: '#afa7cd', highlight: '#aa98f5' },
+  public: { label: 'Green Space', fill: '#a5b7ae', highlight: '#8aaf9c' },
+  amenities: { label: 'Public Amenities', fill: '#99bdbc', highlight: '#84adac' },
+};
 const planMassColor = '#e6e2e3', planMassEdge = '#ae9fa7';
 const planParkColors = { grass: planParcelColors.landscape, planting: '#dce6d6', tree: '#9caf93', relief: '#9aab8e',
   frame: '#e8e5db', paving: '#f8f6f0', court: '#f2ece1', planterWall: '#d6d0c3', bench: '#a69078', table: '#a69078' };
@@ -935,14 +941,30 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   options($('appearance-texture'), Object.entries(textures));
   options($('cell-use'), programItems);
   options($('rule-scope'), [['site', 'Entire site'], ...programItems]);
-  for (const [id, [label, color]] of Object.entries(parcelUses)) {
-    const swatch = document.createElement('span');
-    swatch.className = 'swatch';
-    swatch.style.setProperty('--swatch', color);
-    const item = document.createElement('li');
-    item.append(swatch, label);
-    item.dataset.program = id;
-    $('plan-legend').append(item);
+  let highlightedPlanProgram = '';
+  const programButtons = [];
+  for (const legend of [$('plan-legend'), $('diagram-program-legend')]) {
+    for (const [id, { label, fill, highlight }] of Object.entries(planPrograms)) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.planProgram = id;
+      button.setAttribute('aria-pressed', 'false');
+      button.style.setProperty('--program-fill', fill);
+      button.style.setProperty('--program-highlight', highlight);
+      const swatch = document.createElement('span');
+      swatch.className = 'program-highlight-swatch';
+      swatch.setAttribute('aria-hidden', 'true');
+      button.append(label, swatch);
+      button.addEventListener('click', () => {
+        highlightedPlanProgram = highlightedPlanProgram === id ? '' : id;
+        for (const control of programButtons) control.setAttribute('aria-pressed', String(control.dataset.planProgram === highlightedPlanProgram));
+        for (const parcel of map.querySelectorAll('[data-plan-parcel-program]')) paintPlanParcel(parcel);
+      });
+      const item = document.createElement('li');
+      item.append(button);
+      legend.append(item);
+      programButtons.push(button);
+    }
   }
   for (const [id, label] of Object.entries(parkLabels)) {
     const swatch = document.createElement('span');
@@ -2102,7 +2124,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     let network;
     if (masterplan) {
       if (drawingLayer('river')) appendPlanRiver(map);
-      if (drawingLayer('cells')) appendPlanParcels(map, true);
+      if (drawingLayer('cells')) appendPlanParcels(map, { editable: true });
       network = appendPlanNetwork(map, showMapped, drawingLayer('routes'), true);
     } else {
       svgGroup('river')?.append(svg('path', { d: riverBase, fill: '#c6d7d9' }));
@@ -2120,9 +2142,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (massing) {
       const passageDrawings = svg('g', { 'pointer-events': 'none' });
       for (const [id, park] of displayedParks) {
-        massing.append(svg('path', { d: cellGraphics.get(id), fill: parkColor('grass'), 'fill-rule': 'evenodd',
+        const parkBase = svg('path', { d: cellGraphics.get(id), fill: parkColor('grass'), 'fill-rule': 'evenodd',
           stroke: park.joined ? 'none' : masterplan ? '#cad5c5' : '#789360', 'stroke-width': .55,
-          'data-cell': id, 'data-park': id }));
+          'data-cell': id, 'data-park': id });
+        if (masterplan && drawingLayer('cells')) {
+          parkBase.dataset.planParcelProgram = cellUse(id);
+          paintPlanParcel(parkBase);
+        }
+        massing.append(parkBase);
         if (park.contours.length) massing.append(svg('path', { d: park.contours.map(line => 'M' + line.map(point =>
           point.map(value => value.toFixed(2)).join(',')).join('L')).join(''), fill: 'none', stroke: parkColor('relief'),
           'stroke-width': .46, 'stroke-linecap': 'round', 'pointer-events': 'none', 'data-park-relief': id }));
@@ -2568,18 +2595,29 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     base.append(svg('path', { d: riverBase, fill: '#e5eff0', 'data-layer': 'river' }));
   }
 
-  function appendPlanParcels(base, editable = false) {
+  function paintPlanParcel(parcel) {
+    const use = parcel.dataset.planParcelProgram;
+    const active = highlightedPlanProgram ? use === highlightedPlanProgram : parcel.dataset.cell === selected;
+    const colors = planPrograms[use];
+    const fill = (active ? colors?.highlight : colors?.fill) ?? planParcelColors.parcel;
+    parcel.setAttribute('fill', fill);
+  }
+
+  function appendPlanParcels(base, { editable = false, programColors = editable } = {}) {
     planContext ??= meshDrawing(model.objects.filter(object => object.group === 'context'));
     const parcels = svg('g', { 'data-layer': 'cells' });
     parcels.append(svg('path', { d: planContext, fill: '#edebed', 'data-plan-context': '' }));
     for (const [id, d] of cellGraphics) {
-      const tone = displayedParks.has(id) || cellUse(id) === 'public' ? planParcelColors.landscape : planParcelColors.parcel;
-      const fill = editable ? planProgramFill(id, tone) : tone;
-      const parcel = planPath(d, fill, '#dfdad7');
+      const use = cellUse(id);
+      const tone = displayedParks.has(id) || use === 'public' ? planParcelColors.landscape : planParcelColors.parcel;
+      const parcel = planPath(d, tone, '#dfdad7');
       if (editable) {
         parcel.setAttribute('data-cell', id);
-        parcel.setAttribute('data-program', cellUse(id));
-        if (fill !== tone) parcel.setAttribute('fill-opacity', '.24');
+        parcel.setAttribute('data-program', use);
+      }
+      if (programColors) {
+        parcel.dataset.planParcelProgram = use;
+        paintPlanParcel(parcel);
       }
       parcels.append(parcel);
     }
@@ -2653,7 +2691,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   function appendPlanBase(base, presentation = false) {
     const show = name => !presentation || drawingLayer(name);
     if (show('river')) appendPlanRiver(base);
-    if (show('cells')) appendPlanParcels(base);
+    if (show('cells')) appendPlanParcels(base, { programColors: presentation });
     const plan = appendPlanNetwork(base, show('guide'), presentation && show('routes'));
     if (!show('massing')) return plan;
     const massing = svg('g', { 'data-layer': 'massing' });
@@ -5186,12 +5224,16 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       sheet.append(svg('line', { x1: legendX, y1: legendY - 5, x2: legendX + 24, y2: legendY - 5, ...planUnderpass }));
       sheet.append(svg('text', { x: legendX + 31, y: legendY, 'font-size': 13, 'font-family': 'sans-serif', fill: '#37283a' }, 'Underpass'));
     }
-    if (state.drawing.layers.cells) {
+    if (plan.querySelector('[data-plan-parcel-program]')) {
       let left = pad;
-      for (const [label, color] of [['Parcels', planParcelColors.parcel], ['Public landscape', planParcelColors.landscape]]) {
-        sheet.append(svg('rect', { x: left, y: legendY + 12, width: 10, height: 10, fill: color, stroke: '#dfdad7', 'stroke-width': .85 }));
-        sheet.append(svg('text', { x: left + 15, y: legendY + 22, 'font-size': 12, 'font-family': 'sans-serif', fill: '#37283a' }, label));
-        left += label.length * 6.7 + 32;
+      for (const [program, { label, fill, highlight }] of Object.entries(planPrograms)) {
+        const item = svg('g', { 'data-program-legend': program });
+        item.append(svg('rect', { x: left, y: legendY + 12, width: 25, height: 10, rx: 5, fill }),
+          svg('circle', { cx: left + 20, cy: legendY + 17, r: 5, fill: highlight }),
+          svg('text', { x: left + 31, y: legendY + 22, 'font-size': 12, 'font-family': 'sans-serif', fill: '#37283a',
+            'font-weight': highlightedPlanProgram === program ? 700 : 400 }, label));
+        sheet.append(item);
+        left += label.length * 6.7 + 50;
       }
     }
     const bar = w >= 480 ? 100 : w >= 180 ? 50 : w >= 70 ? 20 : 5;

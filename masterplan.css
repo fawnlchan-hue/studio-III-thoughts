@@ -139,8 +139,19 @@
 #sun-result { min-height:2.5em; font-weight:600; }
 .legend-panel { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 10px; }
 .legend-panel h2 { font: 650 .875rem system-ui, sans-serif; }
-#plan-legend { display: flex; flex-wrap: wrap; list-style: none; padding: 0; margin: 9px 0 0; gap: 7px 13px; }
-#plan-legend li { display: flex; align-items: center; gap: 6px; font-size: .8125rem; }
+.plan-workspace:not(:has(#plan-stage:not([hidden]) #map [data-plan-parcel-program])) .program-legend-panel { display:none; }
+.program-legend { display:grid; gap:6px; list-style:none; padding:0; margin:8px 0 0; }
+.program-legend button {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  width:100%; min-height:36px; padding:1px 1px 1px 13px; border:1px solid transparent; border-radius:999px;
+  background:var(--program-fill); color:#172137; text-align:left; font-weight:650;
+}
+.program-highlight-swatch {
+  display:grid; place-items:center; flex:0 0 32px; height:32px;
+  border-radius:50%; background:var(--program-highlight);
+}
+.program-legend button[aria-pressed="true"] { border-color:#344266; color:#172137; background:var(--program-fill); }
+.program-legend button[aria-pressed="true"] .program-highlight-swatch::after { content:'✓'; }
 #park-legend-items { display:flex; flex-wrap:wrap; list-style:none; padding:0; gap:6px 12px; font-size:.8125rem; }
 #park-legend-items li { display:flex; align-items:center; gap:5px; }
 #route-options, #walk-comparison { overflow-x: auto; }

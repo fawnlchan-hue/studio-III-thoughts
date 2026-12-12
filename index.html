@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mega Fawna's Studio III | West Village</title>
-<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=saved-view-camera"><link rel="stylesheet" href="./brand.css?v=white-blue">
+<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=parcel-program-colours"><link rel="stylesheet" href="./brand.css?v=white-blue">
 </head>
 <body>
 <header class="masthead">
@@ -350,7 +350,7 @@
           <p class="hint">Pedestrian profiles weight the route hierarchy differently. Walk lengths follow the paths and transfers in 3D.</p>
         </details>
       </div>
-      <section class="legend-panel"><h2>Parcel programs</h2><ul id="plan-legend"></ul></section>
+      <section class="legend-panel program-legend-panel"><h2>Parcel programs</h2><ul id="plan-legend" class="program-legend"></ul></section>
       <details id="park-legend" hidden><summary>Landscaping</summary><ul id="park-legend-items"></ul></details>
     </aside>
     <aside id="draw-tools" class="plan-tools" aria-label="Drawing tools" hidden>
@@ -424,6 +424,9 @@
       </section>
       <div id="diagram-controls">
       <h2>Presentation plan</h2><div id="drawing-layers"></div>
+      <section class="legend-panel program-legend-panel">
+        <h2>Parcel programs</h2><ul id="diagram-program-legend" class="program-legend"></ul>
+      </section>
       <label for="sheet-title">Drawing title</label><input id="sheet-title" type="text" maxlength="90">
       <label for="note">Callout text</label><input id="note" type="text" maxlength="90">
       <div class="actions"><button id="add-note" aria-pressed="false">Place callout</button><button id="undo-note">Undo callout</button></div>
