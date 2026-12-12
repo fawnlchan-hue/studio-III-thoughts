@@ -2755,6 +2755,8 @@ function joinSlabPlates(plates, limits) {
     return joined.flatMap(part => {
       const paths = ringsOf(part);
       const contributors = level.filter(plate => areaOf(intersection(plate.paths, paths).flatMap(ringsOf)) > 0);
+      // Integer clipping can leave a sliver with no measurable overlap with any source plate.
+      if (!contributors.length) return [];
       if (contributors.length === 1) return [{ ...contributors[0], paths }];
 
       // Fill shallow recesses only where two slab edges come together.
