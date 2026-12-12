@@ -157,20 +157,6 @@ function terrainGrid([x, z, width, depth], ground, nx = terrainIntervals(width, 
 
 const terrainIntervals = (length, ground) => ground ? Math.max(1, Math.min(96, Math.ceil(length / 2.5))) : 1;
 
-export function smoothPrintTerrain(sample, scale, fallback) {
-  const radius = Math.max(6, scale * .006);
-  return (x, z) => {
-    let elevation = 0, total = 0;
-    for (const [u, w] of [[-1, 1], [0, 2], [1, 1]]) for (const [v, weight] of [[-1, 1], [0, 2], [1, 1]]) {
-      const y = sample(x + u * radius, z + v * radius);
-      if (!Number.isFinite(y)) continue;
-      elevation += y * w * weight;
-      total += w * weight;
-    }
-    return total ? elevation / total : fallback;
-  };
-}
-
 export function prepareTerrainTiles(crop, ground, columns, rows) {
   const across = Math.ceil(terrainIntervals(crop[2], ground) / columns);
   const down = Math.ceil(terrainIntervals(crop[3], ground) / rows);
@@ -273,8 +259,9 @@ export function parcelPlacementSvg(parcels, crop, settings) {
   const labels = [], paths = [];
   for (const { label, parcel } of parcels) {
     if (resolvedPrintDetail(settings, parcel.id) === 'omit') continue;
-    const footprints = [...parcel.forms, ...parcel.podiums].flatMap(shape =>
-      [shape.polygon, ...shape.holes].map(ring => ring.map(point => contourPoint(point.x, point.z))));
+    const footprints = parcel.baseRings?.map(ring => ring.map(([x, z]) => contourPoint(x, z)))
+      ?? [...parcel.forms, ...parcel.podiums].flatMap(shape =>
+        [shape.polygon, ...shape.holes].map(ring => ring.map(point => contourPoint(point.x, point.z))));
     const pieces = contourBoolean(footprints, boundary, Clipper.ClipType.ctIntersection)
       .sort((a, b) => contourArea(b) - contourArea(a));
     if (!pieces.length) continue;
@@ -385,7 +372,9 @@ function printableProfiles(parcel, boundary, settings) {
   const factor = 1000 / settings.scale;
   const tolerance = ({ detailed: .04, simplified: .24, block: .52 })[detail] / factor;
   const feature = ({ detailed: .5, simplified: .8, block: 1 })[detail] / factor;
-  const forms = parcel.forms.flatMap(form => detail === 'block' ? [form] : form.terraceBands?.map(band => band.shape) ?? [form]);
+  const forms = parcel.forms.flatMap(form => detail === 'block'
+    ? [form, ...(form.podiumExtension ? [form.terraceBands[0].shape] : [])]
+    : form.terraceBands?.map(band => band.shape) ?? [form]);
   if (!forms.length && !parcel.podiums.length) return [];
   const base = Math.min(...forms.map(form => form.y), ...parcel.podiums.map(slab => slab.y));
   const rooted = [...forms, ...parcel.podiums];
@@ -421,9 +410,12 @@ function printableProfiles(parcel, boundary, settings) {
     const paths = fit(slab.paths.map(ring => ring.map(({ X, Y }) => contourPoint(X / 1000, Y / 1000))), true);
     if (paths.length) bands.push({ bottom: slab.top - slab.depth, top: slab.top, paths });
   }
-  const snap = elevation => Math.round((elevation - base) * contourScale) / contourScale;
+  const baseDepth = parcel.printBase?.length ? settings.base / factor : 0;
+  const snap = elevation => Math.round((elevation - base + baseDepth) * contourScale) / contourScale;
   const pieces = bands.map(band => ({ bottom: snap(band.bottom), top: snap(band.top), paths: band.paths }))
-    .filter(band => band.bottom >= 0 && band.top > band.bottom);
+    .map(band => ({ ...band, bottom: Math.max(0, band.bottom) })).filter(band => band.top > band.bottom);
+  if (baseDepth) pieces.push({ bottom: 0, top: snap(base),
+    paths: parcel.printBase.flatMap(rings => rings.map(ring => ring.map(({x,z}) => contourPoint(x,z)))) });
   const levels = [...new Set(pieces.flatMap(piece => [piece.bottom, piece.top]))].sort((a, b) => a - b);
   const result = [];
   let below = [];
@@ -644,9 +636,15 @@ export async function prepareMassingLayer(parcels, crop, settings) {
   let repairedParcels = 0;
   const exact = parcel => resolvedPrintDetail(settings, parcel.id) === 'detailed'
     || resolvedPrintDetail(settings, parcel.id) === 'simplified' && parcel.podiums.some(shape => shape.lifted);
-  const builder = parcels.some(exact) ? await import('./print-solids.mjs') : null;
+  const builder = parcels.some(parcel => exact(parcel) || parcel.baseRings?.length) ? await import('./print-solids.mjs') : null;
   const engine = await builder?.printSolidEngine();
-  const triangles = parcels.flatMap(parcel => {
+  const triangles = parcels.flatMap(original => {
+    if (resolvedPrintDetail(settings, original.id) === 'omit') return [];
+    const base = original.baseRings?.map(ring => ring.map(([x,z]) => contourPoint(x,z)));
+    const printBase = base?.length ? contourBoolean(base, boundary, Clipper.ClipType.ctIntersection)
+      .map(part => contourRings(part).map(ring => ring.map(({X,Y}) => ({x:X/contourScale,z:Y/contourScale})))) : [];
+    if (base?.length && !printBase.length) return [];
+    const parcel = { ...original, printBase };
     if (exact(parcel)) {
       for (const rooted of [false, true]) {
         const smooth = builder.detailedParcelTriangles(engine, parcel, crop, settings, rooted);
@@ -658,6 +656,15 @@ export async function prepareMassingLayer(parcels, crop, settings) {
     const mesh = profileTriangles(profiles);
     if (closedPrintShell(mesh)) return mesh;
     if (!exact(parcel)) repairedParcels++;
+    if (printBase.length) {
+      // The standard envelope may fail to weld at short edges. Extrude the same exact contours.
+      const forms = profiles.flatMap(({ bottom, top, paths }) => contourBoolean(paths).map(part => {
+        const [polygon,...holes] = contourRings(part).map(ring=>ring.map(({X,Y})=>({ x:X/contourScale,z:Y/contourScale })));
+        return { polygon, holes, y:bottom, height:top-bottom };
+      }));
+      const solid = builder.detailedParcelTriangles(engine, { forms, podiums:[] }, crop, settings);
+      if (solid?.length && closedPrintShell(solid)) return solid;
+    }
     return solidPrintGrid(profiles, settings);
   });
   const low = [Infinity, 0, Infinity], high = [-Infinity, 0, -Infinity];

@@ -238,18 +238,23 @@ export function generatePark(cell, config, seed, terrain, context, group = lands
   features.push(...planters.features);
   finishes.push(...planters.finishes);
   const treeSpacing = 9 - config.parkDensity * .038;
-  const localBounds = cell.rings[0].map(group.axis.local);
-  const us = localBounds.map(p => p[0]), vs = localBounds.map(p => p[1]);
-  for (let u = Math.ceil(Math.min(...us) / treeSpacing) * treeSpacing; u < Math.max(...us); u += treeSpacing) {
-    for (let v = Math.ceil(Math.min(...vs) / treeSpacing) * treeSpacing; v < Math.max(...vs); v += treeSpacing) {
-      const [x, z] = group.axis.world(u + (random() - .5) * 1.4, v + (random() - .5) * 1.4);
-      const radius = 1.5 + .55 * random();
-      if (!circle(x, z, radius).every(point => contains(plantedPaths, point))) continue;
-      const base = elevation(x, z);
-      if (context.decksAt(x, z).some(deck => deck.bottom < base + radius * 2.9 && deck.y > base)) continue;
-      features.push({ kind: 'tree', x, z, radius, turn: 0 });
-    }
+  const [left, near, right, far] = cell.box;
+  const grove = () => ({ x:left+random()*(right-left), z:near+random()*(far-near) });
+  const clusters = Array.from({length:12},grove).filter(({x,z})=>contains(plantedPaths,[x,z])).slice(0,5);
+  const trees = [];
+  const count = Math.ceil(beds.reduce((sum, bed)=>sum+areaOf(bed),0)/treeSpacing**2);
+  for (let attempt=0; attempt<count*34 && trees.length<count; attempt++) {
+    const anchor = clusters.length && attempt%3 !== 0 ? clusters[attempt%clusters.length] : null;
+    const angle = random()*2*Math.PI, distance = Math.sqrt(random())*treeSpacing*1.55;
+    const {x,z} = anchor ? { x:anchor.x+Math.cos(angle)*distance, z:anchor.z+Math.sin(angle)*distance } : grove();
+    const radius = 1.35+.81*random();
+    if (trees.some(other=>Math.hypot(other.x-x,other.z-z) < other.radius+radius+treeSpacing*.26)) continue;
+    if (!circle(x,z,radius).every(point=>contains(plantedPaths,point))) continue;
+    const base = elevation(x,z);
+    if (context.decksAt(x,z).some(deck=>deck.bottom < base+radius*2.9 && deck.y > base)) continue;
+    trees.push({ kind:'tree', x,z,radius,turn:angle });
   }
+  features.push(...trees);
   return { id: cell.id, cell, group: group.key, joined: group.count > 1, surface: terrain.surface,
     contours: reliefContours(terrain, elevation), elevation, features, finishes, structures, steps,
     walk: walk.filter(point => cell.inCell(point.x, point.z)) };

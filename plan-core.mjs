@@ -216,7 +216,7 @@ export const podiumStoreyHeight = values => Math.min(3.5, Math.max(3, values.pod
 export const podiumGroundStoreyHeight = values => Number.isFinite(values.podiumGroundHeight)
   ? Math.min(maxPodiumGroundHeight, Math.max(minPodiumGroundHeight, values.podiumGroundHeight))
   : podiumStoreyHeight(values);
-export const hasPodiumShell = use => use === 'residential' || use === 'commercial';
+export const hasPodiumShell = use => Object.hasOwn(parcelUses, use);
 export function podiumTotalHeight(values) {
   const storey = podiumStoreyHeight(values);
   const ground = hasPodiumShell(values.use) ? podiumGroundStoreyHeight(values) : storey;

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { buildingMaterialColors, parseBuildingObj, readMaterialColors } from './building-obj.mjs';
 import { cameraFocalLength, createViewport, focalLengthRange, groups, terrainColor } from './model-view.mjs';
 import { smoothMassingGeometry } from './massing-smooth.mjs';
-import { amenityProgramFor, blockFaces, buildCells, buildingPodium, generateMassing, layeredPodium, projectedFootprint, pathOracle,
+import { amenityProgramFor, blockFaces, buildCells, buildingPodium, footprintComponents, generateMassing, layeredPodium, projectedFootprint, pathOracle,
   mergeAcrossPath, mergeDefaults, parcelSlabs, splashParkParcel, consolidateParcels, civicPlazaParcel } from './cell-massing.mjs';
 import { amenityFinishes, amenityMassColors } from './amenities.mjs';
 import { createSplashActivity } from './people.mjs';
@@ -18,7 +18,7 @@ import { areaCirculation, focusPlanBounds, journeyBoard, perspectiveMoment, rive
 import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
 import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
 import { parcelPlacementSvg, physicalDimensions, physicalSettings, physicalStl, prepareMassingLayer, preparePhysicalModel,
-  printDetailLevels, resolvedPrintDetail, smoothPrintTerrain, terrainCutSvg } from './physical-model.mjs';
+  printDetailLevels, resolvedPrintDetail, terrainCutSvg } from './physical-model.mjs';
 import { buildPrintKit } from './print-kit.mjs';
 import { calgaryInstant, calgaryLabel, openSolarWorker, solarPosition, solarSettings } from './solar-study.mjs';
 import {
@@ -91,7 +91,7 @@ const slabSizeFields = program => ({
   [program + 'SlabBias']: ['Projection asymmetry', 0, 100, 5, '%'],
 });
 const roofTerraceField = name => name === 'residentialTerraceSide' || name === 'residentialTerraceUse';
-const residentialSlabField = name => name === 'residentialStorey' || roofTerraceField(name) || name.startsWith('residentialSlab');
+const residentialSlabField = name => name === 'residentialStorey' || name.startsWith('residentialSlab');
 const commercialSlabField = name => name === 'commercialStorey' || name.startsWith('commercialSlab') && name !== 'commercialSlabs';
 const fillFields = {
   amenityType: ['Amenity program', amenityTypes],
@@ -110,11 +110,11 @@ const fillFields = {
   roofFlow: ['Roof relief', 0, 100, 5, '%'],
   roofTwist: ['Roof twist', -100, 100, 5, '%'],
   heightVariation: ['Height variation', 0, 100, 5, '%'],
+  residentialTerraceSide: ['Terrace direction', terraceSides],
+  residentialTerraceUse: ['Roof terrace use', terraceUses],
   residentialType: ['Residential type', residentialTypes],
   residentialStorey: ['Residential floor-to-floor height', minSlabStorey, maxSlabStorey, .1, ' m'],
   residentialSlabPattern: ['Slab connection pattern', residentialSlabPatterns],
-  residentialTerraceSide: ['Terrace direction', terraceSides],
-  residentialTerraceUse: ['Roof terrace use', terraceUses],
   ...slabSizeFields('residential'),
   commercialType: ['Commercial program', commercialTypes],
   commercialSlabs: ['Commercial slab edges', commercialSlabStyles],
@@ -403,7 +403,7 @@ function bindFields(container, fields, callback, live = true) {
       row.append(hint);
     }
     section.append(row);
-    if (['roofFlow', 'roofTwist', 'roofPeak', 'occupancy', 'podiumBridges', 'podiumLiftHeight'].includes(name) || residentialSlabField(name) || commercialSlabField(name) || Object.hasOwn(podiumFields, name)
+    if (['roofFlow', 'roofTwist', 'roofPeak', 'occupancy', 'podiumBridges', 'podiumLiftHeight'].includes(name) || roofTerraceField(name) || residentialSlabField(name) || commercialSlabField(name) || Object.hasOwn(podiumFields, name)
       || Object.hasOwn(podiumLandscapeFields, name) || Object.hasOwn(openingControls, name)
       || Object.hasOwn(courtyardFields, name) || subdivisionSettings.has(name)) show[name] = row;
   }
@@ -450,8 +450,7 @@ function bindFields(container, fields, callback, live = true) {
       if (name === 'roofPeak') row.querySelector('input').disabled = !values.roofFlow;
       row.hidden = Object.hasOwn(courtyardFields, name) ? !courtyard
         : ['roofFlow', 'roofTwist', 'roofPeak'].includes(name) ? values.roofStyle === 'level'
-          : name === 'residentialTerraceSide' ? values.residentialType !== 'midrise'
-          : name === 'residentialTerraceUse' ? !['midrise', 'apartments'].includes(values.residentialType)
+          : roofTerraceField(name) ? civicSite
           : residentialSlabField(name) ? values.residentialType === 'general'
           : commercialSlabField(name) ? values.commercialSlabs === 'none'
           : name === 'podiumLiftHeight' ? ground !== 'lifted'
@@ -1038,7 +1037,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         x: x + c * sx * point.x + s * sz * point.z, z: z - s * sx * point.x + c * sz * point.z,
       }))) : [polygon];
     }
-    const podiumOutline = config.ground === 'layered' ? silhouette() : [];
+    const modelOutline = silhouette();
+    const podiumOutline = config.ground === 'layered' ? modelOutline : [];
     const bearing = THREE.MathUtils.degToRad(config.entrance);
     const sideX = Math.sin(bearing), sideZ = Math.cos(bearing);
     const distance = Math.min(w / (2 * Math.abs(sideX)), d / (2 * Math.abs(sideZ)));
@@ -1048,7 +1048,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const depth = config.forecourt;
     const plaza = depth > 0 ? footprint(entrance.x + outwardX * depth / 2, entrance.z + outwardZ * depth / 2,
       config.frontage, depth, rotation + bearing) : [];
-    const foundation = groundBase(designGround, cell, x, z, podiumOutline.length ? podiumOutline.flat() : polygon);
+    const foundation = groundBase(designGround, cell, x, z, modelOutline.flat());
     const use = placementUse(id, config);
     const datum = (config.ground === 'center' || config.ground === 'recessed' ? grade : foundation)
       + config.baseShift + (config.ground === 'layered' ? podiumTotalHeight({ ...config, use }) : config.ground === 'recessed' ? -1.2 : 0);
@@ -1059,8 +1059,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       (edge, direction, site) => podiumConnection(edge, direction, site, placementCells)) : null;
     const y = platform?.top ?? datum;
     const podiums = platform?.slabs ?? [];
-    const footings = config.ground === 'terrain' && polygon.some(point => y - designGround(point.x, point.z, grade) > .85)
-      ? layeredPodium(silhouette(), y, { x, z, grade, color: info[1], podiumHeight: .15, podiumTiers: 1, podiumSpread: 0 }, designGround) : [];
+    const footings = config.ground === 'terrain' && modelOutline.some(ring => ring.some(point => y - designGround(point.x, point.z, grade) > .85))
+      ? layeredPodium(modelOutline, y, { x, z, grade, color: info[1], podiumHeight: .15, podiumTiers: 1, podiumSpread: 0 }, designGround) : [];
     const nearest = nodes => nodes.reduce((best, item) => !best || meters(item, entrance) < meters(best, entrance) ? item : best, null);
     const node = config.access === 'none' || config.access === 'auto'
       ? graph.ports.get(config.connection) ?? nearest(graph.byNode.get(Number(config.connection)) ?? graph.nodes)
@@ -1081,10 +1081,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     const entranceGrade = designGround(entrance.x, entrance.z, cell.y);
     const site = buildingSite(id, config.siteCells);
-    return { id, x, z, y, grade, podiums, footings, podiumOutline, terraces: platform?.terraces ?? [], groundBeds: platform?.groundBeds ?? [], passage: platform?.passage,
+    return { id, x, z, y, grade, podiums, footings, podiumOutline, modelOutline, terraces: platform?.terraces ?? [], groundBeds: platform?.groundBeds ?? [], passage: platform?.passage,
       posts: platform?.posts ?? [], glazing: platform?.glazing ?? [],
       entranceGrade, w, d, height, polygon, rotation, scaleVector, asset, entrance, node, plaza, pathEntry,
-      fit: fits(site, polygon), podiumFits: podiums.every(tier => tier.tier !== 0 || fits(site, tier.polygon)),
+      fit: modelOutline.every(ring => fits(site, ring)), podiumFits: podiums.every(tier => tier.tier !== 0 || fits(site, tier.polygon)),
       plazaFits: !plaza.length || fits(site, plaza), label: buildingName(config), color: info[1] };
   }
 
@@ -2139,6 +2139,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
       function drawTerrace(id, terrace) {
         const surface = svg('path', { d: massPath(terrace.rings), 'fill-rule': 'evenodd', fill: podiumPaving,
+          ...(terrace.podiumRoof && { 'data-podium-roof-terrace': id }),
           stroke: '#b3a38e', 'stroke-width': .25, 'data-cell': id, [terrace.roof ? 'data-rooftop-terrace' : 'data-podium-terrace']: terrace.roof ? id : '' });
         if (terrace.roof) surface.append(svg('title', {}, terrace.beds.length ? 'Roof garden and paved walk' : 'Paved roof terrace'));
         massing.append(surface);
@@ -2158,7 +2159,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         for (const slab of podiums) if (!slab.band || slab.openDeck) massing.append(svg('path', { d: massPath([slab.polygon, ...slab.holes]), 'fill-rule': 'evenodd',
           fill: slab.openDeck ? podiumPaving : podiumTone(masterplan ? planMassColor : state.appearance.programs[cellUse(id)].color, slab.tier), 'stroke-linejoin': 'round', 'stroke-width': '.45',
           'data-cell': id, 'data-podium-tier': slab.tier, ...(slab.bearingBridge && { 'data-podium-bearing-bridge': id }),
-          ...(slab.podiumLink && { 'data-podium-link': id }) }));
+          ...(slab.podiumLink && { 'data-podium-link': id }), ...(slab.podiumInfill && { 'data-podium-infill': id }) }));
         for (const terrace of terraces) if (!terrace.roof) drawTerrace(id, terrace);
         for (const { a, b, tier, program } of glazing) massing.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z,
           stroke: '#64879e', 'stroke-width': .55, 'data-podium-glazing': id, 'data-podium-glazing-tier': tier,
@@ -2195,9 +2196,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         const civicPaint = style.color === parcelUses.amenities[1] && style.texture === 'solid' ? amenityMassColors[civic?.program] : null;
         drawPodium(id, platform);
         for (const form of forms) {
-          const graphic = svg('path', { d: massPath([form.polygon, ...form.holes]), 'fill-rule': 'evenodd',
+          const base = form.terraceBands?.[0]?.shape ?? form;
+          const graphic = svg('path', { d: massPath([base.polygon, ...base.holes]), 'fill-rule': 'evenodd',
             fill: masterplan ? fillProgram(id) : civicPaint ?? fillProgram(id), 'stroke-linejoin': 'round', 'data-cell': id, 'data-mass': id,
             ...(form.block ? { 'data-block-faces': form.polygon.length + 2 } : {}),
+            ...(form.podiumExtension && { 'data-podium-extension': id }),
             ...(civic && { 'data-amenity-type': civic.program }) });
           if (civic) graphic.append(svg('title', {}, amenityTypes[civic.program][0]));
           massing.append(graphic);
@@ -2220,9 +2223,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       for (const [id, config] of Object.entries(state.placed)) {
         const item = placementFor(id, config);
         drawPodium(id, item);
-        const rings = item.podiumOutline.length ? item.podiumOutline : [item.polygon];
-        massing.append(svg('path', { d: massPath(rings), 'fill-rule': 'evenodd', fill: fillProgram(id),
-          stroke: item.fit ? (masterplan ? planMassEdge : '#531f4b') : '#a2292d', 'stroke-width': 1.3, 'data-cell': id }));
+        massing.append(svg('path', { d: massPath(item.modelOutline), 'fill-rule': 'evenodd', fill: fillProgram(id),
+          stroke: item.fit ? (masterplan ? planMassEdge : '#531f4b') : '#a2292d', 'stroke-width': 1.3, 'data-cell': id, 'data-placed-outline': id }));
+        for (const terrace of item.terraces) if (terrace.roof) drawTerrace(id, terrace);
         if (item.plaza.length) massing.append(svg('polygon', { points: outline(item.plaza), fill: '#e4be7c', stroke: item.plazaFits ? '#8c683c' : '#a2292d', 'data-cell': id }));
         const target = item.node ?? item.pathEntry;
         if (target && drawingLayer('routes') && (!masterplan || tool === 'network')) {
@@ -2655,7 +2658,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (!show('massing')) return plan;
     const massing = svg('g', { 'data-layer': 'massing' });
     for (const [id, forms] of displayed) {
-      for (const piece of forms) massing.append(planPath(massPath([piece.polygon, ...piece.holes]), planMassColor, planMassEdge, .85));
+      for (const form of forms) {
+        const piece = form.terraceBands?.[0]?.shape ?? form;
+        massing.append(planPath(massPath([piece.polygon, ...piece.holes]), planMassColor, planMassEdge, .85));
+      }
       for (const part of massingCache.get(id).amenity?.solids ?? []) {
         if (part.kind.startsWith('splash')) {
           massing.append(planPath(massPath([part.polygon, ...part.holes]), amenityFinishes[part.kind][0]));
@@ -2666,7 +2672,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     for (const [id, config] of Object.entries(state.placed)) {
       const item = placementFor(id, config);
-      massing.append(planPath(massPath(item.podiumOutline.length ? item.podiumOutline : [item.polygon]), '#e5e2e4', '#a89ca8', .85));
+      massing.append(planPath(massPath(item.modelOutline), '#e5e2e4', '#a89ca8', .85));
     }
     if (casinoVisible()) {
       for (const wing of casino.wings) massing.append(planPath(ringPath(wing.plan), '#e9e3e6', '#ad9eaa', .85));
@@ -2867,8 +2873,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (!anchor && picked.size) {
       const [first, ...extras] = picked;
       const config = newBuildingPlacement(first, extras, buildingPicker.kind, buildingPicker.title);
-      const { polygon, fit } = placementFor(first, config, buildingPicker.parsed);
-      site.append(svg('polygon', { points: outline(polygon), fill: '#82588e', 'fill-opacity': .2, stroke: fit ? '#4a2658' : '#a92a43',
+      const { modelOutline, fit } = placementFor(first, config, buildingPicker.parsed);
+      site.append(svg('path', { d: massPath(modelOutline), 'fill-rule': 'evenodd', fill: '#82588e', 'fill-opacity': .2, stroke: fit ? '#4a2658' : '#a92a43',
         'stroke-width': 1.9, 'stroke-dasharray': '4 2', 'pointer-events': 'none' }));
     }
   }
@@ -3316,8 +3322,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         if (planting) plants.push(...plantingPoints(surface, color === podiumGarden));
       }
     };
+    const terraceFurniture = [];
     if (state.context3D.generated) {
-      const terraceFurniture = [];
       if (casinoVisible()) for (const part of casino.parts) {
         const role = part.style === 'garden' ? 'planting' : ['glass', 'lobby'].includes(part.style) ? 'glazing' : 'commercial';
         batchSurface(casinoColors[part.style], { ...part, renderRole: role });
@@ -3382,7 +3388,6 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         const program = cellUse(span.config.a);
         addSoftMass(span, scene, state.appearance.programs[program], program);
       }
-      addParkObjects(scene, [...displayedParks.values(), ...terraceFurniture]);
       for (const park of parks) for (const surface of [...park.structures, ...park.steps]) {
         const ground = surface.kind === 'parkGround' && trimGround ? trimGround(surface.positions,surface.indices) : surface;
         batchSurface(parkPalette[surface.kind], { ...surface, ...ground });
@@ -3415,6 +3420,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
       scene.add(pivot);
       addPodium(item, style, program);
+      for (const terrace of item.terraces) {
+        if (terrace.features?.length) terraceFurniture.push({ features: terrace.features, elevation: () => terrace.y + .025 });
+      }
       addPodiumSlabs(item.footings, style);
       if (item.plaza.length) {
         const vertices = item.plaza.flatMap(point => [point.x, designGround(point.x, point.z, item.grade) + .18, point.z]);
@@ -3433,6 +3441,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (target && state.context3D.routes) addPath({ ...item.entrance, y: item.y }, target, '#f1c77a');
       yield;
     }
+    if (state.context3D.generated) addParkObjects(scene, [...displayedParks.values(), ...terraceFurniture]);
     if (plants.length) {
       const shrubs = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0),
         new THREE.MeshLambertMaterial({ color: '#506942', flatShading: true }), plants.length);
@@ -4174,15 +4183,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('physical-terrain-options').hidden = $('physical-laser').hidden = $('physical-placement').hidden = layer !== 'terrain';
     $('physical-massing-options').hidden = layer === 'terrain';
     $('physical-parcel-export').hidden = layer !== 'massing';
-    $('physical-base').disabled = layer === 'massing';
     $('physical-export').textContent = physicalLayerOptions[layer];
     $('physical-export-hint').textContent = layer === 'massing'
-      ? 'Each parcel sits flat on the print bed and keeps its location within the crop.'
-      : layer === 'terrain' ? 'Smooth terrain relief with full-scale laser profiles and a numbered parcel placement guide.'
+      ? 'Each massing prints on a flat base cut to its parcel outline. Heights are measured from the parcel base.'
+      : layer === 'terrain' ? 'Flat terrain with full-scale laser profiles and a numbered parcel placement guide.'
         : 'Model height includes the base. The STL uses millimetres.';
     $('physical-kit-hint').textContent = {
       combined: 'Numbered terrain tiles and proposed parcel STLs with an assembly plan. The combined STL above includes the selected context layers.',
-      terrain: 'Numbered terrain tiles with matching heights along shared edges and a placement plan.',
+      terrain: 'Numbered flat terrain tiles and a placement plan with matching parcel outlines.',
       massing: 'Numbered parcel STLs with a placement plan. Each piece follows the selected resolution and parcel overrides.',
     }[layer];
     if (layer !== 'terrain') {
@@ -4201,7 +4209,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const settings = state.drawing.physical;
     const crop = physicalCrop();
     for (const field of ['scale', 'base', 'printArea']) $('physical-' + field).value = settings[field];
-    for (const field of ['terrain', 'context', 'network']) $('physical-' + field).checked = settings[field];
+    for (const field of ['context', 'network']) $('physical-' + field).checked = settings[field];
     syncPhysicalExportControls(settings);
     for (const [i, field] of physicalCropFields.entries()) $('physical-' + field).value = crop[i].toFixed(2);
     drawPhysicalCrop();
@@ -4231,9 +4239,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (detailed) forms.push(...forms.flatMap(form => form.roofSlab ?? []), ...(platform?.bridges ?? []));
     if (state.placed[id]) {
       const item = placementFor(id, state.placed[id]);
-      const rings = item.podiumOutline.length ? item.podiumOutline : [item.polygon];
       // Print placed assets as solid envelopes from their registered footprints.
-      forms.push({ y: item.y, height: item.height, polygon: rings[0], holes: rings.slice(1) });
+      for (const [polygon, ...holes] of footprintComponents(item.modelOutline)) forms.push({ y: item.y, height: item.height, polygon, holes });
       podiums.push(...item.podiums, ...item.footings);
     }
     if (casinoVisible() && casino.cells.includes(id)) {
@@ -4242,7 +4249,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       const y = Math.min(...outer.map(point => designGround(point.x, point.z, cells.get(id).y)));
       forms.push({ polygon: outer, holes, y, height: wing.roof - y });
     }
-    return { id, forms, podiums, slabs: slabGeometry?.plates, posts: detailed ? platform?.posts : undefined };
+    const site = state.placed[id]?.siteCells ?? (casinoVisible() && casino.cells.includes(id)
+      ? casino.cells.filter(cell => cell !== id && physicalOwner(cell) === id) : []);
+    const baseRings = footprintComponents([id, ...site].flatMap(key => cells.get(key).rings)
+      .map(ring => ring.map(([x,z]) => ({x,z})))).flatMap(part => part.map(ring => ring.map(({x,z}) => [x,z])));
+    return { id, forms, podiums, baseRings, slabs: slabGeometry?.plates, posts: detailed ? platform?.posts : undefined };
   }
 
   function printParcels(settings, outlineOnly = false) {
@@ -4250,27 +4261,28 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       .map(([id, label]) => ({ label, parcel: massingForPrint(id, settings, outlineOnly) }));
   }
 
-  function printGround([x, z, w, d], scale) {
-    return smoothPrintTerrain(sample, scale, sample(x + w / 2, z + d / 2, -10));
-  }
-
   async function measurePhysicalModel(parcel) {
     const settings = state.drawing.physical;
-    const { context, network, terrain, layer, detail, scale, overrides } = settings;
+    const { context, network, layer, detail, scale, base, overrides } = settings;
     const crop = physicalCrop();
-    const key = JSON.stringify([crop, layer, context, network, terrain, scale, detail, overrides, parcel]);
+    const key = JSON.stringify([crop, layer, context, network, scale, base, detail, overrides, parcel]);
     if (physicalCache?.key === key) return physicalCache.model;
     let measured;
-    if (layer === 'massing') {
+    if (layer === 'terrain') measured = preparePhysicalModel([], crop, null);
+    else {
       const entries = physicalMassingEntries().filter(([id]) => (!parcel || id === parcel) && resolvedPrintDetail(settings, id) !== 'omit');
       measured = await prepareMassingLayer(entries.map(([id]) => massingForPrint(id, settings)), crop, settings);
-    } else {
-      const geometry = layer === 'terrain' ? [] : drawingSnapshot({
-        scope: 'site', physical: true, printScale: scale, layers: { study: true, landmarks: true, context, network },
-      });
-      const datum = sample(crop[0] + crop[2] / 2, crop[1] + crop[3] / 2, -10);
-      const ground = layer === 'terrain' ? printGround(crop, scale) : terrain ? (x, z) => designGround(x, z, datum) : null;
-      measured = preparePhysicalModel(geometry, crop, ground);
+      if (layer === 'combined') {
+        const geometry = drawingSnapshot({ scope: 'site', physical: true, layers: { context, network } });
+        const flattened = geometry.map(mesh => {
+          let datum = Infinity;
+          for (let i = 1; i < mesh.positions.length; i += 3) datum = Math.min(datum, mesh.positions[i]);
+          return { ...mesh, positions: mesh.positions.map((value, index) => index % 3 === 1 ? value - datum : value) };
+        });
+        const contextModel = preparePhysicalModel(flattened, crop, null);
+        measured = { ...contextModel, low: 0, high: Math.max(contextModel.high, measured.high),
+          triangles: [...contextModel.triangles, ...measured.triangles], repairedParcels: measured.repairedParcels };
+      }
     }
     if (!parcel && settings === state.drawing.physical) physicalCache = { key, model: measured };
     return measured;
@@ -4302,7 +4314,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     stash();
   }
 
-  for (const field of ['scale', 'base', 'terrain', 'context', 'network', 'layer', 'stock', 'detail', 'printArea']) $('physical-' + field).addEventListener('change', event => {
+  for (const field of ['scale', 'base', 'context', 'network', 'layer', 'stock', 'detail', 'printArea']) $('physical-' + field).addEventListener('change', event => {
     const input = event.target;
     if (input.type === 'number' && !Number.isFinite(input.valueAsNumber)) { updatePhysicalControls(); return; }
     changePhysical({ [field]: input.type === 'checkbox' ? input.checked : input.type === 'number' ? input.valueAsNumber : input.value });
@@ -4383,9 +4395,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     };
     try {
       await onProgress(status.textContent);
-      const ground = settings.layer === 'terrain' || settings.terrain ? printGround(crop, settings.scale) : null;
       const parcels = printParcels(settings, settings.layer === 'terrain');
-      const result = await buildPrintKit({ crop, ground, parcels, settings, onProgress });
+      const result = await buildPrintKit({ crop, ground: null, parcels, settings, onProgress });
       const layer = settings.layer === 'combined' ? '' : '-' + settings.layer;
       download(result.blob, 'application/zip', 'west-village' + layer + '-print-kit-1to' + settings.scale + '.zip');
       status.textContent = result.count + ' checked STL ' + (result.count === 1 ? 'piece' : 'pieces') + ' and an assembly plan downloaded.'

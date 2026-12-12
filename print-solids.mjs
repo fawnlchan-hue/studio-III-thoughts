@@ -130,12 +130,13 @@ export function detailedParcelTriangles({ Manifold, Mesh, CrossSection, Manifold
   const shapes = [...bodies, ...parcel.podiums];
   if (!shapes.length) return [];
   const ringsOf = shape => [shape.polygon, ...shape.holes];
-  const points = shapes.flatMap(shape => shape.polygon);
+  const points = [...shapes.flatMap(shape => shape.polygon), ...(parcel.printBase ?? []).flat(2)];
   const origin = [points[0].x, Math.min(...shapes.map(shape => shape.y)), points[0].z];
   const [x, z, width, depth] = crop;
   if (points.every(point => point.x < x) || points.every(point => point.x > x + width)
     || points.every(point => point.z < z) || points.every(point => point.z > z + depth)) return [];
   const mm = settings.scale / 1000;
+  const baseDepth = parcel.printBase?.length ? settings.base * mm : 0;
   const owned = [];
   const keep = solid => { owned.push(solid); return solid; };
   function makeSolid({ vertices, indices }) {
@@ -158,6 +159,7 @@ export function detailedParcelTriangles({ Manifold, Mesh, CrossSection, Manifold
   try {
     const pieces = [];
     const add = solid => { if (solid && !solid.isEmpty()) pieces.push(solid); };
+    for (const rings of parcel.printBase ?? []) add(extrude(rings, -baseDepth, 0));
     for (const shape of shapes) {
       const elevation = shape.y - origin[1];
       const lowest = shape.band ? Math.min(...shape.polygon.map(point => point.base ?? 0)) : 0;
@@ -201,17 +203,17 @@ export function detailedParcelTriangles({ Manifold, Mesh, CrossSection, Manifold
     let trim;
     if (bounds.min[0] < x - origin[0] || bounds.min[2] < z - origin[2]
       || bounds.max[0] > x + width - origin[0] || bounds.max[2] > z + depth - origin[2]) {
-      const box = keep(Manifold.cube([width, bounds.max[1] + 2, depth]));
-      trim = keep(box.translate([x - origin[0], -1, z - origin[2]]));
+      const box = keep(Manifold.cube([width, bounds.max[1] + baseDepth + 2, depth]));
+      trim = keep(box.translate([x - origin[0], -baseDepth - 1, z - origin[2]]));
       solid = keep(union.intersect(trim));
     }
     function surfaceOf(body, tolerance) {
       const original = keep(body.asOriginal());
       const clean = keep(original.setTolerance(tolerance * mm));
       const components = clean.decompose().map(keep).filter(part => part.volume() > (.20 * mm) ** 3);
-      const onBed = components.filter(part => part.boundingBox().min[1] < .0001);
+      const onBed = components.filter(part => part.boundingBox().min[1] + baseDepth < .0001);
       if (!rooted && onBed.length !== components.length) return undefined;
-      const printOrigin = [origin[0], 0, origin[2]];
+      const printOrigin = [origin[0], baseDepth, origin[2]];
       return stlSurface(onBed, printOrigin, Math.max(.0001, .001 * mm), 1 / mm, [[x, x + width], [0, Infinity], [z, z + depth]]);
     }
     for (const tolerance of [.02, .055]) {
@@ -221,8 +223,8 @@ export function detailedParcelTriangles({ Manifold, Mesh, CrossSection, Manifold
       if (surface.gaps.some(edge => edge.count !== 4 || edge.direction) || surface.gaps.length > 36) continue;
       // Stitch edge-only contacts with a sub-millimetre solid so both sides slice as one part.
       const bridges = surface.gaps.map(({ a, b }) => {
-        const from = surface.vertices.get(a).map((value, axis) => value - (axis === 1 ? 0 : origin[axis]));
-        const to = surface.vertices.get(b).map((value, axis) => value - (axis === 1 ? 0 : origin[axis]));
+        const from = surface.vertices.get(a).map((value, axis) => value - (axis === 1 ? baseDepth : origin[axis]));
+        const to = surface.vertices.get(b).map((value, axis) => value - (axis === 1 ? baseDepth : origin[axis]));
         const vector = to.map((value, axis) => value - from[axis]), forward = unit(vector);
         const right = unit(cross(Math.abs(forward[1]) > .8 ? [1, 0, 0] : [0, 1, 0], forward));
         const up = cross(forward, right), center = from.map((value, axis) => (value + to[axis]) / 2);

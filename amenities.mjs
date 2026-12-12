@@ -77,17 +77,25 @@ export function amenityPlaza(pavedRings, places, joints, ground) {
         add('cafeChair',[rect(cx+Math.cos(theta)*.22,cz+Math.sin(theta)*.22,theta,.075,.51)],sy+.52,.40);
       }
     } else {
-      const bed = rect(x,z,angle,place.width,1.08);
+      const { width, depth } = place;
+      const bed = Array.from({length:28},(_,i) => {
+        const phase = i/28*Math.PI*2, r = 1+.07*Math.cos(phase*3+.8);
+        const u = r*width/2*Math.cos(phase), v = r*depth/2*Math.sin(phase);
+        return { x:x+u*Math.cos(angle)-v*Math.sin(angle),z:z+u*Math.sin(angle)+v*Math.cos(angle) };
+      });
       add('fountainStone',[bed],y-.08,.52);
-      add('planting',[rect(x,z,angle,place.width-.22,.89)],y+.44,.17);
-      for (let i=0;i<Math.floor(place.width/.56);i++) {
-        const d=(i+.5-Math.floor(place.width/.56)/2)*.56, dx=x+d*Math.cos(angle), dz=z+d*Math.sin(angle);
-        add(i%3===2?'plazaFlowers':'planting',[circle(dx,dz,.25+(i%2)*.09,7)],y+.56,.19+(i%3)*.17);
+      add('planting',[bed.map(point=>({ x:x+(point.x-x)*.86,z:z+(point.z-z)*.82 }))],y+.44,.17);
+      for (let i=0;i<Math.floor(width*2.8);i++) {
+        const phase = i*2.39996322973+angle, r = Math.sqrt((i+.5)/(width*2.8));
+        const u=width*.38*Math.cos(phase)*r,v=depth*.31*Math.sin(phase)*r;
+        const dx=x+u*Math.cos(angle)-v*Math.sin(angle),dz=z+u*Math.sin(angle)+v*Math.cos(angle);
+        add(i%3===2?'plazaFlowers':'planting',[circle(dx,dz,.19+.12*Math.abs(Math.sin(phase)),7)],y+.55,.19+(i%3)*.17);
       }
-      const bx=x+Math.sin(angle)*.67,bz=z-Math.cos(angle)*.67;
-      add('seat',[rect(bx,bz,angle,place.width*.76,.43)],y+.39,.12);
+      const edge=depth*.5+.28;
+      const bx=x+Math.sin(angle)*edge,bz=z-Math.cos(angle)*edge;
+      add('seat',[rect(bx,bz,angle,width*.72,.43)],y+.39,.12);
       for (const sign of [-1,1]) {
-        const span=sign*place.width*.30;
+        const span=sign*width*.28;
         add('structure',[rect(bx+Math.cos(angle)*span,bz+Math.sin(angle)*span,angle,.15,.37)],y-.05,.45);
       }
     }
