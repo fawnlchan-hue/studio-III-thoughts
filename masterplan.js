@@ -3048,7 +3048,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       yield [podiumGarden, surfaceAt(bed, (x, z) => designGround(x, z, grade ?? 0) + .22, 'podium ground planting', 5)];
     }
     for (const terrace of terraces) {
-      yield [podiumPaving, surfaceAt(terrace.rings, () => terrace.y + .025, 'podium terrace')];
+      yield [podiumPaving, { ...surfaceAt(terrace.rings, () => terrace.y + .025, 'podium terrace'), noShadow: true }];
       for (const bed of terrace.beds) {
         const top = terrace.y + (terrace.roof ? .32 : .085);
         yield [podiumPlants, surfaceAt(bed, () => top, 'podium planting')];
