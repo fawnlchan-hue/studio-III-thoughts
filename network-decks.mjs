@@ -95,13 +95,41 @@ export function deckGroundMask(terrainObjects) {
 
 // Cut terrain triangles at the actual intersection with the paving. Ground below a deck stays intact.
 export function groundBelowDecks(layers) {
-  const buckets = new Map();
-  for (const layer of layers) for (let i = 0; i < layer.triangles.length; i += 3) {
-    const deck = facetAt(layer.positions, layer.triangles, i);
-    if (deck) indexFacet(buckets, deck);
+  const buckets = new Map(), edges = new Map();
+  for (const { positions, triangles, boundary } of layers) {
+    const rim = new Set();
+    if (boundary) {
+      for (let i = 0; i < boundary.length; i += 2) rim.add(deckEdgeKey(boundary[i], boundary[i + 1]));
+    } else {
+      for (let i = 0; i < triangles.length; i += 3) {
+        for (const [a, b] of triangleEdges(triangles, i)) {
+          const key = deckEdgeKey(a, b);
+          if (!rim.delete(key)) rim.add(key);
+        }
+      }
+    }
+    for (let i = 0; i < triangles.length; i += 3) {
+      const deck = facetAt(positions, triangles, i);
+      if (!deck) continue;
+      indexFacet(buckets, deck);
+      for (const [a, b, c] of triangleEdges(triangles, i)) {
+        if (!rim.delete(deckEdgeKey(a, b))) continue;
+        const p = [positions[a * 3], positions[a * 3 + 2]], q = [positions[b * 3], positions[b * 3 + 2]];
+        const inside = [positions[c * 3], positions[c * 3 + 2]];
+        const direction = Math.sign(edgeDistance(p, q)(inside));
+        const dx = q[0] - p[0], dz = q[1] - p[1], length = Math.hypot(dx, dz);
+        if (length < .002) continue;
+        const offset = direction * .0001 / length;
+        indexFacet(edges, { p, q, deck, outward: [dz * offset, -dx * offset], box: [
+          Math.min(p[0], q[0]) - .001, Math.min(p[1], q[1]) - .001,
+          Math.max(p[0], q[0]) + .001, Math.max(p[1], q[1]) + .001,
+        ] });
+      }
+    }
   }
-  return (source, originalIndices) => {
+  return (source, originalIndices, closeCuts = true) => {
     const positions = [], indices = [];
+    const walls = { positions: [], indices: [] };
     for (let i = 0; i < originalIndices.length; i += 3) {
       const facet = facetAt(source, originalIndices, i);
       if (!facet) {
@@ -126,9 +154,46 @@ export function groundBelowDecks(layers) {
         for (const point of piece) positions.push(point[0], facet.height(point), point[1]);
         for (let j = 1; j < piece.length - 1; j++) indices.push(start, start + j + 1, start + j);
       }
+      if (closeCuts && pieces.length) for (const edge of overlappingFacets(edges, facet.box)) {
+        appendCutWall(walls, edge, facet, pieces);
+      }
     }
-    return { positions, indices };
+    return { positions, indices, walls };
   };
+}
+
+const deckEdgeKey = (a, b) => Math.min(a, b) + ':' + Math.max(a, b);
+
+function triangleEdges(indices, start) {
+  const a = indices[start], b = indices[start + 1], c = indices[start + 2];
+  return [[a, b, c], [b, c, a], [c, a, b]];
+}
+
+function appendCutWall(walls, { p, q, deck, outward }, ground, pieces) {
+  if (ground.maxY < deck.minY + contactTolerance) return;
+  const shifted = ([x,z]) => [x + outward[0], z + outward[1]];
+  const start = shifted(p), end = shifted(q);
+  // Keep a wall only where the land outside the deck remains after all overlapping paths are cut.
+  for (const piece of pieces) {
+    let lo = 0, hi = 1;
+    const limit = (a, b) => {
+      if (a < 0 && b < 0) hi = -1;
+      else if (a < 0) lo = Math.max(lo, a / (a - b));
+      else if (b < 0) hi = Math.min(hi, a / (a - b));
+    };
+    const rise = point => ground.height(point) - deck.height(point) - contactTolerance;
+    limit(rise(p), rise(q));
+    for (let i = 0; i < piece.length && hi > lo; i++) {
+      const side = edgeDistance(piece[i], piece[(i + 1) % piece.length]);
+      limit(side(start), side(end));
+    }
+    if (hi - lo < 1e-6) continue;
+    const at = t => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+    const a = at(lo), b = at(hi);
+    const index = walls.positions.length / 3;
+    for (const point of [a, b]) walls.positions.push(point[0], ground.height(point), point[1], point[0], deck.height(point) - .025, point[1]);
+    walls.indices.push(index, index + 1, index + 2, index + 2, index + 1, index + 3);
+  }
 }
 
 function footprintArea(ring) {
