@@ -1,5 +1,6 @@
 import { ShapeUtils, Vector2 } from 'three';
 import Clipper from './vendor/clipper.mjs';
+import { terrainSampler } from './plan-core.mjs';
 import { printColumnRadius, printColumnSides, selectPrintPosts } from './tectonics.mjs';
 
 export const printDetailLevels = {
@@ -144,6 +145,38 @@ function clippedTriangles(mesh, [x, z, width, depth]) {
     .filter(triangle => Math.hypot(...cross(...triangle)) > 1e-8);
 }
 
+export function printTerrainSampler(model, sample = terrainSampler(model)) {
+  let west = Infinity, east = -Infinity, north = Infinity, south = -Infinity, low = Infinity;
+  for (const { group, positions } of model.objects) {
+    if (group !== 'terrain') continue;
+    for (let i = 0; i < positions.length; i += 3) {
+      west = Math.min(west, positions[i]); east = Math.max(east, positions[i]);
+      north = Math.min(north, positions[i + 2]); south = Math.max(south, positions[i + 2]);
+      low = Math.min(low, positions[i + 1]);
+    }
+  }
+  if (!Number.isFinite(low)) return () => 0;
+  return (x, z) => {
+    // Extend the boundary grade into crop padding. Fill missing mesh samples from nearby grades.
+    x = Math.max(west, Math.min(east, x));
+    z = Math.max(north, Math.min(south, z));
+    const height = sample(x, z);
+    if (Number.isFinite(height)) return height;
+    for (const step of [2.5, 5, 10, 20, 40, 80]) {
+      let total = 0, count = 0;
+      for (const dx of [-step, 0, step]) for (const dz of [-step, 0, step]) {
+        if (!dx && !dz) continue;
+        const neighbor = sample(x + dx, z + dz);
+        if (!Number.isFinite(neighbor)) continue;
+        total += neighbor;
+        count++;
+      }
+      if (count) return total / count;
+    }
+    return low;
+  };
+}
+
 function terrainGrid([x, z, width, depth], ground, nx = terrainIntervals(width, ground), nz = terrainIntervals(depth, ground)) {
   const rows = [];
   for (let j = 0; j <= nz; j++) {
@@ -157,7 +190,7 @@ function terrainGrid([x, z, width, depth], ground, nx = terrainIntervals(width, 
   return rows;
 }
 
-const terrainIntervals = (length, ground) => ground ? Math.max(1, Math.min(96, Math.ceil(length / 2.5))) : 1;
+const terrainIntervals = (length, ground) => ground ? Math.max(1, Math.min(384, Math.ceil(length / 2.5))) : 1;
 
 export function prepareTerrainTiles(crop, ground, columns, rows) {
   const across = Math.ceil(terrainIntervals(crop[2], ground) / columns);

@@ -18,7 +18,7 @@ import { areaCirculation, focusPlanBounds, journeyBoard, perspectiveMoment, rive
 import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
 import { migrateParcelStudy, parcelTargets, previousParcelCells } from './parcel-migration.mjs';
 import { parcelPlacementSvg, physicalDimensions, physicalSettings, physicalStl, prepareMassingLayer, preparePhysicalModel,
-  printDetailLevels, printMassingCrop, resolvedPrintDetail, terrainCutSvg } from './physical-model.mjs';
+  printDetailLevels, printMassingCrop, printTerrainSampler, resolvedPrintDetail, terrainCutSvg } from './physical-model.mjs';
 import { buildPrintKit } from './print-kit.mjs';
 import { calgaryInstant, calgaryLabel, openSolarWorker, solarPosition, solarSettings } from './solar-study.mjs';
 import {
@@ -4289,6 +4289,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   const physicalCropFields = ['x', 'z', 'width', 'depth'];
   const physicalLayerOptions = { combined: 'Download scaled STL', terrain: 'Download terrain STL', massing: 'Download massing STL',
     parcels: 'Download selected parcels STL' };
+  const physicalTerrain = printTerrainSampler(model, sample);
   const detailOptions = Object.entries(printDetailLevels);
   options($('physical-detail'), detailOptions);
   options($('physical-parcel-detail'), [...detailOptions.slice(1), ['omit', 'Omit parcel']], 'Use layer resolution');
@@ -4342,12 +4343,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('physical-parcel-export').hidden = layer !== 'massing';
     $('physical-export').textContent = physicalLayerOptions[layer];
     $('physical-export-hint').textContent = isolate ? 'Includes the complete massings for the selected parcels at the chosen scale.' : layer === 'massing'
-      ? 'Massing pieces sit directly on the flat terrain. Podium columns print as 2 mm cylinders, with fewer columns at 1:1000 and smaller scales.'
-      : layer === 'terrain' ? 'Flat terrain with full-scale laser profiles and a numbered parcel placement guide.'
+      ? 'Massing pieces print with flat undersides. Podium columns print as 2 mm cylinders, with fewer columns at 1:1000 and smaller scales.'
+      : layer === 'terrain' ? 'Site elevations at the chosen scale, with a flat underside. Use the laser profiles to build the relief in stacked layers.'
         : 'Model height includes the base. The STL uses millimetres.';
     $('physical-kit-hint').textContent = {
       combined: 'Numbered terrain tiles and proposed parcel STLs with an assembly plan. The combined STL above includes the selected context layers.',
-      terrain: 'Numbered flat terrain tiles and a placement plan with matching parcel outlines.',
+      terrain: 'Numbered terrain tiles with matching heights along shared edges and a parcel placement plan.',
       massing: 'Numbered parcel STLs with a placement plan. Each piece follows the selected resolution and parcel overrides.',
       parcels: 'Separate STL files for the selected parcels with a placement plan.',
     }[layer];
@@ -4442,7 +4443,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (revision !== modelRevision || settings !== state.drawing.physical) throw new DOMException('Print settings changed', 'AbortError');
     }
     async function measure() {
-      if (layer === 'terrain') return preparePhysicalModel([], crop, null);
+      if (layer === 'terrain') return preparePhysicalModel([], crop, physicalTerrain);
       const entries = printableMassingEntries(settings).filter(([id]) => !parcel || id === parcel);
       const massings = [];
       for (const [id] of entries) {
@@ -4597,7 +4598,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       const crop = isolate ? printMassingCrop(parcels.map(item => item.parcel), settings.scale) : physicalCrop();
       if (!crop) { status.textContent = 'The selected parcels have no printable massing.'; return; }
       const kitSettings = isolate ? { ...settings, layer: 'massing' } : settings;
-      const result = await buildPrintKit({ crop, ground: null, parcels, settings: kitSettings, onProgress });
+      const ground = kitSettings.layer === 'terrain' ? physicalTerrain : null;
+      const result = await buildPrintKit({ crop, ground, parcels, settings: kitSettings, onProgress });
       const layer = settings.layer === 'combined' ? '' : '-' + settings.layer;
       download(result.blob, 'application/zip', 'west-village' + layer + '-print-kit-1to' + settings.scale + '.zip');
       status.textContent = result.count + ' checked STL ' + (result.count === 1 ? 'piece' : 'pieces') + ' and an assembly plan downloaded.'
