@@ -395,7 +395,7 @@ function roundedCutPath(ring, fixed) {
     const previous = ring[(i + ring.length - 1) % ring.length], next = ring[(i + 1) % ring.length];
     const before = Math.hypot(previous[0] - point[0], previous[1] - point[1]);
     const after = Math.hypot(next[0] - point[0], next[1] - point[1]);
-    const along = Math.min(2, before * .38, after * .38);
+    const along = Math.min(5, before * .42, after * .42);
     if (fixed(point) || along < .025) return { start: point, end: point };
     const turn = (previous[0] - point[0]) * (next[1] - point[1]) - (previous[1] - point[1]) * (next[0] - point[0]);
     if (Math.abs(turn) < before * after * .015) return { start: point, end: point };
@@ -451,7 +451,7 @@ export function terrainCutArtwork(parts, crop, scale, number, firstPiece = 1, pi
   for (const [index, part] of parts.entries()) {
     const identifier = pieces > 1 ? `${layerNumber}-${String(firstPiece + index).padStart(2, '0')}` : layerNumber;
     const loops = contourRings(part).map(ring => {
-      const clean = Clipper.Clipper.CleanPolygon(ring, .32 * contourScale / factor);
+      const clean = Clipper.Clipper.CleanPolygon(ring, .6 * contourScale / factor);
       const corners = new Set(clean.map(({ X, Y }) => `${X},${Y}`));
       const preservesBoundary = ring.every(point => !fixedPoint(point) || corners.has(`${point.X},${point.Y}`));
       return (clean.length >= 3 && preservesBoundary ? clean : ring).map(toMillimetres);
