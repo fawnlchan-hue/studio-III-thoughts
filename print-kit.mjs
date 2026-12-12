@@ -201,7 +201,7 @@ export async function buildPrintKit({ crop, ground, parcels, settings, onProgres
       'The files fit the ' + printArea + ' mm print envelope. Review overhangs and support settings in the slicer.',
       '',
       'Use assembly.svg for placement in plan and parts.csv for part numbers and sizes.',
-      'Print parcel-placement.svg at 100% for an overlay with the parcel bases and numbers.',
+      'Print parcel-placement.svg at 100% for an overlay with parcel outlines and numbers.',
       'placement.json gives XY offsets from the crop’s lower-left corner in the placement drawing.',
       'Match the numbered terrain tile edges using the plan. All terrain tiles share one elevation datum.',
       'Parcels with a row and column suffix print in multiple sections. Match their seams using the placement plan.',

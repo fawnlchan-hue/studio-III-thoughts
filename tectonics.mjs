@@ -13,26 +13,48 @@ export function printPodiumPostSurface(posts, scale) {
   return podiumPostMesh(posts, true, scale);
 }
 
+export const printColumnSides = 32;
+export const printColumnRadius = scale => 1.001 * scale / (1000 * Math.cos(Math.PI / printColumnSides));
+
+export function selectPrintPosts(posts, scale) {
+  if (!(scale >= 1000)) return posts;
+  const stacks = Map.groupBy(posts, ({ x, z }) => Math.round(x * 10) + ':' + Math.round(z * 10));
+  const stations = [...stacks.values()].map(stack => ({
+    stack, x: stack[0].x, z: stack[0].z,
+    bearing: stack.some(post => post.spanSupport), height: stack.reduce((sum, post) => sum + post.top - post.y, 0),
+  }));
+  stations.sort((a, b) => Number(b.bearing) - Number(a.bearing) || b.height - a.height);
+  const kept = [];
+  for (const station of stations) {
+    if (kept.every(other => Math.hypot(station.x - other.x, station.z - other.z) >= 4.8
+      || !other.stack.some(a => station.stack.some(b => a.y < b.top - .02 && b.y < a.top - .02)))) kept.push(station);
+  }
+  return kept.flatMap(({ stack }) => stack);
+}
+
 function podiumPostMesh(posts, closed, printScale) {
   const positions = [], indices = [];
   const stations = printScale ? [0, 1] : [0, .06, .13, .23, .35, .5, .65, .77, .87, .94, 1];
-  const sides = printScale ? 20 : 16;
+  const sides = printScale ? printColumnSides : 16;
   // Measure the minimum across the STL facets, with allowance for vertex rounding.
-  const printRadius = printScale ? 1.51 * printScale / (1000 * Math.cos(Math.PI / sides)) : 0;
+  const printRadius = printScale ? printColumnRadius(printScale) : 0;
   const shoulder = t => Math.max(0, 1 - t / .48) ** 2.6;
-  for (const { x, y, z, top, cap, depth = cap, angle, tier, straight } of posts) {
+  for (const { x, y, z, top, cap, depth = cap, angle, tier, straight, footing } of posts) {
     const first = positions.length / 3;
-    const cylinder = Math.max(printRadius, (straight ? 1 : .31) * Math.max(cap, depth));
     const dx = printScale ? 1 : Math.cos(angle), dz = printScale ? 0 : Math.sin(angle);
-    for (const [row, t] of stations.entries()) {
+    const onFooting = !printScale && !straight && footing - y > .25 && top - footing > .45;
+    const floor = onFooting ? footing : y;
+    const profile = stations.map(t => ({ t, height: floor + (top - floor) * t }));
+    if (onFooting) profile.unshift({ height:y, plinth:true }, { height:floor, plinth:true });
+    for (const [row, { t = 0, height, plinth }] of profile.entries()) {
       const spread = shoulder(1 - t) + (tier > 0 ? shoulder(t) : 0);
       for (let side = 0; side < sides; side++) {
         const turn = side / sides * 2 * Math.PI;
         const star = .61 + .39 * ((1 + Math.cos(4 * turn)) / 2) ** 2;
-        const radius = straight ? 1 : .31 * (1 - spread) + star * spread;
-        const u = Math.cos(turn) * (printScale ? cylinder : cap * radius);
-        const v = Math.sin(turn) * (printScale ? cylinder : depth * radius);
-        positions.push(x + dx * u - dz * v, y + (top - y) * t, z + dz * u + dx * v);
+        const radius = plinth ? .59 : straight ? 1 : .31 * (1 - spread) + star * spread;
+        const u = Math.cos(turn) * (printScale ? printRadius : cap * radius);
+        const v = Math.sin(turn) * (printScale ? printRadius : depth * radius);
+        positions.push(x + dx * u - dz * v, height, z + dz * u + dx * v);
         if (row) {
           const a = first + (row - 1) * sides + side, b = first + (row - 1) * sides + (side + 1) % sides;
           indices.push(a, a + sides, b, b, a + sides, b + sides);
@@ -40,7 +62,7 @@ function podiumPostMesh(posts, closed, printScale) {
       }
     }
     if (closed) {
-      const last = first + (stations.length - 1) * sides;
+      const last = first + (profile.length - 1) * sides;
       for (let side = 1; side < sides - 1; side++) {
         indices.push(first, first + side, first + side + 1, last, last + side + 1, last + side);
       }
@@ -56,7 +78,7 @@ export function podiumGlazingSurface(panes, ground) {
     const cap = top - .045;
     for (let j = 0; j < segments; j++) {
       const ends = [j / segments, (j + 1) / segments].map(at => ({ x: a.x + at * (b.x - a.x), z: a.z + at * (b.z - a.z) }));
-      const floors = ends.map(({ x, z }) => followsGround ? ground(x, z, grade) + .06 : floor + .045);
+      const floors = ends.map(({ x, z }) => followsGround ? Math.max(floor, ground(x, z, grade)) + .06 : floor + .045);
       if (cap - Math.min(...floors) < .65) continue;
       const start = positions.length / 3;
       for (const [end, { x, z }] of ends.entries()) positions.push(x, Math.min(floors[end], cap), z, x, cap, z);
@@ -73,7 +95,7 @@ export function* commercialPodiumSurfaces(panes, ground) {
     const trim = { positions: [], indices: [] }, fascia = { positions: [], indices: [] };
     for (const { a, b, nx, nz, floor, top, followsGround, grade, tier } of bays) {
       const length = Math.hypot(b.x - a.x, b.z - a.z);
-      const low = followsGround ? Math.max(ground(a.x, a.z, grade), ground(b.x, b.z, grade)) + .08 : floor + .05;
+      const low = followsGround ? Math.max(floor, ground(a.x, a.z, grade), ground(b.x, b.z, grade)) + .08 : floor + .05;
       const high = top - .05;
       if (high - low < .7) continue;
       const edge = Math.min(.19, .07 / length);

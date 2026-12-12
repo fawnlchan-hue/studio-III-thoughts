@@ -10,7 +10,7 @@ import { makeAppearance, pathRoles, terrainPaint, textures, patternDefinitions, 
 import { addParkObjects, generatePark, landscapeGroups, parkDefaults, parkFeatureRing, parkLabels, parkPalette } from './parks.mjs';
 import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
-import { commercialFacadeSurfaces, commercialPodiumSurfaces, podiumGlazingSurface, podiumKinds, podiumPostSurface, printPodiumPostSurface,
+import { commercialFacadeSurfaces, commercialPodiumSurfaces, podiumGlazingSurface, podiumKinds, podiumPostSurface, printPodiumPostSurface, selectPrintPosts,
   slabPlateMesh, storeySlabMesh } from './tectonics.mjs';
 import { groundBelowDecks, networkPlan, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
 import { journeyAreaRing, journeyPathLabels, journeyPeople, journeySettings, journeysInArea, mapJourneys, siteRoamingRoutes } from './journeys.mjs';
@@ -489,7 +489,8 @@ const ringPath = rings => rings.map(ring => 'M' + ring.map(point => point.join('
 const massPath = rings => ringPath(rings.map(ring => ring.map(point => [point.x.toFixed(3), point.z.toFixed(3)])));
 const podiumTone = (color, tier) => '#' + new THREE.Color(color).lerp(new THREE.Color('#eee0ce'), .16 + .065 * tier).getHexString();
 const storeySlabTone = color => '#' + new THREE.Color(color).lerp(new THREE.Color('#eee0ce'), .55).getHexString();
-const podiumPaving = '#e8dac2', podiumPlants = '#718b55', podiumGarden = '#6f905a', podiumWalk = '#d9c3a3', podiumGlass = '#a9cce3';
+const podiumPaving = '#f7f7f2', courtyardStone = '#b9c3c5', podiumPlants = '#718b55', podiumGarden = '#6f905a',
+  podiumWalk = '#d9c3a3', podiumGlass = '#a9cce3';
 
 const validBuildingAsset = id => Object.hasOwn(landmarks, id) || /^obj-[a-f0-9-]{36}$/.test(id);
 const buildingFileName = name => name.replace(/\.obj$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 70) || 'Building';
@@ -2191,9 +2192,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           massing.append(seat);
         }
       }
-      function drawPodium(id, { podiums, terraces, groundBeds, posts, glazing, bridges = [] }) {
+      function drawPodium(id, { podiums, terraces, groundBeds, posts, glazing, courtyard, bridges = [] }) {
         for (const bed of groundBeds) massing.append(svg('path', { d: massPath(bed), 'fill-rule': 'evenodd', fill: podiumGarden,
           stroke: '#56804e', 'stroke-width': .32, 'data-cell': id, 'data-podium-ground': id }));
+        drawCourtyard(massing, id, courtyard);
         for (const slab of podiums) if (!slab.band || slab.openDeck) massing.append(svg('path', { d: massPath([slab.polygon, ...slab.holes]), 'fill-rule': 'evenodd',
           fill: slab.openDeck ? podiumPaving : podiumTone(masterplan ? planMassColor : state.appearance.programs[cellUse(id)].color, slab.tier), 'stroke-linejoin': 'round', 'stroke-width': '.45',
           'data-cell': id, 'data-podium-tier': slab.tier, ...(slab.bearingBridge && { 'data-podium-bearing-bridge': id }),
@@ -2707,6 +2709,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (!show('massing')) return plan;
     const massing = svg('g', { 'data-layer': 'massing' });
     for (const [id, forms] of displayed) {
+      drawCourtyard(massing, id, massingCache.get(id).courtyard);
       for (const form of forms) {
         const piece = form.terraceBands?.[0]?.shape ?? form;
         massing.append(planPath(massPath([piece.polygon, ...piece.holes]), planMassColor, planMassEdge, .85));
@@ -2729,6 +2732,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     base.append(massing);
     return plan;
+  }
+
+  function drawCourtyard(group, id, courtyard) {
+    if (!courtyard) return;
+    for (const [kind, color] of [['paving', courtyardStone], ['border', podiumPaving]]) for (const rings of courtyard[kind]) {
+      group.append(svg('path', { d: massPath(rings), 'fill-rule':'evenodd', fill:color, 'data-cell':id, 'data-courtyard':kind }));
+    }
   }
 
   function clearPlan(drawing) {
@@ -3091,10 +3101,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     return { positions, indices };
   }
 
-  function* podiumSurfaces({ podiums, terraces, groundBeds, posts, glazing, passage, grade }, trimWalk) {
+  function* podiumSurfaces({ podiums, terraces, groundBeds, posts, glazing, passage, courtyard, grade }, trimWalk) {
     const surfaceAt = (rings, height, kind, spacing) => landscapeSurface(rings.map(ring => ring.map(({ x, z }) => [x, z])), height, kind, spacing);
     for (const bed of groundBeds) {
       yield [podiumGarden, surfaceAt(bed, (x, z) => designGround(x, z, grade ?? 0) + .22, 'podium ground planting', 5)];
+    }
+    if (courtyard) for (const [kind, color] of [['paving', courtyardStone], ['border', podiumPaving]]) for (const rings of courtyard[kind]) {
+      yield [color, { ...surfaceAt(rings, (x, z) => designGround(x, z, grade ?? 0) + .25, 'courtyard ' + kind, 1.25), noShadow:true }];
     }
     for (const terrace of terraces) {
       yield [podiumPaving, { ...surfaceAt(terrace.rings, () => terrace.y + .025, 'podium terrace'), noShadow: true }];
@@ -3357,7 +3370,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         if (!geometry) continue;
         const mesh = { positions: geometry.getAttribute('position').array, indices: geometry.index.array,
           uv: geometry.getAttribute('uv').array, renderRole: slab.band ? 'detail' : program ?? 'detail', keepStudyColor: customProgramColor(program) };
-        const color = program ? slab.band ? storeySlabTone(style.color) : style.color
+        const color = slab.podiumFoundation ? '#b8b9b3' : program ? slab.band ? storeySlabTone(style.color) : style.color
           : slab.band ? podiumPaving : podiumTone(style.color, slab.tier);
         batchSurface(color, mesh,
           slab.band ? null : textureFor(style), slab.x, slab.y, slab.z);
@@ -3978,7 +3991,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     function drawPodiumSurfaces(platform, group) {
       if (spec.physical) {
         if (platform.posts.length) {
-          const { positions, indices } = printPodiumPostSurface(platform.posts, spec.printScale);
+          const { positions, indices } = printPodiumPostSurface(selectPrintPosts(platform.posts, spec.printScale), spec.printScale);
           addMesh(positions, indices, group);
         }
         return;
@@ -4245,7 +4258,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('physical-parcel-export').hidden = layer !== 'massing';
     $('physical-export').textContent = physicalLayerOptions[layer];
     $('physical-export-hint').textContent = layer === 'massing'
-      ? 'Each massing prints on a flat base cut to its parcel outline. Heights are measured from the parcel base.'
+      ? 'Massing pieces sit directly on the flat terrain. Podium columns print as 2 mm cylinders, with fewer columns at 1:1000 and smaller scales.'
       : layer === 'terrain' ? 'Flat terrain with full-scale laser profiles and a numbered parcel placement guide.'
         : 'Model height includes the base. The STL uses millimetres.';
     $('physical-kit-hint').textContent = {
@@ -4292,8 +4305,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const platform = displayed.has(id) ? massingCache.get(id) : undefined;
     const forms = [...(displayed.get(id) ?? [])];
     let podiums = [...(platform?.podiums ?? [])];
+    const detail = resolvedPrintDetail(settings, id);
+    const posts = !outlineOnly && detail !== 'block' ? [...(platform?.posts ?? [])] : [];
     if (platform?.amenity?.solids) forms.push(...platform.amenity.solids.filter(part => !part.surfaceOnly && !['water', 'lanes', 'glass'].includes(part.kind)));
-    const detailed = !outlineOnly && resolvedPrintDetail(settings, id) === 'detailed';
+    const detailed = !outlineOnly && detail === 'detailed';
     const slabGeometry = detailed && platform ? parcelSlabs(platform) : null;
     if (slabGeometry) podiums = [...slabGeometry.podiums];
     if (detailed) forms.push(...forms.flatMap(form => form.roofSlab ?? []), ...(platform?.bridges ?? []));
@@ -4302,6 +4317,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       // Print placed assets as solid envelopes from their registered footprints.
       for (const [polygon, ...holes] of footprintComponents(item.modelOutline)) forms.push({ y: item.y, height: item.height, polygon, holes });
       podiums.push(...item.podiums, ...item.footings);
+      if (!outlineOnly && detail !== 'block') posts.push(...item.posts);
     }
     if (casinoVisible() && casino.cells.includes(id)) {
       const wing = casino.wings[id === casino.cells[0] ? 0 : 1];
@@ -4311,9 +4327,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     const site = state.placed[id]?.siteCells ?? (casinoVisible() && casino.cells.includes(id)
       ? casino.cells.filter(cell => cell !== id && physicalOwner(cell) === id) : []);
-    const baseRings = footprintComponents([id, ...site].flatMap(key => cells.get(key).rings)
+    const placementRings = footprintComponents([id, ...site].flatMap(key => cells.get(key).rings)
       .map(ring => ring.map(([x,z]) => ({x,z})))).flatMap(part => part.map(ring => ring.map(({x,z}) => [x,z])));
-    return { id, forms, podiums, baseRings, slabs: slabGeometry?.plates, posts: detailed ? platform?.posts : undefined };
+    return { id, forms, podiums, placementRings, slabs: slabGeometry?.plates, posts };
   }
 
   function printParcels(settings, outlineOnly = false) {
