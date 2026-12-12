@@ -1,4 +1,5 @@
 import { trianglesOf } from './plan-core.mjs';
+import Clipper from './vendor/clipper.mjs';
 
 const groundTile = 16;
 const contactTolerance = .04;
@@ -13,7 +14,7 @@ function projectedFacet([ax, ay, az, bx, by, bz, cx, cy, cz]) {
   const height = ([x, z]) => ay + riseX * (x - ax) + riseZ * (z - az);
   const vertices = area > 0 ? [[ax, az], [bx, bz], [cx, cz]] : [[ax, az], [cx, cz], [bx, bz]];
   const box = [Math.min(ax, bx, cx), Math.min(az, bz, cz), Math.max(ax, bx, cx), Math.max(az, bz, cz)];
-  return { vertices, box, height };
+  return { vertices, box, height, minY: Math.min(ay, by, cy), maxY: Math.max(ay, by, cy) };
 }
 
 function* groundTiles(box) {
@@ -116,6 +117,129 @@ function subtractFootprint(ring, mask) {
     if (footprintArea(inside) <= 1e-8) return [ring];
   }
   return outside;
+}
+
+const planClearance = .8;
+const aboveFacet = (upper, point, elevation) => upper.height(point) - elevation - planClearance;
+
+function coverIntervals(a, b, decks, ignoreLayer) {
+  const [x, y, z] = a;
+  // A trace can coincide with the shared edge of two upper facets.
+  const pad = 1e-7;
+  const box = [Math.min(x, b[0]) - pad, Math.min(z, b[2]) - pad, Math.max(x, b[0]) + pad, Math.max(z, b[2]) + pad];
+  const intervals = [];
+  for (const upper of overlappingFacets(decks, box)) {
+    if (upper.layer === ignoreLayer || upper.maxY < Math.min(y, b[1]) + planClearance) continue;
+    let start = 0, end = 1;
+    const limit = (left, right) => {
+      if (left < 0 && right < 0) { start = 1; end = 0; }
+      else if (left < 0) start = Math.max(start, left / (left - right));
+      else if (right < 0) end = Math.min(end, left / (left - right));
+    };
+    limit(aboveFacet(upper, [x, z], y), aboveFacet(upper, [b[0], b[2]], b[1]));
+    for (let edge = 0; edge < 3 && end > start; edge++) {
+      const distance = edgeDistance(upper.vertices[edge], upper.vertices[(edge + 1) % 3]);
+      limit(distance([x, z]), distance([b[0], b[2]]));
+    }
+    if (end - start > 1e-6) intervals.push([start, end]);
+  }
+  const merged = [];
+  for (const [start, end] of intervals.sort((a, b) => a[0] - b[0])) {
+    const previous = merged.at(-1);
+    if (previous && start <= previous[1] + 1e-6) previous[1] = Math.max(previous[1], end);
+    else merged.push([start, end]);
+  }
+  return merged;
+}
+
+const edgeSegment = (a, b, interval) => interval.map(t => [a[0] + (b[0] - a[0]) * t, a[2] + (b[2] - a[2]) * t]);
+
+const drawingScale = 100;
+const planPointKey = point => point.map(value => Math.round(value * drawingScale) / drawingScale).join(',');
+
+function joinedLines(segments) {
+  const edges = new Map(), joins = new Map();
+  for (const segment of segments) {
+    const [a, b] = segment.map(planPointKey);
+    const key = a < b ? a + '/' + b : b + '/' + a;
+    if (a === b || edges.has(key)) continue;
+    edges.set(key, [a, b]);
+    for (const point of [a, b]) {
+      if (!joins.has(point)) joins.set(point, []);
+      joins.get(point).push(key);
+    }
+  }
+  const lines = [];
+  function trace(point, key) {
+    const line = [point];
+    while (edges.has(key)) {
+      point = edges.get(key).find(end => end !== point);
+      edges.delete(key);
+      line.push(point);
+      const adjacent = joins.get(point);
+      if (adjacent.length !== 2) break;
+      key = adjacent.find(edge => edges.has(edge));
+    }
+    if (line.length > 1) lines.push('M' + line.join('L'));
+  }
+  for (const [point, incident] of joins) if (incident.length !== 2) for (const key of incident) trace(point, key);
+  for (const [key, [point]] of edges) trace(point, key);
+  return lines.join('');
+}
+
+// Use the actual surface heights at an overlap so even paths of the same tier can pass over one another.
+export function networkPlan(layers) {
+  const surface = new Map();
+  const facets = layers.map(({ positions, triangles, key }) => {
+    const faces = [];
+    for (let i = 0; i < triangles.length; i += 3) {
+      const facet = facetAt(positions, triangles, i);
+      if (!facet) continue;
+      facet.layer = key;
+      indexFacet(surface, facet);
+      faces.push(facet);
+    }
+    return faces;
+  });
+  function trace(points, ignoreLayer) {
+    const exposed = [], covered = [];
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1], b = points[i];
+      let start = 0;
+      for (const interval of coverIntervals(a, b, surface, ignoreLayer)) {
+        if (interval[0] > start) exposed.push(edgeSegment(a, b, [start, interval[0]]));
+        covered.push(edgeSegment(a, b, interval));
+        start = interval[1];
+      }
+      if (start < 1) exposed.push(edgeSegment(a, b, [start, 1]));
+    }
+    return { visible: joinedLines(exposed), hidden: joinedLines(covered) };
+  }
+  const projected = layers.map(({ positions, boundary, key, tier, outline, authored, centerline }, index) => {
+    const occluded = [], hidden = [];
+    for (const facet of facets[index]) {
+      for (const upper of overlappingFacets(surface, facet.box)) {
+        if (upper.layer === key || upper.maxY < facet.minY + planClearance) continue;
+        const mask = clipToFootprint(clipFacet(facet.vertices, point => aboveFacet(upper, point, facet.height(point))), upper.vertices);
+        if (footprintArea(mask) <= minimumPavingArea) continue;
+        const path = mask.map(([x, z]) => ({ X: Math.round(x * drawingScale), Y: Math.round(z * drawingScale) }));
+        if (Clipper.Clipper.Area(path) > .5) occluded.push(path);
+      }
+    }
+    if (!centerline) for (let i = 0; i < boundary.length; i += 2) {
+      const a = positions.slice(boundary[i] * 3, boundary[i] * 3 + 3);
+      const b = positions.slice(boundary[i + 1] * 3, boundary[i + 1] * 3 + 3);
+      for (const interval of coverIntervals(a, b, surface)) hidden.push(edgeSegment(a, b, interval));
+    }
+    const op = new Clipper.Clipper(), rings = new Clipper.Paths();
+    if (occluded.length) {
+      op.AddPaths(occluded, Clipper.PolyType.ptSubject, true);
+      op.Execute(Clipper.ClipType.ctUnion, rings, Clipper.PolyFillType.pftNonZero, Clipper.PolyFillType.pftNonZero);
+    }
+    const mask = rings.map(ring => 'M' + ring.map(({ X, Y }) => X / drawingScale + ',' + Y / drawingScale).join('L') + 'Z').join('');
+    return { key, tier, authored, outline, mask, underpasses: centerline ? trace(centerline, key).hidden : joinedLines(hidden) };
+  });
+  return { layers: projected, trace };
 }
 
 export function podiumWalkClipper(decks) {

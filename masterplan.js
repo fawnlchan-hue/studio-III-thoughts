@@ -11,7 +11,7 @@ import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
 import { commercialFacadeSurfaces, commercialPodiumSurfaces, podiumGlazingSurface, podiumKinds, podiumPostSurface, printPodiumPostSurface,
   slabPlateMesh, storeySlabMesh } from './tectonics.mjs';
-import { deckGroundMask, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
+import { deckGroundMask, networkPlan, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
 import { journeyAreaRing, journeyPathLabels, journeyPeople, journeySettings, journeysInArea, mapJourneys } from './journeys.mjs';
 import { areaCirculation, focusPlanBounds, journeyBoard, perspectiveMoment, riverViewpoint } from './journey-presentation.mjs';
 import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
@@ -220,7 +220,11 @@ const mergeFields = {
   roofDepth: ['Connecting mass depth', 1.5, 10, .5, ' m'],
   landing: ['Overlap into each cell', 1, 8, .5, ' m'],
 };
-const drawingLayers = { river: 'River', guide: 'Maya network guide', cells: 'Parcel boundaries', massing: 'Proposed massing', merges: 'Overhead merges', envelopes: 'Parent form outlines', routes: 'Route hierarchy', test: 'Tested walk', notes: 'Callouts' };
+const drawingLayers = { river: 'River', guide: 'Main network', cells: 'Site and parcels', massing: 'Proposed massing', merges: 'Overhead merges', envelopes: 'Parent form outlines', routes: 'Traced routes', test: 'Tested walk', notes: 'Callouts' };
+const planNetworkColors = { high: ['#e8e6ed', '#bfb9c9'], moderate: ['#f0eef2', '#d5d0d9'], low: ['#fdfcfb', '#ded9da'] };
+const planParcelColors = { parcel: '#f5f3f0', landscape: '#eef1e8' };
+const planUnderpass = { fill: 'none', stroke: '#726578', 'stroke-width': .8, 'stroke-opacity': .34,
+  'stroke-dasharray': '1 3', 'stroke-linecap': 'round', 'vector-effect': 'non-scaling-stroke' };
 const profileLabels = { resident: 'Resident', visitor: 'Visitor', event: 'Event crowd' };
 const walkPriorities = { direct: 'Direct', elevated: 'Elevated walk', public: 'Via public stops' };
 const publicStopTypes = new Set(['public', 'amenities', 'culture']);
@@ -2013,6 +2017,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   function draw() {
     if (journeysActive()) { drawJourneys(); return; }
+    if (mode === 'drawing' && drawingTab === 'diagram') { drawPresentationPlan(); return; }
     map.removeAttribute('data-drawing');
     const svgGroup = (name, attrs) => {
       if (!drawingLayer(name)) return null;
@@ -2252,15 +2257,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       for (const id of mergeTargets.keys()) appendMergeTarget(id);
     }
     const notes = svgGroup('notes', { 'font-family': 'sans-serif', stroke: '#fbf5ed', 'paint-order': 'stroke' });
-    if (notes) for (const item of state.notes) {
-      notes.append(svg('path', { d: 'M' + XY(item) + 'l7 -8h4', stroke: '#5b3b51', fill: 'none', 'stroke-width': 1 }));
-      notes.append(svg('text', { x: item.x + 13, y: item.z - 7, fill: '#49243c', 'font-size': 6, 'stroke-width': 1.6 }, item.text));
-    }
+    if (notes) appendPlanNotes(notes);
     if (mode === 'building') drawBuildingSite();
     if (physicalActive()) drawPhysicalCrop();
   }
 
-  let journeyNetwork, studyArea, journeyRoutes = {}, journeyContext;
+  let journeyNetwork, studyArea, journeyRoutes = {};
   let circlingJourney = false, journeyDraft = null, activeJourneyPause = null;
   let journeyFrames = new WeakMap(), unavailableJourneyRenders = new WeakSet(), journeyRenderRequest = 0, journeySceneJob;
   const journeysActive = () => mode === 'development' && tool === 'journeys';
@@ -2440,11 +2442,150 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
   }
 
+  const planPath = (d, fill, stroke = 'none', width = .65) => svg('path', { d, fill, stroke, 'stroke-width': width,
+    'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round', 'fill-rule': 'evenodd' });
+  let planContext, mappedPlan, tracedPlan;
+  const emptyPlan = networkPlan([]);
+
+  function appendPlanNotes(notes) {
+    for (const item of state.notes) {
+      notes.append(svg('path', { d: 'M' + XY(item) + 'l7 -8h4', stroke: '#5b3b51', fill: 'none', 'stroke-width': 1 }));
+      notes.append(svg('text', { x: item.x + 13, y: item.z - 7, fill: '#49243c', 'font-size': 6, 'stroke-width': 1.6 }, item.text));
+    }
+  }
+
+  function presentationNetwork(showMapped, showTraced) {
+    const visibleGuides = showTraced ? graph.guides.filter(({ tier }) => graph.grounds[tier].visible) : [];
+    const cacheKey = showMapped + '/' + groundNetworkKey;
+    if (visibleGuides.length && tracedPlan?.key === cacheKey) return tracedPlan.plan;
+    if (!visibleGuides.length && (!showMapped || mappedPlan)) return showMapped ? mappedPlan : emptyPlan;
+    const mapped = showMapped ? decks.map(deck => ({ ...deck, key: deck.tier,
+      outline: networkBase.find(([, tier]) => tier === deck.tier)?.[0] ?? '' })) : [];
+    const traced = visibleGuides.flatMap(guide => {
+      const strip = studyPathStrip(guide, graph.grounds[guide.tier]);
+      if (!strip) return [];
+      const left = [], right = [], centerline = [];
+      for (let i = 0; i < strip.positions.length; i += 6) {
+        const [ax, ay, az, bx, by, bz] = strip.positions.slice(i, i + 6);
+        left.push([ax, az]);
+        right.push([bx, bz]);
+        centerline.push([(ax + bx) / 2, (ay + by) / 2, (az + bz) / 2]);
+      }
+      return [{ key: 'route-' + guide.index, tier: guide.tier, authored: true, positions: strip.positions, triangles: strip.indices,
+        centerline, outline: ringPath([[...left, ...right.reverse()]]) }];
+    });
+    const plan = networkPlan([...mapped, ...traced]);
+    if (showMapped) for (const [outline, tier] of networkBase) {
+      if (!mapped.some(layer => layer.tier === tier)) plan.layers.push({ key: tier, tier, outline });
+    }
+    const priority = ['low', 'moderate', 'high'];
+    plan.layers.sort((a, b) => priority.indexOf(a.tier) - priority.indexOf(b.tier));
+    if (visibleGuides.length) tracedPlan = { key: cacheKey, plan };
+    else mappedPlan = plan;
+    return plan;
+  }
+
+  function appendPlanNetwork(base, showMapped, showTraced) {
+    const plan = presentationNetwork(showMapped, showTraced);
+    const network = svg('g', { 'data-layer': 'guide' });
+    const hidden = svg('g', { 'data-layer': 'underpasses' });
+    const defs = svg('defs');
+    const [x, y, width, height] = frames.site;
+    for (const { key, tier, outline, mask, underpasses, authored } of plan.layers) {
+      const deck = planPath(outline, ...planNetworkColors[tier]);
+      deck.setAttribute(authored ? 'data-presentation-route' : 'data-plan-network', tier);
+      if (mask) {
+        const id = 'plan-deck-' + key;
+        const clip = svg('mask', { id, maskUnits: 'userSpaceOnUse', x, y, width, height });
+        clip.append(svg('rect', { x, y, width, height, fill: 'white' }), svg('path', { d: mask, fill: 'black', 'fill-rule': 'evenodd' }));
+        defs.append(clip);
+        deck.setAttribute('mask', 'url(#' + id + ')');
+      }
+      network.append(deck);
+      if (underpasses) hidden.append(svg('path', { d: underpasses, ...planUnderpass, 'data-plan-underpass': tier }));
+    }
+    base.append(defs, network, hidden);
+    return plan;
+  }
+
+  function appendPlanBase(base, presentation = false) {
+    const show = name => !presentation || drawingLayer(name);
+    if (show('river')) base.append(svg('path', { d: riverBase, fill: '#e5eff0', 'data-layer': 'river' }));
+    if (show('cells')) {
+      planContext ??= meshDrawing(model.objects.filter(object => object.group === 'context'));
+      const parcels = svg('g', { 'data-layer': 'cells' });
+      parcels.append(svg('path', { d: planContext, fill: '#edebed' }));
+      for (const [id, d] of cellGraphics) parcels.append(planPath(d,
+        displayedParks.has(id) || cellUse(id) === 'public' ? planParcelColors.landscape : planParcelColors.parcel, '#dfdad7'));
+      base.append(parcels);
+    }
+    const plan = appendPlanNetwork(base, show('guide'), presentation && show('routes'));
+    if (!show('massing')) return plan;
+    const massing = svg('g', { 'data-layer': 'massing' });
+    for (const [id, forms] of displayed) {
+      for (const piece of forms) massing.append(planPath(massPath([piece.polygon, ...piece.holes]), '#e6e2e3', '#ae9fa7', .85));
+      for (const part of massingCache.get(id).amenity?.solids ?? []) {
+        if (['paving', 'canopy', 'water'].includes(part.kind)) {
+          massing.append(planPath(massPath([part.polygon, ...part.holes]), part.kind === 'water' ? '#dcebec' : '#e9e5df', '#bdb6b3'));
+        }
+      }
+    }
+    for (const [id, config] of Object.entries(state.placed)) {
+      const item = placementFor(id, config);
+      massing.append(planPath(massPath(item.podiumOutline.length ? item.podiumOutline : [item.polygon]), '#e5e2e4', '#a89ca8', .85));
+    }
+    if (casinoVisible()) {
+      for (const wing of casino.wings) massing.append(planPath(ringPath(wing.plan), '#e9e3e6', '#ad9eaa', .85));
+      massing.append(planPath(ringPath(casino.bridgePlan), '#e9e3e6', '#ad9eaa', .85));
+    }
+    base.append(massing);
+    return plan;
+  }
+
+  function clearPlan(drawing) {
+    map.setAttribute('data-drawing', drawing);
+    map.replaceChildren(svg('rect', { x: -10000, y: -10000, width: 20000, height: 20000, fill: '#fff' }));
+  }
+
+  function drawPresentationPlan() {
+    clearPlan('presentation');
+    const base = svg('g', { 'data-layer': 'presentation-base', 'pointer-events': 'none' });
+    const network = appendPlanBase(base, true);
+    if (drawingLayer('merges')) for (const span of spans) {
+      if (!span.error) base.append(planPath(massPath([span.polygon]), '#ebe5e9', '#a998a5'));
+    }
+    if (drawingLayer('envelopes')) for (const id of displayed.keys()) {
+      const envelope = massingCache.get(id)?.envelope;
+      if (envelope?.length) base.append(planPath(massPath(envelope), 'none', '#b8aeb6', .45));
+    }
+    if (drawingLayer('routes')) {
+      const named = new Set();
+      for (const node of graph.nodes) {
+        if (!node.name || named.has(node.node) || !graph.grounds[node.tier].visible) continue;
+        named.add(node.node);
+        base.append(svg('circle', { cx: node.x, cy: node.z, r: 1.1, fill: '#736377' }));
+        base.append(svg('text', { x: node.x + 2.5, y: node.z - 2, 'font-size': 4.5, 'font-family': 'sans-serif',
+          fill: '#594c60', stroke: '#fff', 'stroke-width': .85, 'paint-order': 'stroke' }, node.name));
+      }
+    }
+    const walkResult = drawingLayer('test') ? computeWalk() : null;
+    if (walkResult?.points) {
+      const { visible, hidden } = network.trace(walkResult.points.map(({ x, y, z }) => [x, y, z]));
+      base.append(svg('path', { d: visible, fill: 'none', stroke: '#a4702e', 'stroke-opacity': .75, 'stroke-width': 1.6,
+        'vector-effect': 'non-scaling-stroke', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'data-layer': 'test' }));
+      if (hidden) base.append(svg('path', { d: hidden, ...planUnderpass, stroke: '#a4702e', 'data-plan-underpass': 'walk' }));
+    }
+    if (drawingLayer('notes')) {
+      const notes = svg('g', { 'data-layer': 'notes', 'font-family': 'sans-serif', stroke: '#fff', 'paint-order': 'stroke' });
+      appendPlanNotes(notes);
+      base.append(notes);
+    }
+    map.append(base);
+  }
+
   function drawJourneys() {
     const focus = drawingJourneyArea() ? null : activeJourneyArea();
-    map.setAttribute('data-drawing', 'journeys');
-    map.replaceChildren(svg('rect', { x: -10000, y: -10000, width: 20000, height: 20000, fill: '#fff' }));
-    journeyContext ??= meshDrawing(model.objects.filter(object => object.group === 'context'));
+    clearPlan('journeys');
     const base = svg('g', { 'data-layer': 'journey-base', 'pointer-events': 'none' });
     if (focus) {
       const defs = svg('defs'), clip = svg('clipPath', { id: 'journey-paper-clip' });
@@ -2454,28 +2595,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       map.append(defs);
       base.setAttribute('clip-path', 'url(#journey-paper-clip)');
     }
-    const path = (d, fill, stroke = 'none', width = .65) => svg('path', { d, fill, stroke, 'stroke-width': width,
-      'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round', 'fill-rule': 'evenodd' });
-    base.append(svg('path', { d: riverBase, fill: '#e5eff0' }), svg('path', { d: journeyContext, fill: '#edebed' }));
-    for (const [id, d] of cellGraphics) base.append(path(d, displayedParks.has(id) || cellUse(id) === 'public' ? '#eef1e8' : '#f5f3f0', '#dfdad7'));
-    const mapTones = { high: ['#e8e6ed', '#bfb9c9'], moderate: ['#f0eef2', '#d5d0d9'], low: ['#fdfcfb', '#ded9da'] };
-    for (const [d, tier] of networkBase) base.append(path(d, ...mapTones[tier]));
-    for (const [id, forms] of displayed) {
-      for (const piece of forms) base.append(path(massPath([piece.polygon, ...piece.holes]), '#e6e2e3', '#ae9fa7', .85));
-      for (const part of massingCache.get(id).amenity?.solids ?? []) {
-        if (['paving', 'canopy', 'water'].includes(part.kind)) {
-          base.append(path(massPath([part.polygon, ...part.holes]), part.kind === 'water' ? '#dcebec' : '#e9e5df', '#bdb6b3'));
-        }
-      }
-    }
-    for (const [id, config] of Object.entries(state.placed)) {
-      const item = placementFor(id, config);
-      base.append(path(massPath(item.podiumOutline.length ? item.podiumOutline : [item.polygon]), '#e5e2e4', '#a89ca8', .85));
-    }
-    if (casinoVisible()) {
-      for (const wing of casino.wings) base.append(path(ringPath(wing.plan), '#e9e3e6', '#ad9eaa', .85));
-      base.append(path(ringPath(casino.bridgePlan), '#e9e3e6', '#ad9eaa', .85));
-    }
+    appendPlanBase(base);
     map.append(base, areaCirculation(focus, shownJourneys(), state.journeys.person, activeJourneyPause));
     drawJourneyDraft(journeyDraft);
   }
@@ -4826,7 +4946,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const mapHeight = mapWidth * h / w;
     const sheetHeight = mapHeight + 158;
     const sheet = svg('svg', { xmlns: map.namespaceURI, width, height: sheetHeight, viewBox: '0 0 ' + width + ' ' + sheetHeight });
-    sheet.append(svg('rect', { width: '100%', height: '100%', fill: '#fffaf4' }));
+    sheet.append(svg('rect', { width: '100%', height: '100%', fill: '#fff' }));
     sheet.append(svg('text', { x: pad, y: 31, 'font-size': 23, 'font-family': 'Georgia, serif', fill: '#37283a' }, state.drawing.title || 'West Village'));
     const plan = map.cloneNode(true);
     plan.removeAttribute('id');
@@ -4835,19 +4955,22 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     sheet.append(plan);
     const legendY = mapHeight + 82;
     let legendX = pad;
-    if (state.drawing.layers.routes && state.edges.length) {
-      for (const [tier, style] of Object.entries(tiers)) {
-        if (!graph.grounds[tier].visible) continue;
-        sheet.append(svg('line', { x1: legendX, y1: legendY - 4, x2: legendX + 29, y2: legendY - 4,
-          stroke: style.color, 'stroke-width': style.width, 'stroke-dasharray': style.dash ?? 'none' }));
-        sheet.append(svg('text', { x: legendX + 36, y: legendY, 'font-size': 14, 'font-family': 'sans-serif', fill: '#37283a' }, style.label));
-        legendX += 109;
-      }
+    const visibleTiers = new Set([...plan.querySelectorAll('[data-plan-network], [data-presentation-route]')]
+      .map(path => path.dataset.planNetwork ?? path.dataset.presentationRoute));
+    for (const tier of visibleTiers) {
+      const [fill, stroke] = planNetworkColors[tier];
+      sheet.append(svg('rect', { x: legendX, y: legendY - 11, width: 24, height: 9, fill, stroke, 'stroke-width': .85 }));
+      sheet.append(svg('text', { x: legendX + 31, y: legendY, 'font-size': 13, 'font-family': 'sans-serif', fill: '#37283a' }, tiers[tier].label));
+      legendX += 102;
+    }
+    if (plan.querySelector('[data-plan-underpass]')) {
+      sheet.append(svg('line', { x1: legendX, y1: legendY - 5, x2: legendX + 24, y2: legendY - 5, ...planUnderpass }));
+      sheet.append(svg('text', { x: legendX + 31, y: legendY, 'font-size': 13, 'font-family': 'sans-serif', fill: '#37283a' }, 'Underpass'));
     }
     if (state.drawing.layers.cells) {
       let left = pad;
-      for (const [label, color] of Object.values(parcelUses)) {
-        sheet.append(svg('rect', { x: left, y: legendY + 12, width: 10, height: 10, fill: color }));
+      for (const [label, color] of [['Parcels', planParcelColors.parcel], ['Public landscape', planParcelColors.landscape]]) {
+        sheet.append(svg('rect', { x: left, y: legendY + 12, width: 10, height: 10, fill: color, stroke: '#dfdad7', 'stroke-width': .85 }));
         sheet.append(svg('text', { x: left + 15, y: legendY + 22, 'font-size': 12, 'font-family': 'sans-serif', fill: '#37283a' }, label));
         left += label.length * 6.7 + 32;
       }

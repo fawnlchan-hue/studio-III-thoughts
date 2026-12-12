@@ -33,7 +33,7 @@
 #journey-focus-status:empty { display:none; }
 #map[data-journey-circle] { cursor:crosshair; }
 #map[data-journey-circle] [data-cell]:hover { cursor:crosshair; filter:none; }
-#map[data-drawing="journeys"] { background:#fff; }
+#map:is([data-drawing="journeys"], [data-drawing="presentation"]) { background:#fff; }
 .journey-layout main { padding-top:12px; }
 .journey-layout .intro, .journey-layout .mode-bar { display:none; }
 .journey-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin-bottom:12px; }
