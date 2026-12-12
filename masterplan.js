@@ -16,7 +16,7 @@ import { groundBelowDecks, networkPlan, podiumWalkClipper, thickenDeck } from '.
 import { journeyAreaRing, journeyPathLabels, journeyPeople, journeySettings, journeysInArea, mapJourneys, siteRoamingRoutes } from './journeys.mjs';
 import { areaCirculation, focusPlanBounds, journeyBoard, perspectiveMoment, riverViewpoint } from './journey-presentation.mjs';
 import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
-import { migrateParcelStudy, parcelTargets } from './parcel-migration.mjs';
+import { migrateParcelStudy, parcelTargets, previousParcelCells } from './parcel-migration.mjs';
 import { parcelPlacementSvg, physicalDimensions, physicalSettings, physicalStl, prepareMassingLayer, preparePhysicalModel,
   printDetailLevels, resolvedPrintDetail, terrainCutSvg } from './physical-model.mjs';
 import { buildPrintKit } from './print-kit.mjs';
@@ -583,8 +583,8 @@ const nameOf = node => node.name || 'Junction ' + (node.node ?? node.id);
 
 function readStudy(value, cells, legacyCenters, partition) {
   if (![1, 2, 3].includes(value?.version) || !Array.isArray(value.nodes) || !Array.isArray(value.edges)) throw new Error('Choose a West Village masterplan study.');
-  const relocated = partition.previousCells && value.parcelRevision !== partition.parcelRevision;
-  if (relocated) value = migrateParcelStudy(value, cells, partition.previousCells, legacyCenters);
+  const relocated = previousParcelCells(partition, value.parcelRevision);
+  if (relocated) value = migrateParcelStudy(value, cells, relocated, legacyCenters);
   const result = blankStudy(partition.parcelRevision);
   const used = new Set();
   result.nodes = value.nodes.filter(node => pointValid(node) && Number.isSafeInteger(node.id) && node.id > 0 && !used.has(node.id) && used.add(node.id)).map(node => ({
@@ -848,7 +848,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       const saved = await withStudy(database, 'readonly', store => store.get('active'));
       if (saved) state = readStudy(saved, cells, legacyCenters, partition);
       let backedUp = partition.previousCells && await withStudy(database, 'readonly', store => store.getKey(backupKey)).catch(() => null);
-      const hasParcelEdits = saved && (['fills', 'excluded', 'classifications', 'placed'].some(key => Object.keys(saved[key] ?? {}).length) || saved.merges?.length);
+      const hasParcelEdits = saved && (['fills', 'excluded', 'classifications', 'placed'].some(key => Object.keys(saved[key] ?? {}).length)
+        || Object.keys(saved.grading?.parcels ?? {}).length || saved.merges?.length);
       if (partition.previousCells && !backedUp && hasParcelEdits && saved.parcelRevision !== partition.parcelRevision) {
         try {
           await withStudy(database, 'readwrite', store => store.add(saved, backupKey));
@@ -5510,7 +5511,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   updateGround();
   updateGrading();
   updateAppearance();
-  const previousWorkspace = restored.parcelRevision !== partition.parcelRevision ? partition.previousCells : null;
+  const previousWorkspace = previousParcelCells(partition, restored.parcelRevision);
   selectCell(parcelTargets(restored.selected, cells, previousWorkspace)[0]?.[0]);
   restoreWalkControls();
   for (const id of workspaceInputs) {

@@ -1,3 +1,8 @@
+export function previousParcelCells(partition, revision) {
+  if (revision === partition.parcelRevision) return null;
+  return partition.previousCellsByRevision?.get(revision) ?? partition.previousCells;
+}
+
 export function parcelTargets(id, cells, previousCells) {
   if (previousCells && Object.hasOwn(previousCells, id)) return previousCells[id].targets.filter(([target]) => cells.has(target));
   return cells.has(id) ? [[id, Infinity]] : [];
@@ -44,5 +49,6 @@ export function migrateParcelStudy(study, cells, previousCells, legacyCenters) {
   const walk = study.walk?.to?.startsWith?.('landmark:') && moved.has(study.walk.to.slice(9))
     ? { ...study.walk, to: 'landmark:' + moved.get(study.walk.to.slice(9)) } : study.walk;
 
-  return { ...study, fills: parcelValues(study.fills), excluded: parcelValues(study.excluded), classifications: parcelValues(study.classifications), placed, merges, walk };
+  const grading = study.grading && { ...study.grading, parcels: parcelValues(study.grading.parcels) };
+  return { ...study, fills: parcelValues(study.fills), excluded: parcelValues(study.excluded), classifications: parcelValues(study.classifications), grading, placed, merges, walk };
 }
