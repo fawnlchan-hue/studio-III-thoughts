@@ -885,6 +885,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   let sheets;
   let sheetsLoading;
   let drawingTab = 'studio';
+  let diagramSheetArea, diagramAreaDraft, selectingDiagramArea = false;
   let physicalCache, physicalMeasureTimer, physicalDraft;
   let sketchingCrop = false;
   let studioFrame, studioReady = false, designRevision = 0, lastStudioSync = null;
@@ -1006,7 +1007,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     ));
     try {
       localStorage.setItem(key + '.workspace', JSON.stringify({
-        mode, tool, view, selected, frame, frame3D, camera: savedCamera, inputs, details, drawingTab, parcelRevision: partition.parcelRevision,
+        mode, tool, view, selected, frame, frame3D, camera: savedCamera, inputs, details, drawingTab, diagramSheetArea, parcelRevision: partition.parcelRevision,
         fillDraft, mergeDraft, mergeNeighbor: activeMerge && (activeMerge.a === selected ? activeMerge.b : activeMerge.a),
       }));
     } catch {}
@@ -2788,6 +2789,31 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   function drawPresentationPlan() {
     clearPlan('presentation');
     map.append(presentationPlan());
+    drawDiagramSheetArea();
+  }
+
+  function drawDiagramSheetArea() {
+    map.querySelector('[data-diagram-sheet-area]')?.remove();
+    const area = diagramAreaDraft ?? diagramSheetArea;
+    if (area) {
+      const [x, y, width, height] = area;
+      map.append(svg('rect', { x, y, width, height, fill: '#5484d5', 'fill-opacity': '.12', stroke: '#174f99',
+        'stroke-width': 2, 'stroke-dasharray': '6 4', 'vector-effect': 'non-scaling-stroke',
+        'pointer-events': 'none', 'data-diagram-sheet-area': '' }));
+    }
+  }
+
+  function setDiagramAreaSelection(active) {
+    selectingDiagramArea = active;
+    diagramAreaDraft = undefined;
+    $('select-diagram-area').setAttribute('aria-pressed', active);
+    $('clear-diagram-area').disabled = !diagramSheetArea;
+    $('diagram-area-info').textContent = active ? 'Drag a rectangle on the plan.' : diagramSheetArea
+      ? `${diagramSheetArea[2].toFixed(1)} × ${diagramSheetArea[3].toFixed(1)} m selected` : 'The current view is used until you select an area.';
+    if (mode === 'drawing' && drawingTab === 'diagram') {
+      drawDiagramSheetArea();
+      instruction();
+    }
   }
 
   function drawJourneys() {
@@ -4149,7 +4175,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (!studioFrame || !studioReady) return;
     const diagramOnly = drawingTab === 'diagram-sheet';
     const graphic = new XMLSerializer().serializeToString(presentationPlan(true));
-    studioFrame.contentWindow.postMessage({ type: 'mega-fawna:plan-diagram', graphic, frame, open: diagramOnly }, location.origin);
+    studioFrame.contentWindow.postMessage({ type: 'mega-fawna:plan-diagram', graphic,
+      frame: diagramSheetArea ?? frame, open: diagramOnly }, location.origin);
     if (diagramOnly) return;
     const revision = designRevision;
     if (!force && revision === lastStudioSync) return;
@@ -4191,6 +4218,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const sheet = mode === 'drawing' && tab === 'sheets';
     const studio = mode === 'drawing' && isStudioTab(tab);
     const physical = physicalActive();
+    setDiagramAreaSelection(false);
     if (!physical) setPhysicalSketch(false);
     $('sheet-stage').hidden = $('sheet-controls').hidden = !sheet;
     $('physical-tools').hidden = !physical;
@@ -4211,7 +4239,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (!studioFrame) {
         studioFrame = document.createElement('iframe');
         studioFrame.title = 'Mega Fawna Drawing Studio';
-        studioFrame.src = './drawing-studio/index.html?embedded=1&theme=white-blue&v=diagram-sheet';
+        studioFrame.src = './drawing-studio/index.html?embedded=1&theme=white-blue&v=diagram-sheet-pages';
         $('studio-stage').append(studioFrame);
         $('studio-status').textContent = 'Opening Drawing Studio…';
       } else syncStudio();
@@ -4606,7 +4634,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       ? drawingTab === 'sheets' ? 'Drag to position the drawing on the sheet.'
         : physicalActive() ? state.drawing.physical.layer === 'parcels' ? 'Click a parcel on the plan or check it in the list to include it.'
           : sketchingCrop ? 'Drag across the plan to set the model crop.' : 'Zoom or pan the plan. Use Draw crop to change the model extent.'
-        : addingNote ? 'Click to anchor the callout.' : 'Plan diagram · zoom or drag to compose.'
+        : selectingDiagramArea ? 'Drag around the part of the plan you want to print. Escape cancels.'
+          : addingNote ? 'Click to anchor the callout.' : 'Plan diagram · zoom or drag to compose.'
       : mode === 'building' ? 'Place a major building or click an existing building to edit it.' : tool === 'network'
         ? tracing ? 'Trace points or click an existing junction. Escape ends the path.' : 'Trace a path or choose a junction to edit.'
         : journeysActive() ? circlingJourney ? 'Drag a loop around the network area. Escape cancels.' : 'Choose a focus area to compare local circulation.'
@@ -4964,6 +4993,16 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   });
   $('open-sheets').addEventListener('click', () => showDrawingTab('sheets'));
   $('open-studio').addEventListener('click', () => showDrawingTab('studio'));
+  $('select-diagram-area').addEventListener('click', () => {
+    addingNote = false;
+    $('add-note').setAttribute('aria-pressed', 'false');
+    setDiagramAreaSelection(!selectingDiagramArea);
+  });
+  $('clear-diagram-area').addEventListener('click', () => {
+    diagramSheetArea = undefined;
+    setDiagramAreaSelection(false);
+    saveWorkspace();
+  });
   $('diagram-to-sheet').addEventListener('click', () => showDrawingTab('diagram-sheet'));
   $('open-physical').addEventListener('click', () => showDrawingTab('physical'));
   $('sync-studio').addEventListener('click', () => syncStudio(true));
@@ -5068,9 +5107,16 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     return { x: point.x, z: point.y };
   }
 
+  function diagramAreaFromDrag(start, end) {
+    const [left, top, width, height] = frame;
+    const x = Math.max(left, Math.min(start.x, end.x)), z = Math.max(top, Math.min(start.z, end.z));
+    return [x, z, Math.max(0, Math.min(left + width, Math.max(start.x, end.x)) - x),
+      Math.max(0, Math.min(top + height, Math.max(start.z, end.z)) - z)];
+  }
+
   map.addEventListener('wheel', event => {
     event.preventDefault();
-    if (gesture?.focusPoints) return;
+    if (gesture?.focusPoints || gesture?.diagramStart) return;
     zoom(Math.exp(Math.max(-400, Math.min(400, event.deltaY)) * .0015), planPoint(event));
   }, { passive: false });
 
@@ -5079,6 +5125,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (!event.isPrimary || event.button !== 0) return;
     gesture = { x: event.clientX, y: event.clientY, frame: [...frame], scale: map.getScreenCTM().a, target: event.target, moved: false,
       cropStart: sketchingCrop && physicalActive() ? planPoint(event) : null,
+      diagramStart: selectingDiagramArea && mode === 'drawing' && drawingTab === 'diagram' ? planPoint(event) : null,
       focusPoints: circlingJourney && journeysActive() ? [planPoint(event)] : null };
     map.setPointerCapture(event.pointerId);
   });
@@ -5087,6 +5134,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
     if (Math.hypot(dx, dy) < 4 && !gesture.moved) return;
     gesture.moved = true;
+    if (gesture.diagramStart) {
+      if (selectingDiagramArea) {
+        diagramAreaDraft = diagramAreaFromDrag(gesture.diagramStart, planPoint(event));
+        drawDiagramSheetArea();
+      }
+      return;
+    }
     if (gesture.focusPoints) {
       const point = planPoint(event);
       if (meters(gesture.focusPoints.at(-1), point) >= 3 / gesture.scale) gesture.focusPoints.push(point);
@@ -5107,8 +5161,18 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   });
   map.addEventListener('pointerup', event => {
     if (!gesture) return;
-    const { target, moved, cropStart, focusPoints } = gesture;
+    const { target, moved, cropStart, focusPoints, diagramStart } = gesture;
     gesture = null;
+    if (diagramStart) {
+      if (!selectingDiagramArea || !moved) return;
+      const area = diagramAreaFromDrag(diagramStart, planPoint(event));
+      if (area[2] > 0 && area[3] > 0) {
+        diagramSheetArea = area;
+        setDiagramAreaSelection(false);
+        saveWorkspace();
+      } else setDiagramAreaSelection(true);
+      return;
+    }
     if (focusPoints) {
       const draft = journeyAreaRing(focusPoints.concat(planPoint(event)));
       setJourneyCircle(!draft, draft);
@@ -5201,6 +5265,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   });
   map.addEventListener('pointercancel', () => {
     if (gesture?.cropStart) { setPhysicalSketch(false); updatePhysicalControls(); }
+    if (gesture?.diagramStart) setDiagramAreaSelection(false);
     if (gesture?.focusPoints) setJourneyCircle(false);
     gesture = null;
   });
@@ -5296,6 +5361,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   $('clear-walk').addEventListener('click', () => { walk = state.walk = null; refresh(true); });
   window.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || presentation.open) return;
+    if (selectingDiagramArea) setDiagramAreaSelection(false);
     if (drawingJourneyArea()) { gesture = null; setJourneyCircle(false); if (journeysActive()) frameJourneyArea(); }
     closeBuildingPicker();
     cancelMergePick();
@@ -5334,6 +5400,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       $('note').focus();
       return;
     }
+    if (selectingDiagramArea) setDiagramAreaSelection(false);
     addingNote = !addingNote;
     $('add-note').setAttribute('aria-pressed', addingNote);
     instruction();
@@ -5606,6 +5673,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   for (const id of ['note', 'destination']) $(id).addEventListener('input', saveWorkspace);
   if (Array.isArray(restored.frame) && restored.frame.length === 4 && restored.frame.every(Number.isFinite)
     && restored.frame[2] > 0 && restored.frame[3] > 0) frame = restored.frame;
+  if (Array.isArray(restored.diagramSheetArea) && restored.diagramSheetArea.length === 4 && restored.diagramSheetArea.every(Number.isFinite)
+    && restored.diagramSheetArea[2] > 0 && restored.diagramSheetArea[3] > 0) diagramSheetArea = restored.diagramSheetArea;
   if (['site', 'project'].includes(restored.frame3D)) frame3D = restored.frame3D;
   savedCamera = restored.camera;
   updateFrame();

@@ -100,6 +100,11 @@ const openDrawingWorkspace = (() => {
   let areaSheet = 0, areaSet = null, editingCustomScale = false;
   let planDiagram, pendingDiagramSelection = false;
   const capturedArea = () => settings.view === 'nav' && base?.region;
+  function currentSheetArea() {
+    if (settings.view !== 'diagram' || !planDiagram) return capturedArea();
+    const [left, top, width, height] = planDiagram.frame;
+    return { left, top, right: left + width, bottom: top + height };
+  }
   function syncScale() {
     const custom = editingCustomScale || (settings.scale !== 'auto' && !DRAWING_SCALES.includes(Number(settings.scale)));
     scaleSelect.value = custom ? 'custom' : settings.scale;
@@ -581,7 +586,7 @@ const openDrawingWorkspace = (() => {
     $('placeDrawingPlane').disabled = allPlans();
     $('drawingRendering').disabled = $('drawingGlazing').disabled = diagram;
     $('clipMenuToggle').disabled = !sourceModel;
-    $('centerDrawing').disabled = allPlans() || Boolean(capturedArea());
+    $('centerDrawing').disabled = allPlans() || Boolean(currentSheetArea());
     syncSectionControls();
   }
   $('syncViewOrientations').onclick = () => {
@@ -1164,16 +1169,19 @@ const openDrawingWorkspace = (() => {
     const areaWidth = bounds.right - bounds.left, areaHeight = bounds.bottom - bounds.top;
     const columns = Math.max(1, Math.ceil(areaWidth / tileWidth - 1e-9));
     const rows = Math.max(1, Math.ceil(areaHeight / tileHeight - 1e-9));
-    return { bounds, denominator, tileWidth, tileHeight, columns, count: columns * rows,
+    return { bounds, viewport, denominator, tileWidth, tileHeight, columns, count: columns * rows,
       left: bounds.left - (columns * tileWidth - areaWidth) / 2,
       top: bounds.top - (rows * tileHeight - areaHeight) / 2 };
   }
 
+  function areaTileOrigin(set, index) {
+    return [set.left + (index % set.columns) * set.tileWidth, set.top + Math.floor(index / set.columns) * set.tileHeight];
+  }
+
   function renderAreaSheet(set, index, camera, clips, paper, section) {
-    const { bounds, denominator, tileWidth, tileHeight, columns } = set;
+    const { bounds, denominator, tileWidth, tileHeight } = set;
     const { right, up } = orbitBasis(camera);
-    const left = set.left + (index % columns) * tileWidth;
-    const top = set.top + Math.floor(index / columns) * tileHeight;
+    const [left, top] = areaTileOrigin(set, index);
     const midX = left + tileWidth / 2, midY = top + tileHeight / 2;
     const frame = { target: right.map((value, axis) => value * midX - up[axis] * midY) };
     const cropPlanes = [
@@ -1208,6 +1216,7 @@ const openDrawingWorkspace = (() => {
       || typeof graphic !== 'string') return;
     const { documentElement } = new DOMParser().parseFromString(graphic, 'image/svg+xml');
     if (documentElement.localName !== 'g' || documentElement.namespaceURI !== svgNS) return;
+    if (frame.some((value, index) => value !== planDiagram?.frame[index])) areaSheet = 0;
     planDiagram = { graphic: document.importNode(documentElement, true), frame };
     pendingDiagramSelection ||= open === true;
     if (!sourceModel && !pendingDiagramSelection) return;
@@ -1226,26 +1235,22 @@ const openDrawingWorkspace = (() => {
     stopPlacing();
   }
 
-  function renderPlanDiagram(paper) {
-    const [left, top, mapWidth, mapHeight] = planDiagram.frame;
-    const viewport = drawingViewport(paper);
+  function renderPlanDiagram(set, index) {
+    const { bounds, viewport, denominator } = set;
     const { width, margin, drawingHeight, pixelsPerMillimetre } = viewport;
-    const bounds = { left, top, right: left + mapWidth, bottom: top + mapHeight };
-    const denominator = settings.scale === 'auto' ? fittedDrawingScale(bounds, viewport) : Number(settings.scale);
     const scale = 1000 * pixelsPerMillimetre / denominator;
-    const midX = left + mapWidth / 2, midY = top + mapHeight / 2;
-    const originX = width / 2 + settings.placement.x * pixelsPerMillimetre - midX * scale;
-    const originY = margin + drawingHeight / 2 + settings.placement.y * pixelsPerMillimetre - midY * scale;
-    const startX = originX + left * scale, startY = originY + top * scale;
-    const endX = startX + mapWidth * scale, endY = startY + mapHeight * scale;
+    const [left, top] = areaTileOrigin(set, index);
+    const originX = margin - left * scale, originY = margin - top * scale;
+    const startX = margin + (bounds.left - left) * scale, startY = margin + (bounds.top - top) * scale;
+    const endX = margin + (bounds.right - left) * scale, endY = margin + (bounds.bottom - top) * scale;
     const x = Math.max(margin, startX), y = Math.max(margin, startY);
     const w = Math.max(0, Math.min(width - margin, endX) - x), h = Math.max(0, Math.min(margin + drawingHeight, endY) - y);
-    const clip = svgElement('clipPath', { id: 'drawingPlanDiagramClip', clipPathUnits: 'userSpaceOnUse' });
+    const clip = svgElement('clipPath', { id: `drawingPlanDiagramClip-${index + 1}`, clipPathUnits: 'userSpaceOnUse' });
     clip.append(svgElement('rect', { x, y, width: w, height: h }));
     const defs = svgElement('defs', {});
     defs.append(clip);
     const layer = markSvgLayer(svgElement('g', {}), 'Plan diagram');
-    const clipped = svgElement('g', { 'clip-path': 'url(#drawingPlanDiagramClip)' });
+    const clipped = svgElement('g', { 'clip-path': `url(#${clip.id})` });
     const map = planDiagram.graphic.cloneNode(true);
     map.setAttribute('transform', `translate(${originX} ${originY}) scale(${scale})`);
     // Keep plan line weights on paper when scaling the drawing, including in vector PDF.
@@ -1258,9 +1263,8 @@ const openDrawingWorkspace = (() => {
     }
     clipped.append(map);
     layer.append(defs, clipped);
-    return { ...viewport, denominator, scale, midX, midY, originX, originY, diagram: layer,
-      populated: Boolean(w && h && map.querySelector('path[d]:not([d=""]), circle, text')),
-      cropped: startX < margin || startY < margin || endX > width - margin || endY > margin + drawingHeight };
+    return { ...viewport, denominator, diagram: layer,
+      populated: Boolean(w && h && map.querySelector('path[d]:not([d=""]), circle, text')) };
   }
 
   async function render(revision) {
@@ -1273,7 +1277,7 @@ const openDrawingWorkspace = (() => {
         section = sectionView(camera, clips),
         framing = settings.view === 'nav' ? base : settings.view === 'aligned' ? null : lockedOrbit();
       const groundButton = $('groundDrawing');
-      const bounds = capturedArea();
+      const bounds = currentSheetArea();
       areaSet = bounds ? areaLayout(bounds, paper, settings.scale) : null;
       if (areaSet && !Number.isSafeInteger(areaSet.count)) {
         areaSet = null;
@@ -1288,7 +1292,7 @@ const openDrawingWorkspace = (() => {
         ? 'Ground alignment is available in elevations and axonometrics.'
         : 'Align ground 5 mm above the bottom drawing margin';
       if (!allPlans()) floorTiles.replaceChildren();
-      const next = settings.view === 'diagram' ? renderPlanDiagram(paper) : allPlans()
+      const next = settings.view === 'diagram' ? renderPlanDiagram(areaSet, areaSheet) : allPlans()
         ? await renderFloorSheet(paper, camera, revision)
         : areaSet ? renderAreaSheet(areaSet, areaSheet, camera, clips, paper, section) : renderDrawing(
             geometryFor(camera, clips, settings.glazing, settings.bodies, settings.pens),
@@ -1917,7 +1921,7 @@ const openDrawingWorkspace = (() => {
   customScale.oninput = () => customScale.setCustomValidity('');
   customScale.onkeydown = event => { if (event.key === 'Enter') customScale.blur(); };
   function applyScale(choice) {
-    if (!capturedArea()) keepCenterAtScale(choice);
+    if (!currentSheetArea()) keepCenterAtScale(choice);
     if (settings.scale === 'auto') settings.placement.center = true;
     settings.scale = choice;
     areaSheet = 0;
@@ -2079,13 +2083,13 @@ const openDrawingWorkspace = (() => {
       }
       return;
     }
-    if (!delta || placing || allPlans() || capturedArea()) return;
+    if (!delta || placing || allPlans() || currentSheetArea()) return;
     event.preventDefault();
     const step = event.shiftKey ? 10 : 2;
     moveDrawing(delta[0] * step, delta[1] * step);
   });
   sheet.addEventListener('pointerdown', (event) => {
-    if (placing || !loading.hidden || !rendered || allPlans() || capturedArea() || event.button !== 0) return;
+    if (placing || !loading.hidden || !rendered || allPlans() || currentSheetArea() || event.button !== 0) return;
     drag = { id: event.pointerId, start: sheetPoint(event), x: 0, y: 0 };
     sheet.focus({ preventScroll: true });
     sheet.setPointerCapture(event.pointerId);
@@ -2251,7 +2255,8 @@ const openDrawingWorkspace = (() => {
       ? currentPlane()?.axis === 'horizontal' ? 'plan-perspective' : 'section-perspective'
       : settings.view;
     const paper = customPapers.get(settings.paper);
-    const part = areaSet && ['svg', 'psd'].includes(extension) ? `-sheet-${areaSheet + 1}` : '';
+    const numbered = areaSet && (areaSet.count > 1 || settings.view !== 'diagram');
+    const part = numbered && ['svg', 'psd'].includes(extension) ? `-sheet-${areaSheet + 1}` : '';
     return `${fileStem(sheetTitle())}-${view}-${paper ? fileStem(paper.name) : settings.paper}-1-${rendered.denominator}${part}.${extension}`;
   }
   const drawingPrintPages = $('drawingPrintPages');
@@ -2295,6 +2300,7 @@ const openDrawingWorkspace = (() => {
       signal.throwIfAborted();
       if (revision !== renderRevision) throw Error('The drawing changed during export. Start the export again.');
       if (index === areaSheet) yield vectorDrawingSheet();
+      else if (settings.view === 'diagram') yield vectorDrawingSheet({ frame: renderPlanDiagram(set, index), pageIndex: index });
       else {
         const frame = renderAreaSheet(set, index, camera, clips, paper, section), art = svgElement('g', {});
         renderPens(art, frame, true);
