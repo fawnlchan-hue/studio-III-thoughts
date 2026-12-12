@@ -13,6 +13,7 @@ const files = {
   '/massing-smooth.mjs': 'massing-smooth.mjs',
   '/drawing-sheets.mjs': 'drawing-sheets.mjs',
   '/appearance.mjs': 'appearance.mjs',
+  '/building-obj.mjs': 'building-obj.mjs',
   '/amenities.mjs': 'amenities.mjs',
   '/brand.css': 'brand.css',
   '/sheet-geometry.mjs': 'sheet-geometry.mjs',

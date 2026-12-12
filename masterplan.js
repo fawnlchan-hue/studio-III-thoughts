@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { OBJLoader } from './vendor/OBJLoader.js';
+import { buildingMaterialColors, parseBuildingObj, readMaterialColors } from './building-obj.mjs';
 import { cameraFocalLength, createViewport, focalLengthRange, groups, terrainColor } from './model-view.mjs';
 import { smoothMassingGeometry } from './massing-smooth.mjs';
 import { amenityProgramFor, blockFaces, buildCells, buildingPodium, generateMassing, layeredPodium, projectedFootprint, pathOracle,
@@ -470,20 +470,6 @@ const podiumPaving = '#e8dac2', podiumPlants = '#718b55', podiumGarden = '#6f905
 const validBuildingAsset = id => Object.hasOwn(landmarks, id) || /^obj-[a-f0-9-]{36}$/.test(id);
 const buildingFileName = name => name.replace(/\.obj$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 70) || 'Building';
 
-function parseBuildingObj(text) {
-  const model = new OBJLoader().parse(text);
-  const bounds = new THREE.Box3().setFromObject(model);
-  const size = bounds.getSize(new THREE.Vector3());
-  if (bounds.isEmpty() || ![size.x, size.y, size.z].every(value => Number.isFinite(value) && value > 0.0001) || !model.children.some(child => child.isMesh)) {
-    throw new Error('Choose an OBJ with a solid Y-up model.');
-  }
-  const center = bounds.getCenter(new THREE.Vector3());
-  model.position.set(-center.x, -bounds.min.y, -center.z);
-  const source = new THREE.Group();
-  source.add(model);
-  return { source, width: size.x, depth: size.z, height: size.y };
-}
-
 function buildingOutline(asset) {
   if (asset.outline) return asset.outline;
   const model = asset.source.children[0];
@@ -668,8 +654,9 @@ function readStudy(value, cells, legacyCenters, partition) {
   }
   for (const [id, asset] of Object.entries(value.assets ?? {})) {
     if (validBuildingAsset(id) && typeof asset?.text === 'string' && asset.text.length <= 12_000_000 && typeof asset.name === 'string') {
-      parseBuildingObj(asset.text);
-      result.assets[id] = { text: asset.text, name: asset.name.slice(0, 180) };
+      const colors = buildingMaterialColors(asset.colors);
+      parseBuildingObj(asset.text, colors);
+      result.assets[id] = { text: asset.text, name: asset.name.slice(0, 180), colors };
     }
   }
   const moved = new Map();
@@ -971,7 +958,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   function getAsset(kind) {
     const entry = state.assets[kind];
     if (!entry) return kind === 'arena' ? arena : null;
-    if (assets.get(kind)?.text !== entry.text) assets.set(kind, { text: entry.text, parsed: parseBuildingObj(entry.text) });
+    if (assets.get(kind)?.entry !== entry) assets.set(kind, { entry, parsed: parseBuildingObj(entry.text, entry.colors) });
     return assets.get(kind).parsed;
   }
 
@@ -1092,7 +1079,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     buildingPicker = draft;
     $('building-picker-title').textContent = draft.anchor ? 'Edit building site cells' : 'Choose the building site';
     $('place').textContent = draft.anchor ? 'Save site cells' : 'Place building';
-    $('building-source').textContent = draft.name;
+    $('building-source').textContent = draft.name + (draft.parsed?.needsMaterialColors ? ' · Use the matching MTL file to restore material colours.' : '');
     $('building-name-row').hidden = Boolean(draft.anchor);
     $('building-name').value = draft.title;
     options($('site-cell-choice'), named.filter(([id]) => id !== draft.anchor && siteCellAvailable(id)), 'Choose a cell');
@@ -1271,6 +1258,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (document.activeElement !== $('poi-name')) $('poi-name').value = buildingName(placed);
       $('asset-info').textContent = (state.assets[placed.kind]?.name ?? (placed.kind === 'arena' ? 'Supplied Arena.obj' : 'Concept massing'))
         + ' · ' + ((placed.siteCells?.length ?? 0) + 1) + ' site ' + (placed.siteCells?.length ? 'cells' : 'cell');
+      $('import-materials').hidden = !state.assets[placed.kind];
       $('keep-massing').checked = placed.keepMassing === true;
       const result = placementFor(selected, placed);
       const approach = result.node ? Math.round(meters(result.entrance, result.node)) + ' m to ' + nameOf(result.node)
@@ -3094,9 +3082,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         const geometry = item.asset.source.clone(true);
         const material = new THREE.MeshLambertMaterial({ color: style.color, map: textureFor(style), side: THREE.DoubleSide });
         if (customProgramColor(program)) material.userData.keepStudyColor = true;
+        const placedMaterial = source => source.userData.keepStudyColor ? source : material;
         geometry.traverse(node => {
           if (!node.isMesh) return;
-          node.material = material;
+          node.material = Array.isArray(node.material) ? node.material.map(placedMaterial) : placedMaterial(node.material);
           node.userData.renderRole = program;
         });
         geometry.userData.studyMaterial = true;
@@ -4265,11 +4254,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   });
   const newAssetId = () => 'obj-' + crypto.randomUUID();
   let replacingBuilding = '';
-  $('start-building').addEventListener('click', () => {
-    replacingBuilding = '';
+  function chooseBuildingFiles(target = '', colorsOnly = false) {
+    replacingBuilding = target;
     showBuildingMessage('');
+    $('obj-file').accept = colorsOnly ? '.mtl' : '.obj,.mtl';
     $('obj-file').click();
-  });
+  }
+  $('start-building').addEventListener('click', () => chooseBuildingFiles());
   $('use-arena').addEventListener('click', () => {
     modelRead++;
     const source = state.assets.arena ? { text: arenaText, name: 'Arena.obj' } : null;
@@ -4296,7 +4287,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     } else {
       if (source) {
         state.assets[kind] = source;
-        assets.set(kind, { text: source.text, parsed });
+        assets.set(kind, { entry: source, parsed });
       }
       state.placed[first] = newBuildingPlacement(first, extras, kind, $('building-name').value.trim() || title);
     }
@@ -4336,26 +4327,44 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
   }
 
-  $('replace-model').addEventListener('click', () => {
-    replacingBuilding = selected;
-    showBuildingMessage('');
-    $('obj-file').click();
-  });
+  $('replace-model').addEventListener('click', () => chooseBuildingFiles(selected));
+  $('import-materials').addEventListener('click', () => chooseBuildingFiles(selected, true));
   $('obj-file').addEventListener('change', async event => {
-    const file = event.target.files[0];
+    const files = [...event.target.files];
     const target = replacingBuilding;
     const read = ++modelRead;
     event.target.value = '';
-    if (!file) return;
+    if (!files.length) return;
     try {
-      if (!/\.obj$/i.test(file.name)) throw new Error('Choose a Wavefront OBJ file.');
-      if (file.size > 12_000_000) throw new Error('Choose an OBJ smaller than 12 MB.');
-      showBuildingMessage('Reading ' + file.name + '…');
-      const text = await file.text();
+      const objects = files.filter(file => /\.obj$/i.test(file.name));
+      const libraries = files.filter(file => /\.mtl$/i.test(file.name));
+      const [file] = objects;
+      const item = state.placed[target], existing = state.assets[item?.kind];
+      if (objects.length > 1 || objects.length + libraries.length !== files.length || (!file && !existing)) {
+        throw new Error('Choose one Wavefront OBJ and its optional MTL files.');
+      }
+      if (file?.size > 12_000_000) throw new Error('Choose an OBJ smaller than 12 MB.');
+      showBuildingMessage('Reading ' + (file?.name ?? 'material colours') + '…');
+      const [text, mtls] = await Promise.all([file ? file.text() : existing.text, Promise.all(libraries.map(library => library.text()))]);
       if (read !== modelRead || mode !== 'building') return;
-      const parsed = parseBuildingObj(text);
+      const colors = readMaterialColors(mtls);
+      const palette = file ? colors : { ...existing.colors, ...colors };
+      const parsed = parseBuildingObj(text, palette);
+      const matched = Object.fromEntries([...parsed.materialNames].filter(name => Object.hasOwn(palette, name)).map(name => [name, palette[name]]));
+      if (!file && ![...parsed.materialNames].some(name => Object.hasOwn(colors, name))) {
+        throw new Error('Choose an MTL with colour definitions for this OBJ’s material names.');
+      }
+      if (!file) {
+        if (state.placed[target] !== item || state.assets[item.kind] !== existing) return;
+        const entry = { ...existing, colors: matched };
+        state.assets[item.kind] = entry;
+        assets.set(item.kind, { entry, parsed });
+        refresh(true);
+        showBuildingMessage('Material colours imported.');
+        return;
+      }
       const kind = newAssetId();
-      const source = { name: file.name.slice(0, 180), text };
+      const source = { name: file.name.slice(0, 180), text, colors: matched };
       const title = buildingFileName(file.name);
       if (!target) {
         pickBuildingSite({ kind, name: source.name, title, source, parsed, picked: new Set() });
@@ -4365,11 +4374,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         item.poi ||= buildingName(item);
         item.kind = kind;
         state.assets[kind] = source;
-        assets.set(kind, { text, parsed });
+        assets.set(kind, { entry: source, parsed });
         discardUnusedAsset(previous);
         selectCell(target);
         refresh(true);
-        showBuildingMessage('Replaced with ' + source.name + '.');
+        showBuildingMessage('Replaced with ' + source.name + '.' + (parsed.needsMaterialColors ? ' Import the matching MTL for material colours.' : ''));
       }
     } catch (error) {
       if (read === modelRead) showBuildingMessage(error.message);

@@ -245,7 +245,7 @@
         <h2>Building Design</h2>
         <div id="building-start">
           <div class="actions"><button id="start-building" class="primary">Place major building</button><button id="use-arena">Use supplied Arena</button></div>
-          <p class="hint">Upload one OBJ for the whole building, then choose its cells on the plan.</p>
+          <p class="hint">Select one OBJ and its optional MTL files to keep the building’s colours, then choose its cells on the plan.</p>
         </div>
         <section id="casino-study" aria-labelledby="casino-heading" hidden>
           <h3 id="casino-heading">Casino and cultural centre</h3>
@@ -253,7 +253,7 @@
           <p id="casino-status" class="hint" role="status"></p>
           <div class="actions"><button id="frame-casino">Frame casino study</button></div>
         </section>
-        <input id="obj-file" type="file" accept=".obj" hidden>
+        <input id="obj-file" type="file" accept=".obj,.mtl" multiple hidden>
         <p id="building-import-message" class="hint" role="status" hidden></p>
         <section id="building-picker" class="building-picker" aria-label="Choose building site" hidden>
           <h3 id="building-picker-title">Choose the building site</h3>
@@ -270,7 +270,7 @@
             <label for="poi-name">Point of interest name</label><input id="poi-name" type="text" maxlength="70">
             <p id="asset-info" class="hint"></p>
             <p id="placement-info" class="hint"></p>
-            <div class="actions"><button id="building-site-pick">Edit site cells</button><button id="fit-model">Fit to site</button><button id="replace-model">Replace OBJ</button></div>
+            <div class="actions"><button id="building-site-pick">Edit site cells</button><button id="fit-model">Fit to site</button><button id="replace-model">Replace OBJ</button><button id="import-materials" hidden>Import MTL colours</button></div>
             <div id="placement-fields"></div>
             <div id="building-connection"><label for="connection">Entrance connects to</label><select id="connection"></select></div>
             <label class="check"><input type="checkbox" id="keep-massing"> Keep generated massing in the building site</label>
@@ -440,7 +440,7 @@
     const revision = Date.now().toString(36);
     const fresh = path => path + '?studio=' + revision;
     const modules = [
-      'amenities', 'appearance', 'cell-massing', 'drawing-sheets', 'fauna', 'journey-presentation', 'journey-render', 'massing-smooth', 'model-view', 'network-decks',
+      'amenities', 'appearance', 'building-obj', 'cell-massing', 'drawing-sheets', 'fauna', 'journey-presentation', 'journey-render', 'massing-smooth', 'model-view', 'network-decks',
       'parcel-migration', 'park-landscape', 'parks', 'people', 'physical-model', 'plan-core', 'print-kit', 'print-solids', 'quick-render', 'site-grading', 'solar-study', 'tectonics'
     ];
     const imports = { three: './vendor/three.module.js' };
