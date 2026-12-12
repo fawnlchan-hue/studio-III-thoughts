@@ -6,20 +6,32 @@ import { storeySlabPlates } from './cell-massing.mjs';
 export const podiumKinds = { solid: 'Plain base', lifted: 'Lifted podium', layered: 'Layered podium' };
 
 export function podiumPostSurface(posts, closed = false) {
+  return podiumPostMesh(posts, closed);
+}
+
+export function printPodiumPostSurface(posts, scale) {
+  return podiumPostMesh(posts, true, scale);
+}
+
+function podiumPostMesh(posts, closed, printScale) {
   const positions = [], indices = [];
-  const stations = [0, .06, .13, .23, .35, .5, .65, .77, .87, .94, 1];
-  const sides = 16;
+  const stations = printScale ? [0, 1] : [0, .06, .13, .23, .35, .5, .65, .77, .87, .94, 1];
+  const sides = printScale ? 20 : 16;
+  // Measure the minimum across the STL facets, with allowance for vertex rounding.
+  const printRadius = printScale ? 1.51 * printScale / (1000 * Math.cos(Math.PI / sides)) : 0;
   const shoulder = t => Math.max(0, 1 - t / .48) ** 2.6;
   for (const { x, y, z, top, cap, depth = cap, angle, tier, straight } of posts) {
     const first = positions.length / 3;
-    const dx = Math.cos(angle), dz = Math.sin(angle);
+    const cylinder = Math.max(printRadius, (straight ? 1 : .31) * Math.max(cap, depth));
+    const dx = printScale ? 1 : Math.cos(angle), dz = printScale ? 0 : Math.sin(angle);
     for (const [row, t] of stations.entries()) {
       const spread = shoulder(1 - t) + (tier > 0 ? shoulder(t) : 0);
       for (let side = 0; side < sides; side++) {
         const turn = side / sides * 2 * Math.PI;
         const star = .61 + .39 * ((1 + Math.cos(4 * turn)) / 2) ** 2;
         const radius = straight ? 1 : .31 * (1 - spread) + star * spread;
-        const u = Math.cos(turn) * cap * radius, v = Math.sin(turn) * depth * radius;
+        const u = Math.cos(turn) * (printScale ? cylinder : cap * radius);
+        const v = Math.sin(turn) * (printScale ? cylinder : depth * radius);
         positions.push(x + dx * u - dz * v, y + (top - y) * t, z + dz * u + dx * v);
         if (row) {
           const a = first + (row - 1) * sides + side, b = first + (row - 1) * sides + (side + 1) % sides;

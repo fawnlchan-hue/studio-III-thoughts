@@ -9,7 +9,8 @@ import { makeAppearance, pathRoles, terrainPaint, textures, patternDefinitions, 
 import { addParkObjects, generatePark, landscapeGroups, parkDefaults, parkFeatureRing, parkLabels, parkPalette } from './parks.mjs';
 import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
-import { commercialFacadeSurfaces, commercialPodiumSurfaces, podiumGlazingSurface, podiumKinds, podiumPostSurface, slabPlateMesh, storeySlabMesh } from './tectonics.mjs';
+import { commercialFacadeSurfaces, commercialPodiumSurfaces, podiumGlazingSurface, podiumKinds, podiumPostSurface, printPodiumPostSurface,
+  slabPlateMesh, storeySlabMesh } from './tectonics.mjs';
 import { deckGroundMask, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
 import { journeyAreaRing, journeyPathLabels, journeyPeople, journeySettings, journeysInArea, mapJourneys } from './journeys.mjs';
 import { areaCirculation, focusPlanBounds, journeyBoard, perspectiveMoment, riverViewpoint } from './journey-presentation.mjs';
@@ -3602,7 +3603,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     function drawPodiumSurfaces(platform, group) {
       if (spec.physical) {
         if (platform.posts.length) {
-          const { positions, indices } = podiumPostSurface(platform.posts, true);
+          const { positions, indices } = printPodiumPostSurface(platform.posts, spec.printScale);
           addMesh(positions, indices, group);
         }
         return;
@@ -3949,7 +3950,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       const entries = physicalMassingEntries().filter(([id]) => (!parcel || id === parcel) && resolvedPrintDetail(settings, id) !== 'omit');
       measured = await prepareMassingLayer(entries.map(([id]) => massingForPrint(id, settings)), crop, settings);
     } else {
-      const geometry = layer === 'terrain' ? [] : drawingSnapshot({ scope: 'site', physical: true, layers: { study: true, landmarks: true, context, network } });
+      const geometry = layer === 'terrain' ? [] : drawingSnapshot({
+        scope: 'site', physical: true, printScale: scale, layers: { study: true, landmarks: true, context, network },
+      });
       const datum = sample(crop[0] + crop[2] / 2, crop[1] + crop[3] / 2, -10);
       const ground = layer === 'terrain' ? printGround(crop, scale) : terrain ? (x, z) => designGround(x, z, datum) : null;
       measured = preparePhysicalModel(geometry, crop, ground);

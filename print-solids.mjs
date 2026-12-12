@@ -1,7 +1,7 @@
 import { ShapeUtils, Vector2 } from 'three';
 // Manifold 3.5.5, vendored with its WASM module for static hosting.
 import loadManifold from './vendor/manifold.mjs';
-import { podiumPostSurface } from './tectonics.mjs';
+import { printPodiumPostSurface } from './tectonics.mjs';
 
 let enginePromise;
 export function printSolidEngine() {
@@ -191,9 +191,7 @@ export function detailedParcelTriangles({ Manifold, Mesh, CrossSection, Manifold
     for (const post of parcel.posts ?? []) {
       const y = Math.max(0, post.y - origin[1]), top = post.top - origin[1];
       if (top - y < .0002) continue;
-      const waist = (post.straight ? .28 : .28 / .31) * mm;
-      const { positions, indices } = podiumPostSurface([{ ...post, x: post.x - origin[0], z: post.z - origin[2], y, top,
-        cap: Math.max(post.cap, waist), depth: Math.max(post.depth ?? post.cap, waist) }], true);
+      const { positions, indices } = printPodiumPostSurface([{ ...post, x: post.x - origin[0], z: post.z - origin[2], y, top }], settings.scale);
       add(makeSolid({ vertices: positions, indices }));
     }
     if (!pieces.length) return [];
