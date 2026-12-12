@@ -18,7 +18,7 @@ import { areaCirculation, focusPlanBounds, journeyBoard, perspectiveMoment, rive
 import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
 import { migrateParcelStudy, parcelTargets, previousParcelCells } from './parcel-migration.mjs';
 import { parcelPlacementSvg, physicalDimensions, physicalSettings, physicalStl, prepareMassingLayer, preparePhysicalModel,
-  printDetailLevels, resolvedPrintDetail, terrainCutSvg } from './physical-model.mjs';
+  printDetailLevels, printMassingCrop, resolvedPrintDetail, terrainCutSvg } from './physical-model.mjs';
 import { buildPrintKit } from './print-kit.mjs';
 import { calgaryInstant, calgaryLabel, openSolarWorker, solarPosition, solarSettings } from './solar-study.mjs';
 import {
@@ -4222,9 +4222,19 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   function drawPhysicalCrop() {
     map.querySelector('[data-physical-overlay]')?.remove();
+    const layer = svg('g', { 'data-physical-overlay': '', 'pointer-events': 'none' });
+    const settings = state.drawing.physical;
+    if (settings.layer === 'parcels') {
+      const selected = new Set(printableMassingEntries(settings).map(([id]) => id));
+      for (const [id, d] of cellGraphics) if (selected.has(physicalOwner(id))) {
+        layer.append(svg('path', { d, fill: '#fde0a0', 'fill-rule': 'evenodd', 'fill-opacity': '.36', stroke: '#b06a1c',
+          'stroke-width': 2, 'vector-effect': 'non-scaling-stroke', 'data-print-selected': id }));
+      }
+      map.append(layer);
+      return;
+    }
     const crop = physicalDraft ?? physicalCrop();
     const [x, z, width, depth] = crop;
-    const layer = svg('g', { 'data-physical-overlay': '', 'pointer-events': 'none' });
     layer.append(svg('path', { d: `M-30000,-30000H30000V30000H-30000ZM${x},${z}h${width}v${depth}h${-width}Z`,
       'fill-rule': 'evenodd', fill: '#292138', 'fill-opacity': .35 }));
     layer.append(svg('rect', { x, y: z, width, height: depth, fill: 'none', stroke: '#ffce74',
@@ -4233,7 +4243,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   }
 
   const physicalCropFields = ['x', 'z', 'width', 'depth'];
-  const physicalLayerOptions = { combined: 'Download scaled STL', terrain: 'Download terrain STL', massing: 'Download massing STL' };
+  const physicalLayerOptions = { combined: 'Download scaled STL', terrain: 'Download terrain STL', massing: 'Download massing STL',
+    parcels: 'Download selected parcels STL' };
   const detailOptions = Object.entries(printDetailLevels);
   options($('physical-detail'), detailOptions);
   options($('physical-parcel-detail'), [...detailOptions.slice(1), ['omit', 'Omit parcel']], 'Use layer resolution');
@@ -4248,17 +4259,45 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       .map(id => [id, cells.get(id).label]).sort((a, b) => a[1].localeCompare(b[1]));
   }
 
+  function printableMassingEntries(settings, entries = physicalMassingEntries()) {
+    return entries.filter(([id]) => resolvedPrintDetail(settings, id) !== 'omit'
+      && (settings.layer !== 'parcels' || settings.selectedParcels.includes(id)));
+  }
+
+  function syncPhysicalParcelSelection(settings, entries) {
+    const list = $('physical-parcel-list');
+    if (list.children.length !== entries.length || entries.some(([id], index) => list.children[index].firstElementChild.value !== id)) {
+      list.replaceChildren(...entries.map(([id, label]) => {
+        const choice = Object.assign(document.createElement('input'), { type: 'checkbox', value: id });
+        const row = document.createElement('label');
+        row.append(choice, label);
+        return row;
+      }));
+    }
+    for (const { firstElementChild: choice } of list.children) {
+      choice.disabled = resolvedPrintDetail(settings, choice.value) === 'omit';
+      choice.checked = !choice.disabled && settings.selectedParcels.includes(choice.value);
+    }
+    const count = printableMassingEntries(settings, entries).length;
+    $('physical-selection-count').textContent = count === 1 ? '1 parcel selected' : count + ' parcels selected';
+    $('physical-clear-selection').disabled = !settings.selectedParcels.length;
+    $('physical-export').disabled = $('physical-kit').disabled = !count;
+  }
+
   function syncPhysicalExportControls(settings) {
     const { layer, parcel, detail, stock, overrides } = settings;
+    const isolate = layer === 'parcels';
     $('physical-layer').value = layer;
     $('physical-detail').value = detail;
     $('physical-stock').value = stock;
     $('physical-assembly-options').hidden = layer !== 'combined';
+    $('physical-base-field').hidden = $('physical-crop-options').hidden = isolate;
+    $('physical-parcel-selection').hidden = !isolate;
     $('physical-terrain-options').hidden = $('physical-laser').hidden = $('physical-placement').hidden = layer !== 'terrain';
     $('physical-massing-options').hidden = layer === 'terrain';
     $('physical-parcel-export').hidden = layer !== 'massing';
     $('physical-export').textContent = physicalLayerOptions[layer];
-    $('physical-export-hint').textContent = layer === 'massing'
+    $('physical-export-hint').textContent = isolate ? 'Includes the complete massings for the selected parcels at the chosen scale.' : layer === 'massing'
       ? 'Massing pieces sit directly on the flat terrain. Podium columns print as 2 mm cylinders, with fewer columns at 1:1000 and smaller scales.'
       : layer === 'terrain' ? 'Flat terrain with full-scale laser profiles and a numbered parcel placement guide.'
         : 'Model height includes the base. The STL uses millimetres.';
@@ -4266,9 +4305,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       combined: 'Numbered terrain tiles and proposed parcel STLs with an assembly plan. The combined STL above includes the selected context layers.',
       terrain: 'Numbered flat terrain tiles and a placement plan with matching parcel outlines.',
       massing: 'Numbered parcel STLs with a placement plan. Each piece follows the selected resolution and parcel overrides.',
+      parcels: 'Separate STL files for the selected parcels with a placement plan.',
     }[layer];
+    $('physical-export').disabled = $('physical-kit').disabled = false;
     if (layer !== 'terrain') {
-      options($('physical-parcel'), physicalMassingEntries(), 'Choose a parcel');
+      const entries = physicalMassingEntries();
+      options($('physical-parcel'), entries, 'Choose a parcel');
       $('physical-parcel').value = parcel;
       const selectedParcel = $('physical-parcel').value;
       $('physical-parcel-detail').disabled = !selectedParcel;
@@ -4276,6 +4318,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       $('physical-parcel-export').disabled = !selectedParcel || overrides[selectedParcel] === 'omit';
       const effective = printDetailLevels[resolvedPrintDetail(settings)];
       $('physical-detail-readout').textContent = detail === 'auto' ? 'At 1:' + settings.scale + ', Automatic uses ' + effective.toLowerCase() + '.' : '';
+      if (isolate) syncPhysicalParcelSelection(settings, entries);
     }
   }
 
@@ -4296,7 +4339,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         if (physicalActive() && !physicalDraft && settings === state.drawing.physical) showPhysicalDimensions(measured);
       }
       catch (error) {
-        if (settings === state.drawing.physical) $('physical-status').textContent = 'The crop could not be measured.';
+        if (settings === state.drawing.physical) $('physical-status').textContent = 'The print dimensions could not be measured.';
         console.error(error);
       }
     }, 80);
@@ -4309,10 +4352,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const detail = resolvedPrintDetail(settings, id);
     const posts = !outlineOnly && detail !== 'block' ? [...(platform?.posts ?? [])] : [];
     if (platform?.amenity?.solids) forms.push(...platform.amenity.solids.filter(part => !part.surfaceOnly && !['water', 'lanes', 'glass'].includes(part.kind)));
-    const detailed = !outlineOnly && detail === 'detailed';
-    const slabGeometry = detailed && platform ? parcelSlabs(platform) : null;
+    const withSlabs = !outlineOnly && detail !== 'block';
+    const slabGeometry = withSlabs && platform ? parcelSlabs(platform) : null;
     if (slabGeometry) podiums = [...slabGeometry.podiums];
-    if (detailed) forms.push(...forms.flatMap(form => form.roofSlab ?? []), ...(platform?.bridges ?? []));
+    if (withSlabs) forms.push(...forms.flatMap(form => form.roofSlab ?? []), ...(platform?.bridges ?? []));
     if (state.placed[id]) {
       const item = placementFor(id, state.placed[id]);
       // Print placed assets as solid envelopes from their registered footprints.
@@ -4334,21 +4377,24 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   }
 
   function printParcels(settings, outlineOnly = false) {
-    return physicalMassingEntries().filter(([id]) => resolvedPrintDetail(settings, id) !== 'omit')
+    return printableMassingEntries(settings)
       .map(([id, label]) => ({ label, parcel: massingForPrint(id, settings, outlineOnly) }));
   }
 
   async function measurePhysicalModel(parcel) {
     const settings = state.drawing.physical;
-    const { context, network, layer, detail, scale, base, overrides } = settings;
+    const { context, network, layer, detail, scale, base, overrides, selectedParcels } = settings;
     const crop = physicalCrop();
-    const key = JSON.stringify([crop, layer, context, network, scale, base, detail, overrides, parcel]);
+    const key = JSON.stringify([crop, layer, context, network, scale, base, detail, overrides, selectedParcels, parcel]);
     if (physicalCache?.key === key) return physicalCache.model;
     let measured;
     if (layer === 'terrain') measured = preparePhysicalModel([], crop, null);
     else {
-      const entries = physicalMassingEntries().filter(([id]) => (!parcel || id === parcel) && resolvedPrintDetail(settings, id) !== 'omit');
-      measured = await prepareMassingLayer(entries.map(([id]) => massingForPrint(id, settings)), crop, settings);
+      const entries = printableMassingEntries(settings).filter(([id]) => !parcel || id === parcel);
+      const massings = entries.map(([id]) => massingForPrint(id, settings));
+      const printCrop = layer === 'parcels' ? printMassingCrop(massings, scale) ?? crop : crop;
+      measured = await prepareMassingLayer(massings, printCrop, settings);
+      if (layer === 'parcels' && measured.triangles.length) measured.crop = [...measured.origin, ...measured.footprintSize];
       if (layer === 'combined') {
         const geometry = drawingSnapshot({ scope: 'site', physical: true, layers: { context, network } });
         const flattened = geometry.map(mesh => {
@@ -4368,7 +4414,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   function showPhysicalDimensions(model) {
     const settings = state.drawing.physical;
     const crop = physicalDraft ?? physicalCrop();
-    const dims = physicalDimensions(model ?? { crop, low: 0, high: NaN }, settings);
+    const dims = physicalDimensions(model ?? { crop, low: 0, high: NaN,
+      footprintSize: settings.layer === 'parcels' ? [NaN, NaN] : undefined }, settings);
     $('physical-print-heading').textContent = '1:' + settings.scale + ' (mm)';
     for (const [i, meters] of dims.site.entries()) {
       $('physical-real-' + i).textContent = Number.isFinite(meters) ? meters.toFixed(2) : '…';
@@ -4385,9 +4432,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   function changePhysical(change) {
     state.drawing.physical = physicalSettings({ ...state.drawing.physical, ...change });
+    if (change.layer === 'parcels' && sketchingCrop) setPhysicalSketch(false);
     if (Object.keys(change).some(name => !['base', 'stock', 'parcel', 'printArea'].includes(name))) physicalCache = null;
     $('physical-status').textContent = '';
     updatePhysicalControls();
+    if (change.layer) instruction();
     stash();
   }
 
@@ -4405,6 +4454,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const { parcel, overrides } = state.drawing.physical;
     if (parcel) changePhysical({ overrides: { ...overrides, [parcel]: event.target.value } });
   });
+  function togglePhysicalParcel(id) {
+    const { selectedParcels } = state.drawing.physical;
+    changePhysical({ selectedParcels: selectedParcels.includes(id) ? selectedParcels.filter(parcel => parcel !== id) : [...selectedParcels, id] });
+  }
+  $('physical-parcel-list').addEventListener('change', event => togglePhysicalParcel(event.target.value));
+  $('physical-clear-selection').addEventListener('click', () => changePhysical({ selectedParcels: [] }));
   physicalCropFields.forEach((field, i) => $('physical-' + field).addEventListener('change', event => {
     if (!Number.isFinite(event.target.valueAsNumber)) { updatePhysicalControls(); return; }
     const crop = physicalCrop().slice();
@@ -4423,7 +4478,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       const settings = state.drawing.physical;
       const parcel = action === 'physical-parcel-export' ? settings.parcel : '';
       $(action).disabled = true;
-      $('physical-status').textContent = laser ? 'Preparing terrain profiles…' : 'Preparing the cropped STL…';
+      $('physical-status').textContent = laser ? 'Preparing terrain profiles…' : 'Preparing the STL…';
       try {
         await yieldToBrowser();
         if (settings !== state.drawing.physical) return;
@@ -4437,7 +4492,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           download(result.svg, 'image/svg+xml', filename + '-laser.svg');
           $('physical-status').textContent = result.layers + ' cut profiles downloaded.';
         } else if (model.base === false && !model.triangles.length) {
-          $('physical-status').textContent = 'There are no printable massings in this crop.';
+          $('physical-status').textContent = settings.layer === 'parcels' ? 'The selected parcels have no printable massing.' : 'There are no printable massings in this crop.';
         } else {
           download(physicalStl(model, settings), 'model/stl', filename + '.stl');
           const count = model.repairedParcels;
@@ -4446,7 +4501,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         }
       } catch (error) {
         console.error(error);
-        $('physical-status').textContent = error instanceof RangeError && laser ? error.message : 'The cropped model could not be exported.';
+        $('physical-status').textContent = error instanceof RangeError && laser ? error.message : 'The model could not be exported.';
       } finally {
         $(action).disabled = false;
         syncPhysicalExportControls(state.drawing.physical);
@@ -4462,7 +4517,6 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   $('physical-kit').addEventListener('click', async () => {
     const button = $('physical-kit'), status = $('physical-status');
     const settings = state.drawing.physical;
-    const crop = physicalCrop();
     button.disabled = true;
     status.textContent = 'Preparing the print kit…';
     const onProgress = async message => {
@@ -4473,7 +4527,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     try {
       await onProgress(status.textContent);
       const parcels = printParcels(settings, settings.layer === 'terrain');
-      const result = await buildPrintKit({ crop, ground: null, parcels, settings, onProgress });
+      const isolate = settings.layer === 'parcels';
+      const crop = isolate ? printMassingCrop(parcels.map(item => item.parcel), settings.scale) : physicalCrop();
+      if (!crop) { status.textContent = 'The selected parcels have no printable massing.'; return; }
+      const kitSettings = isolate ? { ...settings, layer: 'massing' } : settings;
+      const result = await buildPrintKit({ crop, ground: null, parcels, settings: kitSettings, onProgress });
       const layer = settings.layer === 'combined' ? '' : '-' + settings.layer;
       download(result.blob, 'application/zip', 'west-village' + layer + '-print-kit-1to' + settings.scale + '.zip');
       status.textContent = result.count + ' checked STL ' + (result.count === 1 ? 'piece' : 'pieces') + ' and an assembly plan downloaded.'
@@ -4483,7 +4541,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       console.error(error);
       status.textContent = error instanceof RangeError ? error.message : 'The print kit could not be exported.';
     } finally {
-      button.disabled = false;
+      syncPhysicalExportControls(state.drawing.physical);
     }
   });
 
@@ -4508,7 +4566,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('instruction').textContent = buildingPicker ? 'Click cells to add or remove them. Gold cells belong to the site.'
       : pickingMerge ? 'Select a highlighted neighbor. Escape cancels.' : mode === 'drawing'
       ? drawingTab === 'sheets' ? 'Drag to position the drawing on the sheet.'
-        : physicalActive() ? sketchingCrop ? 'Drag across the plan to set the model crop.' : 'Zoom or pan the plan. Use Draw crop to change the model extent.'
+        : physicalActive() ? state.drawing.physical.layer === 'parcels' ? 'Click a parcel on the plan or check it in the list to include it.'
+          : sketchingCrop ? 'Drag across the plan to set the model crop.' : 'Zoom or pan the plan. Use Draw crop to change the model extent.'
         : addingNote ? 'Click to anchor the callout.' : 'Plan diagram · zoom or drag to compose.'
       : mode === 'building' ? 'Place a major building or click an existing building to edit it.' : tool === 'network'
         ? tracing ? 'Trace points or click an existing junction. Escape ends the path.' : 'Trace a path or choose a junction to edit.'
@@ -5039,11 +5098,16 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     const point = planPoint(event);
     if (mode === 'drawing') {
-      if (physicalActive() && state.drawing.physical.layer === 'massing') {
+      const settings = state.drawing.physical;
+      if (physicalActive() && ['massing', 'parcels'].includes(settings.layer)) {
         const id = physicalOwner(target.closest('[data-cell]')?.dataset.cell ?? '');
         if (physicalMassingEntries().some(([candidate]) => candidate === id)) {
-          selectCell(id);
-          changePhysical({ parcel: id });
+          if (settings.layer === 'parcels') {
+            if (resolvedPrintDetail(settings, id) !== 'omit') togglePhysicalParcel(id);
+          } else {
+            selectCell(id);
+            changePhysical({ parcel: id });
+          }
         }
         return;
       }

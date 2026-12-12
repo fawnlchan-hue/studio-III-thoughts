@@ -50,5 +50,11 @@ export function migrateParcelStudy(study, cells, previousCells, legacyCenters) {
     ? { ...study.walk, to: 'landmark:' + moved.get(study.walk.to.slice(9)) } : study.walk;
 
   const grading = study.grading && { ...study.grading, parcels: parcelValues(study.grading.parcels) };
-  return { ...study, fills: parcelValues(study.fills), excluded: parcelValues(study.excluded), classifications: parcelValues(study.classifications), grading, placed, merges, walk };
+  const physical = study.drawing?.physical;
+  const drawing = physical ? { ...study.drawing, physical: { ...physical,
+    parcel: targets(physical.parcel)[0]?.[0] ?? '', overrides: parcelValues(physical.overrides),
+    selectedParcels: Array.isArray(physical.selectedParcels) ? physical.selectedParcels.flatMap(id => targets(id).map(([target]) => target)) : [],
+  } } : study.drawing;
+  return { ...study, fills: parcelValues(study.fills), excluded: parcelValues(study.excluded), classifications: parcelValues(study.classifications),
+    grading, placed, merges, walk, drawing };
 }

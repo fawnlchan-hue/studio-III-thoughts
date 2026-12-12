@@ -20,10 +20,11 @@ export function physicalSettings(value = {}) {
     printArea: Math.round(limit(value?.printArea, 80, 500, defaultPrintArea)),
     terrain: value?.terrain !== false, context: value?.context !== false,
     network: value?.network === true,
-    layer: ['terrain', 'massing'].includes(value?.layer) ? value.layer : 'combined',
+    layer: ['terrain', 'massing', 'parcels'].includes(value?.layer) ? value.layer : 'combined',
     stock: limit(value?.stock, .5, 25, 2),
     detail: Object.hasOwn(printDetailLevels, value?.detail) ? value.detail : 'auto',
     parcel: typeof value?.parcel === 'string' ? value.parcel : '',
+    selectedParcels: Array.isArray(value?.selectedParcels) ? [...new Set(value.selectedParcels.filter(id => typeof id === 'string' && id))] : [],
     overrides: Object.fromEntries(Object.entries(value?.overrides ?? {}).filter(([, detail]) =>
       ['detailed', 'simplified', 'block', 'omit'].includes(detail))),
   };
@@ -367,6 +368,27 @@ export function resolvedPrintDetail(settings, id) {
   return detail === 'auto' ? (settings.scale <= 500 ? 'detailed' : settings.scale <= 1000 ? 'simplified' : 'block') : detail;
 }
 
+export function printMassingCrop(parcels, scale) {
+  let left = Infinity, north = Infinity, right = -Infinity, south = -Infinity;
+  function include(x, z, padding = 0) {
+    left = Math.min(left, x - padding);
+    north = Math.min(north, z - padding);
+    right = Math.max(right, x + padding);
+    south = Math.max(south, z + padding);
+  }
+  const radius = printColumnRadius(scale);
+  for (const parcel of parcels) {
+    const forms = parcel.forms.flatMap(form => [form, ...(form.terraceBands?.map(band => band.shape) ?? [])]);
+    for (const form of [...forms, ...parcel.podiums]) for (const { x, z } of form.polygon) include(x, z);
+    for (const slab of parcel.slabs ?? []) for (const ring of slab.paths) for (const { X, Y } of ring) include(X / 1000, Y / 1000);
+    for (const { x, z } of parcel.posts ?? []) include(x, z, radius);
+  }
+  if (!Number.isFinite(left)) return null;
+  // Leave room for the mesh's rounding tolerance. The STL is rebased to the finished geometry.
+  const margin = Math.max(.01, scale / 100000);
+  return [left - margin, north - margin, right - left + margin * 2, south - north + margin * 2];
+}
+
 function printableProfiles(parcel, boundary, settings) {
   const detail = resolvedPrintDetail(settings, parcel.id);
   if (detail === 'omit') return [];
@@ -406,8 +428,8 @@ function printableProfiles(parcel, boundary, settings) {
     }
     return slices;
   });
-  if (detail === 'detailed') for (const slab of parcel.slabs ?? []) {
-    if (slab.depth < feature) continue;
+  if (detail !== 'block') for (const slab of parcel.slabs ?? []) {
+    if (slab.depth < .18 / factor) continue;
     const paths = fit(slab.paths.map(ring => ring.map(({ X, Y }) => contourPoint(X / 1000, Y / 1000))), true);
     if (paths.length) bands.push({ bottom: slab.top - slab.depth, top: slab.top, paths });
   }
@@ -642,7 +664,7 @@ export async function prepareMassingLayer(parcels, crop, settings) {
   const boundary = [rectangle(...crop)];
   let repairedParcels = 0;
   const exact = (parcel, detail) => detail === 'detailed'
-    || detail === 'simplified' && (parcel.posts?.length || parcel.podiums.some(shape => shape.lifted));
+    || detail === 'simplified' && (parcel.slabs?.length || parcel.posts?.length || parcel.podiums.some(shape => shape.lifted));
   const builder = parcels.some(parcel => resolvedPrintDetail(settings, parcel.id) !== 'omit'
     && (parcel.forms.length || parcel.podiums.length)) ? await import('./print-solids.mjs') : null;
   const engine = await builder?.printSolidEngine();
