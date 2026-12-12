@@ -101,7 +101,13 @@
   if (embedded) {
     document.body.classList.add('mega-fawna-embedded');
     window.addEventListener('message', async event => {
-      if (event.origin !== location.origin || event.source !== window.parent || event.data?.type !== 'mega-fawna:design') return;
+      if (event.origin !== location.origin || event.source !== window.parent) return;
+      if (event.data?.type === 'mega-fawna:plan-diagram') {
+        if (event.data.open && current && mode === 'nav') setMode('draw');
+        openDrawingWorkspace.setPlanDiagram(event.data);
+        return;
+      }
+      if (event.data?.type !== 'mega-fawna:design') return;
       const { meshes, scope } = event.data;
       if (!Array.isArray(meshes) || !['project','site'].includes(scope) || busy) return;
       const id = 'mega-fawna:west-village:' + scope;

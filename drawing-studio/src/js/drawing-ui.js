@@ -39,7 +39,7 @@ const openDrawingWorkspace = (() => {
       archd: [24, 36],
       arche: [36, 48]
     },
-    projectionNames = { axo: 'Axonometric', plan: 'Plan', elevation: 'Elevation', nav: 'Captured view', aligned: 'Cut' },
+    projectionNames = { axo: 'Axonometric', plan: 'Plan', diagram: 'Plan diagram', elevation: 'Elevation', nav: 'Captured view', aligned: 'Cut' },
     viewNames = Object.keys(projectionNames);
   const customPaperStorageKey = storageKey + '-paper-sizes';
   const customPapers = new Map();
@@ -98,6 +98,7 @@ const openDrawingWorkspace = (() => {
   const validDenominator = value => Number.isFinite(Number(value)) && Number(value) > 0;
   scaleSelect.add(new Option('Custom…', 'custom'));
   let areaSheet = 0, areaSet = null, editingCustomScale = false;
+  let planDiagram, pendingDiagramSelection = false;
   const capturedArea = () => settings.view === 'nav' && base?.region;
   function syncScale() {
     const custom = editingCustomScale || (settings.scale !== 'auto' && !DRAWING_SCALES.includes(Number(settings.scale)));
@@ -557,6 +558,7 @@ const openDrawingWorkspace = (() => {
   function syncCompass() {
     const elevation = settings.view === 'elevation';
     const plan = settings.view === 'plan';
+    const diagram = settings.view === 'diagram';
     $('drawingOrientationGroup').hidden = settings.view !== 'axo' && !elevation && !plan;
     $('drawingOrientationHelp').hidden = false;
     compass.setAttribute('aria-label', plan ? 'Plan orientation compass' : 'View direction compass');
@@ -564,7 +566,8 @@ const openDrawingWorkspace = (() => {
     $('useNavView').disabled = !viewer.ok;
     for (const button of sheetViewButtons) {
       const view = button.dataset.sheetView;
-      button.disabled = (view === 'nav' && !base) || (view === 'aligned' && !currentPlane());
+      if (view === 'diagram') button.hidden = !planDiagram;
+      button.disabled = (view === 'nav' && !base) || (view === 'aligned' && !currentPlane()) || (view === 'diagram' && !planDiagram);
       button.setAttribute('aria-pressed', String(view === settings.view));
     }
     const heading = compassHeading(viewCamera().az + (plan ? Math.PI : 0));
@@ -575,6 +578,7 @@ const openDrawingWorkspace = (() => {
     $('drawingPlanSheet').value = settings.planSheet;
     sheet.classList.toggle('planset', allPlans());
     $('placeDrawingPlane').disabled = allPlans();
+    $('drawingRendering').disabled = $('drawingGlazing').disabled = diagram;
     $('centerDrawing').disabled = allPlans() || Boolean(capturedArea());
     syncSectionControls();
   }
@@ -1197,6 +1201,65 @@ const openDrawingWorkspace = (() => {
   $('areaPrevious').onclick = () => moveAreaSheet(-1);
   $('areaNext').onclick = () => moveAreaSheet(1);
 
+  function setPlanDiagram({ graphic, frame, open }) {
+    if (!Array.isArray(frame) || frame.length !== 4 || !frame.every(Number.isFinite) || frame[2] <= 0 || frame[3] <= 0
+      || typeof graphic !== 'string') return;
+    const { documentElement } = new DOMParser().parseFromString(graphic, 'image/svg+xml');
+    if (documentElement.localName !== 'g' || documentElement.namespaceURI !== svgNS) return;
+    planDiagram = { graphic: document.importNode(documentElement, true), frame };
+    pendingDiagramSelection ||= open === true;
+    if (!sourceModel) return;
+    selectPendingDiagram();
+    syncCompass();
+    if (settings.view === 'diagram') queueDrawing();
+  }
+
+  function selectPendingDiagram() {
+    if (!pendingDiagramSelection) return;
+    pendingDiagramSelection = false;
+    if (settings.view === 'diagram') return;
+    settings.view = 'diagram';
+    settings.placement = { x: 0, y: 0, ground: false, center: true };
+    stopPlacing();
+  }
+
+  function renderPlanDiagram(paper) {
+    const [left, top, mapWidth, mapHeight] = planDiagram.frame;
+    const viewport = drawingViewport(paper);
+    const { width, margin, drawingHeight, pixelsPerMillimetre } = viewport;
+    const bounds = { left, top, right: left + mapWidth, bottom: top + mapHeight };
+    const denominator = settings.scale === 'auto' ? fittedDrawingScale(bounds, viewport) : Number(settings.scale);
+    const scale = 1000 * pixelsPerMillimetre / denominator;
+    const midX = left + mapWidth / 2, midY = top + mapHeight / 2;
+    const originX = width / 2 + settings.placement.x * pixelsPerMillimetre - midX * scale;
+    const originY = margin + drawingHeight / 2 + settings.placement.y * pixelsPerMillimetre - midY * scale;
+    const startX = originX + left * scale, startY = originY + top * scale;
+    const endX = startX + mapWidth * scale, endY = startY + mapHeight * scale;
+    const x = Math.max(margin, startX), y = Math.max(margin, startY);
+    const w = Math.max(0, Math.min(width - margin, endX) - x), h = Math.max(0, Math.min(margin + drawingHeight, endY) - y);
+    const clip = svgElement('clipPath', { id: 'drawingPlanDiagramClip', clipPathUnits: 'userSpaceOnUse' });
+    clip.append(svgElement('rect', { x, y, width: w, height: h }));
+    const defs = svgElement('defs', {});
+    defs.append(clip);
+    const layer = markSvgLayer(svgElement('g', {}), 'Plan diagram');
+    const clipped = svgElement('g', { 'clip-path': 'url(#drawingPlanDiagramClip)' });
+    const map = planDiagram.graphic.cloneNode(true);
+    map.setAttribute('transform', `translate(${originX} ${originY}) scale(${scale})`);
+    // Keep plan line weights on paper when scaling the drawing, including in vector PDF.
+    for (const mark of map.querySelectorAll('[vector-effect="non-scaling-stroke"]')) {
+      for (const name of ['stroke-width', 'stroke-dasharray']) {
+        const value = mark.getAttribute(name);
+        if (value && value !== 'none') mark.setAttribute(name, value.split(/[ ,]+/).map(length => Number(length) / scale).join(' '));
+      }
+      mark.removeAttribute('vector-effect');
+    }
+    clipped.append(map);
+    layer.append(defs, clipped);
+    return { ...viewport, denominator, scale, midX, midY, originX, originY, diagram: layer,
+      populated: Boolean(w && h && map.querySelector('path[d]:not([d=""]), circle, text')),
+      cropped: startX < margin || startY < margin || endX > width - margin || endY > margin + drawingHeight };
+  }
+
   async function render(revision) {
     timer = 0;
     try {
@@ -1217,12 +1280,12 @@ const openDrawingWorkspace = (() => {
       }
       areaSheet = areaSet ? Math.min(areaSheet, areaSet.count - 1) : 0;
       syncAreaSheets();
-      groundButton.disabled = Boolean(bounds) || Math.abs(Math.cos(camera.el)) <= 0.01;
+      groundButton.disabled = settings.view === 'diagram' || Boolean(bounds) || Math.abs(Math.cos(camera.el)) <= 0.01;
       groundButton.title = groundButton.disabled
         ? 'Ground alignment is available in elevations and axonometrics.'
         : 'Align ground 5 mm above the bottom drawing margin';
       if (!allPlans()) floorTiles.replaceChildren();
-      const next = allPlans()
+      const next = settings.view === 'diagram' ? renderPlanDiagram(paper) : allPlans()
         ? await renderFloorSheet(paper, camera, revision)
         : areaSet ? renderAreaSheet(areaSet, areaSheet, camera, clips, paper, section) : renderDrawing(
             geometryFor(camera, clips, settings.glazing, settings.bodies, settings.pens),
@@ -1264,6 +1327,7 @@ const openDrawingWorkspace = (() => {
       content.removeAttribute('transform');
       paperLayer.replaceChildren(svgElement('rect', { width: pageWidth, height: pageHeight, fill: settings.pens.paper }));
       if (allPlans()) sheetArtwork.replaceChildren();
+      else if (next.diagram) sheetArtwork.replaceChildren(next.diagram);
       else renderPens(sheetArtwork, rendered, true);
       footerRule.setAttribute('x1', margin);
       const sheetText = sheetInk(settings.pens.paper);
@@ -1282,7 +1346,8 @@ const openDrawingWorkspace = (() => {
       footerIdentification.textContent = [number, sheetRevision && `REV ${sheetRevision}`,
         areaSet && `Sheet ${areaSheet + 1} of ${areaSet.count}`].filter(Boolean).join(' · ');
       // Elevations and upright sections have an edge-on plan. Their footer only needs the scale.
-      const mapBasis = Math.abs(camera.el) > 0.01 ? orbitBasis(camera) : null;
+      const mapBasis = next.diagram ? { right: [1, 0, 0], up: [0, 0, 1] }
+        : Math.abs(camera.el) > 0.01 ? orbitBasis(camera) : null;
       drawScaleIndicator(footerScale, denominator, width - margin, textY, sheetText, mapBasis);
       setDrawingOutputAvailable(rendered.populated, true);
       resizePaperPreview();
@@ -1320,7 +1385,7 @@ const openDrawingWorkspace = (() => {
         ? 'No printable geometry is visible on this sheet.'
         : allPlans()
           ? 'Floor plans share a drawing scale.'
-          : base && settings.scale !== 'auto' && !settings.placement.center &&
+          : !rendered?.diagram && base && settings.scale !== 'auto' && !settings.placement.center &&
               (settings.view === 'nav' || (settings.view !== 'aligned' && settings.orbitLocked))
             ? 'Using the captured 3D framing. Drag the drawing or use the arrow keys to pan the sheet.'
             : 'Drag the drawing or use the arrow keys to reposition it.';
@@ -1663,6 +1728,7 @@ const openDrawingWorkspace = (() => {
     const plane = currentPlane();
     if (!plane && settings.view === 'aligned') settings.view = 'axo';
     if (!base && settings.view === 'nav') settings.view = 'axo';
+    if (!planDiagram && settings.view === 'diagram') settings.view = 'axo';
     $('drawingStorey').value = Number(settings.storey.toFixed(3));
     $('drawingBodies').value = settings.bodies;
     syncCompass();
@@ -2149,6 +2215,8 @@ const openDrawingWorkspace = (() => {
         caption.setAttribute('transform', placement);
         if (includeAnnotations) labels.append(caption);
       });
+    } else if (frame.diagram) {
+      layers.set('Plan diagram', frame.diagram.cloneNode(true));
     } else addRegion(art, clipRect.cloneNode(true), null, 0, frame.exportFills);
 
     root.append(...[...layers.values(), labels].filter((layer) => layer.hasChildNodes()));
@@ -2158,8 +2226,8 @@ const openDrawingWorkspace = (() => {
         annotation.children[2].textContent = footerIdentification.textContent.replace(/Sheet \d+ of \d+$/, `Sheet ${pageIndex + 1} of ${areaSet.count}`);
       }
       root.append(annotation);
-      outlineDrawingLabels(root);
     }
+    if (includeAnnotations || frame.diagram) outlineDrawingLabels(root);
     // The ASCII IDs survive import in editors that ignore the readable Inkscape layer labels.
     [...root.children]
       .filter((node) => node.localName === 'g')
@@ -2338,6 +2406,7 @@ const openDrawingWorkspace = (() => {
     if (fresh && !restored) clampPlanes();
     fillFloors();
     stopPlacing();
+    selectPendingDiagram();
     syncSettings();
     queueDrawing();
   }
@@ -2360,6 +2429,7 @@ const openDrawingWorkspace = (() => {
   $('useNavView').onclick = () => setBase(load.captureView?.() ?? viewer.snapshot(), true);
 
   load.setBase = setBase;
+  load.setPlanDiagram = setPlanDiagram;
   load.refresh = queueDrawing;
   load.projectState = projectDrawingState;
   return load;

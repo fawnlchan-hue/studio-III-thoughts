@@ -12,7 +12,7 @@ import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
 import { commercialFacadeSurfaces, commercialPodiumSurfaces, podiumGlazingSurface, podiumKinds, podiumPostSurface, printPodiumPostSurface, selectPrintPosts,
   slabPlateMesh, storeySlabMesh } from './tectonics.mjs';
-import { groundBelowDecks, networkPlan, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
+import { groundBelowDecks, networkPlan, podiumWalkClipper, printableNetworkOutline, thickenDeck } from './network-decks.mjs';
 import { journeyAreaRing, journeyPathLabels, journeyPeople, journeySettings, journeysInArea, mapJourneys, siteRoamingRoutes } from './journeys.mjs';
 import { areaCirculation, focusPlanBounds, journeyBoard, perspectiveMoment, riverViewpoint } from './journey-presentation.mjs';
 import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
@@ -887,7 +887,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   let drawingTab = 'studio';
   let physicalCache, physicalMeasureTimer, physicalDraft;
   let sketchingCrop = false;
-  let studioFrame, studioReady = false, designRevision = 0, lastStudioSync = null;
+  let studioFrame, studioReady = false, designRevision = 0, lastStudioSync = null, openStudioDiagram = false;
   let restoring = true;
   let restored = {};
   try { restored = JSON.parse(localStorage.getItem(key + '.workspace')) ?? {}; } catch {}
@@ -2676,7 +2676,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     return plan;
   }
 
-  function appendPlanNetwork(base, showMapped, showTraced, editable = false) {
+  function appendPlanNetwork(base, showMapped, showTraced, editable = false, printable = false) {
     const plan = presentationNetwork(showMapped, showTraced);
     const network = svg('g', { 'data-layer': 'guide' });
     const hidden = svg('g', { 'data-layer': 'underpasses' });
@@ -2686,9 +2686,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       const [tone, edge] = planNetworkColors[tier];
       const style = state.appearance.paths[tier];
       const custom = editable && (style.color.toLowerCase() !== defaultPathStyles[tier].color || style.texture !== 'solid');
-      const deck = planPath(outline, custom ? planPaint(state.appearance, 'paths', tier) : tone, edge);
+      const path = printable && mask ? printableNetworkOutline(outline, mask) : outline;
+      const deck = planPath(path, custom ? planPaint(state.appearance, 'paths', tier) : tone, edge);
       deck.setAttribute(authored ? 'data-presentation-route' : 'data-plan-network', tier);
-      if (mask) {
+      if (mask && !printable) {
         const id = 'plan-deck-' + key;
         const clip = svg('mask', { id, maskUnits: 'userSpaceOnUse', x, y, width, height });
         clip.append(svg('rect', { x, y, width, height, fill: 'white' }), svg('path', { d: mask, fill: 'black', 'fill-rule': 'evenodd' }));
@@ -2698,15 +2699,16 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       network.append(deck);
       if (underpasses) hidden.append(svg('path', { d: underpasses, ...planUnderpass, 'data-plan-underpass': tier }));
     }
-    base.append(defs, network, hidden);
+    if (defs.hasChildNodes()) base.append(defs);
+    base.append(network, hidden);
     return plan;
   }
 
-  function appendPlanBase(base, presentation = false) {
+  function appendPlanBase(base, presentation = false, printable = false) {
     const show = name => !presentation || drawingLayer(name);
     if (show('river')) appendPlanRiver(base);
     if (show('cells')) appendPlanParcels(base, { programColors: presentation });
-    const plan = appendPlanNetwork(base, show('guide'), presentation && show('routes'));
+    const plan = appendPlanNetwork(base, show('guide'), presentation && show('routes'), false, printable);
     if (!show('massing')) return plan;
     const massing = svg('g', { 'data-layer': 'massing' });
     for (const [id, forms] of displayed) {
@@ -2748,10 +2750,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     map.replaceChildren(svg('rect', { x: -10000, y: -10000, width: 20000, height: 20000, fill: '#fff' }));
   }
 
-  function drawPresentationPlan() {
-    clearPlan('presentation');
+  function presentationPlan(printable = false) {
     const base = svg('g', { 'data-layer': 'presentation-base', 'pointer-events': 'none' });
-    const network = appendPlanBase(base, true);
+    const network = appendPlanBase(base, true, printable);
     if (drawingLayer('merges')) for (const span of spans) {
       if (!span.error) base.append(planPath(massPath([span.polygon]), '#ebe5e9', '#a998a5'));
     }
@@ -2781,7 +2782,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       appendPlanNotes(notes);
       base.append(notes);
     }
-    map.append(base);
+    return base;
+  }
+
+  function drawPresentationPlan() {
+    clearPlan('presentation');
+    map.append(presentationPlan());
   }
 
   function drawJourneys() {
@@ -4141,6 +4147,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   function syncStudio(force = false) {
     if (!studioFrame || !studioReady) return;
+    const graphic = new XMLSerializer().serializeToString(presentationPlan(true));
+    studioFrame.contentWindow.postMessage({ type: 'mega-fawna:plan-diagram', graphic, frame, open: openStudioDiagram }, location.origin);
+    openStudioDiagram = false;
     const revision = designRevision;
     if (!force && revision === lastStudioSync) return;
     const scope = 'site';
@@ -4948,6 +4957,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   });
   $('open-sheets').addEventListener('click', () => showDrawingTab('sheets'));
   $('open-studio').addEventListener('click', () => showDrawingTab('studio'));
+  $('diagram-to-sheet').addEventListener('click', () => {
+    openStudioDiagram = true;
+    showDrawingTab('studio');
+  });
   $('open-physical').addEventListener('click', () => showDrawingTab('physical'));
   $('sync-studio').addEventListener('click', () => syncStudio(true));
   $('edit-building').addEventListener('click', () => document.querySelector('[data-mode="building"]').click());

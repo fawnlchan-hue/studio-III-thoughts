@@ -345,6 +345,19 @@ export function networkPlan(layers) {
   return { layers: projected, trace };
 }
 
+// The plan paths contain straight, closed rings. Cut the masked regions out for vector printing.
+export function printableNetworkOutline(outline, mask) {
+  const rings = data => data.split('Z').filter(Boolean).map(ring => ring.slice(1).split('L').map(pair => {
+    const [x, z] = pair.split(',').map(Number);
+    return { X: Math.round(x * drawingScale), Y: Math.round(z * drawingScale) };
+  }));
+  const clipper = new Clipper.Clipper(), result = new Clipper.Paths();
+  clipper.AddPaths(rings(outline), Clipper.PolyType.ptSubject, true);
+  clipper.AddPaths(rings(mask), Clipper.PolyType.ptClip, true);
+  clipper.Execute(Clipper.ClipType.ctDifference, result, Clipper.PolyFillType.pftEvenOdd, Clipper.PolyFillType.pftEvenOdd);
+  return result.map(ring => 'M' + ring.map(({ X, Y }) => X / drawingScale + ',' + Y / drawingScale).join('L') + 'Z').join('');
+}
+
 export function podiumWalkClipper(decks) {
   const mapped = new Map();
   function indexMesh(buckets, mesh) {
