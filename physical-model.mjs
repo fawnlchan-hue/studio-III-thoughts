@@ -376,6 +376,9 @@ export function terrainCutSvg(model, settings) {
   const columns = Math.max(1, Math.min(layers, Math.ceil(Math.sqrt(layers * (depth + gap) / (width + gap)))));
   const rows = Math.ceil(layers / columns);
   const svgWidth = columns * (width + gap) + gap, svgHeight = rows * (depth + gap) + gap;
+  // Limit the contour union workload independently of the denser STL surface.
+  const keepSamples = (_, index, line) => index === line.length - 1 || index % Math.ceil((line.length - 1) / 96) === 0;
+  const grid = model.grid.filter(keepSamples).map(row => row.filter(keepSamples));
   const group = (part, i) => {
     const position = [gap + i % columns * (width + gap), gap + Math.floor(i / columns) * (depth + gap)];
     const paths = part.flatMap(contourRings).map(ring =>
@@ -387,7 +390,7 @@ export function terrainCutSvg(model, settings) {
   const cuts = [];
   for (let i = 0; i < layers; i++) {
     const level = model.low + ((i + .5) * settings.stock - settings.base) / factor;
-    const part = level <= model.low || i === 0 ? [{ outer: rectangle(x, z, w, d), holes: [] }] : terrainContours(model.grid, level);
+    const part = level <= model.low || i === 0 ? [{ outer: rectangle(x, z, w, d), holes: [] }] : terrainContours(grid, level);
     if (part.length) cuts.push(group(part, i));
   }
   return { layers: cuts.length, svg: '<svg xmlns="http://www.w3.org/2000/svg" width="' + svgWidth + 'mm" height="' + svgHeight
