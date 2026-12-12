@@ -155,11 +155,14 @@
               <button type="button" class="desktop-edit" id="navSetFocus" aria-pressed="false" title="Click a point in the model to orbit around it (double-click also works)">
                 Set orbit centre
               </button>
+              <button type="button" class="desktop-edit" id="navSelectArea" aria-pressed="false">Select area</button>
+              <button type="button" class="desktop-edit" id="navClearArea" hidden>Clear area</button>
             </div>
           </div>
           <div class="nav-canvas-frame">
             <div class="nav-viewport">
               <canvas id="navCanvas" tabindex="0" aria-label="3D view of the loaded model"></canvas>
+              <div id="navAreaOverlay" hidden aria-hidden="true"><div id="navAreaBox" hidden></div></div>
             </div>
           </div>
           <p class="stage-status" id="navStatus" role="status"></p>
@@ -189,6 +192,9 @@
                   <option value="auto">Auto fit</option>
                 </select>
               </label>
+              <label id="customDrawingScaleLabel" class="desktop-edit" hidden>1:
+                <input id="customDrawingScale" type="number" min="0" step="any" inputmode="decimal" aria-label="Custom scale denominator">
+              </label>
               <div class="toolbar-group" role="group" aria-label="Sheet placement">
                 <button type="button" id="fitDrawing" title="Center the drawing and fit its scale to the sheet">
                   Fit
@@ -203,6 +209,11 @@
                 </button>
               </div>
             </div>
+          </div>
+          <div id="areaSheetControls" class="drawing-toolbar" aria-label="Selected area sheets" hidden>
+            <button type="button" id="areaPrevious">Previous sheet</button>
+            <span id="areaSheetNumber" role="status"></span>
+            <button type="button" id="areaNext">Next sheet</button>
           </div>
           <div id="drawingPaperFrame" class="drawing-paper">
             <div class="workbench-fragments" aria-hidden="true"></div>

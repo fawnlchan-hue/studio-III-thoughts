@@ -94,6 +94,17 @@ const openDrawingWorkspace = (() => {
     const imperial = { 384:'1/32″',192:'1/16″',128:'3/32″',96:'1/8″',64:'3/16″',48:'1/4″',32:'3/8″',24:'1/2″',16:'3/4″',12:'1″',8:'1 1/2″',4:'3″' }[scale];
     $('drawingScale').add(new Option(`1:${scale}${imperial ? ' · '+imperial+' = 1′' : ''}`, String(scale)));
   }
+  const scaleSelect = $('drawingScale'), customScale = $('customDrawingScale');
+  const validDenominator = value => Number.isFinite(Number(value)) && Number(value) > 0;
+  scaleSelect.add(new Option('Custom…', 'custom'));
+  let areaSheet = 0, areaSet = null, editingCustomScale = false;
+  const capturedArea = () => settings.view === 'nav' && base?.region;
+  function syncScale() {
+    const custom = editingCustomScale || (settings.scale !== 'auto' && !DRAWING_SCALES.includes(Number(settings.scale)));
+    scaleSelect.value = custom ? 'custom' : settings.scale;
+    $('customDrawingScaleLabel').hidden = !custom;
+    if (!editingCustomScale && custom) customScale.value = settings.scale;
+  }
 
   const cutTreatments = ['none', 'solid', 'diagonal', 'crosshatch'];
   const validHatchSpacing = (spacing) => clamp(Math.round(spacing * 10) / 10, 0.5, 20);
@@ -165,7 +176,7 @@ const openDrawingWorkspace = (() => {
       azimuth: Number.isInteger(saved.azimuth) && COMPASS_POINTS[saved.azimuth] ? saved.azimuth : 5,
       paper: Object.hasOwn(paperSizes, saved.paper) ? saved.paper : 'letter',
       orientation: saved.orientation === 'portrait' ? 'portrait' : 'landscape',
-      scale: DRAWING_SCALES.includes(Number(saved.scale)) ? String(saved.scale) : 'auto',
+      scale: validDenominator(saved.scale) ? String(saved.scale) : 'auto',
       mode: ['linework', 'color', 'flat'].includes(saved.mode) ? saved.mode : 'linework',
       placement: {
         x: Number.isFinite(saved.placement?.x) ? saved.placement.x : 0,
@@ -272,11 +283,15 @@ const openDrawingWorkspace = (() => {
       camera.target = camera.target.map((coordinate) => coordinate * ratio);
       camera.halfWidth *= ratio;
       camera.halfHeight *= ratio;
+      if (camera.region) for (const edge of ['left', 'top', 'right', 'bottom']) camera.region[edge] *= ratio;
     }
   }
   function restoreSnapshot(snapshot) {
     const camera = snapshot.base;
     base = validSavedCamera(camera) ? structuredClone(camera) : null;
+    if (base?.region && (!['left', 'top', 'right', 'bottom'].every(edge => Number.isFinite(base.region[edge])) ||
+      base.region.right <= base.region.left || base.region.bottom <= base.region.top)) delete base.region;
+    areaSheet = 0;
     settings = readDrawingSettings(snapshot.settings);
     // Projects saved before model replacement used the source unit scale as their frame scale.
     const savedScale = snapshot.frameScale ?? snapshot.metresPerUnit;
@@ -560,7 +575,7 @@ const openDrawingWorkspace = (() => {
     $('drawingPlanSheet').value = settings.planSheet;
     sheet.classList.toggle('planset', allPlans());
     $('placeDrawingPlane').disabled = allPlans();
-    $('centerDrawing').disabled = allPlans();
+    $('centerDrawing').disabled = allPlans() || Boolean(capturedArea());
     syncSectionControls();
   }
   $('syncViewOrientations').onclick = () => {
@@ -1134,6 +1149,54 @@ const openDrawingWorkspace = (() => {
     } else progress.removeAttribute('value');
   }
 
+  function areaLayout(bounds, paper, choice) {
+    const viewport = drawingViewport(paper);
+    const { width, margin, drawingHeight, pixelsPerMillimetre } = viewport;
+    const denominator = choice === 'auto' ? fittedDrawingScale(bounds, viewport) : Number(choice);
+    const metresPerPixel = denominator / (1000 * pixelsPerMillimetre);
+    const tileWidth = (width - 2 * margin) * metresPerPixel, tileHeight = drawingHeight * metresPerPixel;
+    const areaWidth = bounds.right - bounds.left, areaHeight = bounds.bottom - bounds.top;
+    const columns = Math.max(1, Math.ceil(areaWidth / tileWidth - 1e-9));
+    const rows = Math.max(1, Math.ceil(areaHeight / tileHeight - 1e-9));
+    return { bounds, denominator, tileWidth, tileHeight, columns, count: columns * rows,
+      left: bounds.left - (columns * tileWidth - areaWidth) / 2,
+      top: bounds.top - (rows * tileHeight - areaHeight) / 2 };
+  }
+
+  function renderAreaSheet(set, index, camera, clips, paper, section) {
+    const { bounds, denominator, tileWidth, tileHeight, columns } = set;
+    const { right, up } = orbitBasis(camera);
+    const left = set.left + (index % columns) * tileWidth;
+    const top = set.top + Math.floor(index / columns) * tileHeight;
+    const midX = left + tileWidth / 2, midY = top + tileHeight / 2;
+    const frame = { target: right.map((value, axis) => value * midX - up[axis] * midY) };
+    const cropPlanes = [
+      [right.map(value => -value), -Math.max(left, bounds.left)],
+      [right, Math.min(left + tileWidth, bounds.right)],
+      [up, -Math.max(top, bounds.top)],
+      [up.map(value => -value), Math.min(top + tileHeight, bounds.bottom)]
+    ].map(([normal, offset]) => ({ normal, offset, crop: true }));
+    return renderDrawing(geometryFor(camera, clips, settings.glazing, settings.bodies, settings.pens),
+      camera, [...clips, ...cropPlanes], paper, denominator, settings.glazing,
+      { x: 0, y: 0, ground: false, center: false }, settings.mode, settings.pens, null, frame, section);
+  }
+
+  function syncAreaSheets() {
+    $('areaSheetControls').hidden = !areaSet || areaSet.count < 2;
+    if (!areaSet) return;
+    $('areaSheetNumber').textContent = `Sheet ${areaSheet + 1} of ${areaSet.count}`;
+    $('areaPrevious').disabled = areaSheet === 0;
+    $('areaNext').disabled = areaSheet >= areaSet.count - 1;
+  }
+
+  function moveAreaSheet(direction) {
+    if (!areaSet) return;
+    areaSheet = clamp(areaSheet + direction, 0, areaSet.count - 1);
+    queueDrawing();
+  }
+  $('areaPrevious').onclick = () => moveAreaSheet(-1);
+  $('areaNext').onclick = () => moveAreaSheet(1);
+
   async function render(revision) {
     timer = 0;
     try {
@@ -1144,14 +1207,24 @@ const openDrawingWorkspace = (() => {
         section = sectionView(camera, clips),
         framing = settings.view === 'nav' ? base : settings.view === 'aligned' ? null : lockedOrbit();
       const groundButton = $('groundDrawing');
-      groundButton.disabled = Math.abs(Math.cos(camera.el)) <= 0.01;
+      const bounds = capturedArea();
+      areaSet = bounds ? areaLayout(bounds, paper, settings.scale) : null;
+      if (areaSet && !Number.isSafeInteger(areaSet.count)) {
+        areaSet = null;
+        syncAreaSheets();
+        status.textContent = 'This scale produces too many sheets to number. Enter a higher scale denominator or select a smaller area.';
+        return;
+      }
+      areaSheet = areaSet ? Math.min(areaSheet, areaSet.count - 1) : 0;
+      syncAreaSheets();
+      groundButton.disabled = Boolean(bounds) || Math.abs(Math.cos(camera.el)) <= 0.01;
       groundButton.title = groundButton.disabled
         ? 'Ground alignment is available in elevations and axonometrics.'
         : 'Align ground 5 mm above the bottom drawing margin';
       if (!allPlans()) floorTiles.replaceChildren();
       const next = allPlans()
         ? await renderFloorSheet(paper, camera, revision)
-        : renderDrawing(
+        : areaSet ? renderAreaSheet(areaSet, areaSheet, camera, clips, paper, section) : renderDrawing(
             geometryFor(camera, clips, settings.glazing, settings.bodies, settings.pens),
             camera,
             clips,
@@ -1206,7 +1279,8 @@ const openDrawingWorkspace = (() => {
       footerIdentification.setAttribute('x', margin);
       footerIdentification.setAttribute('y', textY + 13);
       const [number, sheetRevision] = titleFields.slice(1).map((field) => field.value.trim());
-      footerIdentification.textContent = [number, sheetRevision && `REV ${sheetRevision}`].filter(Boolean).join(' · ');
+      footerIdentification.textContent = [number, sheetRevision && `REV ${sheetRevision}`,
+        areaSet && `Sheet ${areaSheet + 1} of ${areaSet.count}`].filter(Boolean).join(' · ');
       // Elevations and upright sections have an edge-on plan. Their footer only needs the scale.
       const mapBasis = Math.abs(camera.el) > 0.01 ? orbitBasis(camera) : null;
       drawScaleIndicator(footerScale, denominator, width - margin, textY, sheetText, mapBasis);
@@ -1237,7 +1311,8 @@ const openDrawingWorkspace = (() => {
         : 'Click the drawing to place the selected plane.';
       return;
     }
-    status.textContent = rendered?.cropped
+    status.textContent = areaSet ? `Selected area · Sheet ${areaSheet + 1} of ${areaSet.count} at 1:${areaSet.denominator}`
+      : rendered?.cropped
       ? allPlans()
         ? 'Some plans extend past their panels. Use Fit to scale the set.'
         : 'Drawing extends past the sheet. Drag to choose the part to export.'
@@ -1252,7 +1327,7 @@ const openDrawingWorkspace = (() => {
   }
   function setDrawingOutputAvailable(available, ready = false) {
     expandButton.disabled = !available;
-    exportPanel.setAvailable(available, ready && settings.view === 'plan' ? floorCount() : 0);
+    exportPanel.setAvailable(available || (ready && areaSet?.count > 1), ready && settings.view === 'plan' ? floorCount() : 0);
   }
   function queueDrawing() {
     saveDrawing();
@@ -1595,7 +1670,7 @@ const openDrawingWorkspace = (() => {
     syncPenControls();
     paperPicker.value = settings.paper;
     $('drawingOrientation').value = settings.orientation;
-    $('drawingScale').value = settings.scale;
+    syncScale();
     $('drawingGlazing').checked = settings.glazing;
     $('drawingNoPlanes').hidden = Boolean(plane);
     $('drawingPlaneFields').hidden = !plane;
@@ -1750,14 +1825,35 @@ const openDrawingWorkspace = (() => {
   };
   $('drawingScale').onchange = (event) => {
     const choice = event.target.value;
-    if (choice === 'auto') fitDrawing();
-    else {
-      keepCenterAtScale(choice);
-      if (settings.scale === 'auto') settings.placement.center = true;
-      settings.scale = choice;
-      queueDrawing();
+    editingCustomScale = choice === 'custom';
+    if (editingCustomScale) {
+      syncScale();
+      customScale.value = settings.scale === 'auto' ? (rendered?.denominator ?? '') : settings.scale;
+      customScale.focus();
+      customScale.select();
+      return;
     }
+    if (choice === 'auto') fitDrawing();
+    else applyScale(choice);
   };
+  customScale.onchange = () => {
+    if (!validDenominator(customScale.value)) {
+      customScale.setCustomValidity('Enter a scale denominator greater than zero.');
+      customScale.reportValidity();
+      return;
+    }
+    applyScale(String(customScale.valueAsNumber));
+  };
+  customScale.oninput = () => customScale.setCustomValidity('');
+  customScale.onkeydown = event => { if (event.key === 'Enter') customScale.blur(); };
+  function applyScale(choice) {
+    if (!capturedArea()) keepCenterAtScale(choice);
+    if (settings.scale === 'auto') settings.placement.center = true;
+    settings.scale = choice;
+    areaSheet = 0;
+    syncScale();
+    queueDrawing();
+  }
   // The drawing is placed relative to the model's centre, so a new scale would swing it back to the
   // middle. Adjust the placement so whatever sits at the sheet centre stays there.
   function keepCenterAtScale(choice) {
@@ -1777,7 +1873,9 @@ const openDrawingWorkspace = (() => {
   };
   function fitDrawing() {
     settings.scale = 'auto';
-    $('drawingScale').value = settings.scale;
+    editingCustomScale = false;
+    areaSheet = 0;
+    syncScale();
     settings.placement = { x: 0, y: 0, ground: false, center: true };
     queueDrawing();
   }
@@ -1911,13 +2009,13 @@ const openDrawingWorkspace = (() => {
       }
       return;
     }
-    if (!delta || placing || allPlans()) return;
+    if (!delta || placing || allPlans() || capturedArea()) return;
     event.preventDefault();
     const step = event.shiftKey ? 10 : 2;
     moveDrawing(delta[0] * step, delta[1] * step);
   });
   sheet.addEventListener('pointerdown', (event) => {
-    if (placing || !loading.hidden || !rendered || allPlans() || event.button !== 0) return;
+    if (placing || !loading.hidden || !rendered || allPlans() || capturedArea() || event.button !== 0) return;
     drag = { id: event.pointerId, start: sheetPoint(event), x: 0, y: 0 };
     sheet.focus({ preventScroll: true });
     sheet.setPointerCapture(event.pointerId);
@@ -1996,7 +2094,10 @@ const openDrawingWorkspace = (() => {
   function vectorDrawingSheet({
     includePaper = true,
     includeAnnotations = true,
-    chunkSize = 256
+    chunkSize = 256,
+    frame = rendered,
+    art = sheetArtwork,
+    pageIndex = areaSheet
   } = {}) {
     const { width, height } = paperDimensions();
     const root = svgElement('svg', {
@@ -2007,7 +2108,7 @@ const openDrawingWorkspace = (() => {
     });
     const title = svgElement('title', {}),
       layers = new Map();
-    title.textContent = `${footerTitle.textContent} · 1:${rendered.denominator}`;
+    title.textContent = `${footerTitle.textContent} · 1:${frame.denominator}${areaSet ? ` · Sheet ${pageIndex + 1} of ${areaSet.count}` : ''}`;
     root.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:inkscape', layerNS);
     root.setAttribute('data-poly-nation-export', '2');
     root.append(title);
@@ -2048,11 +2149,15 @@ const openDrawingWorkspace = (() => {
         caption.setAttribute('transform', placement);
         if (includeAnnotations) labels.append(caption);
       });
-    } else addRegion(sheetArtwork, clipRect.cloneNode(true), null, 0, rendered.exportFills);
+    } else addRegion(art, clipRect.cloneNode(true), null, 0, frame.exportFills);
 
     root.append(...[...layers.values(), labels].filter((layer) => layer.hasChildNodes()));
     if (includeAnnotations) {
-      root.append(footer.cloneNode(true));
+      const annotation = footer.cloneNode(true);
+      if (areaSet && pageIndex !== areaSheet) {
+        annotation.children[2].textContent = footerIdentification.textContent.replace(/Sheet \d+ of \d+$/, `Sheet ${pageIndex + 1} of ${areaSet.count}`);
+      }
+      root.append(annotation);
       outlineDrawingLabels(root);
     }
     // The ASCII IDs survive import in editors that ignore the readable Inkscape layer labels.
@@ -2074,7 +2179,8 @@ const openDrawingWorkspace = (() => {
       ? currentPlane()?.axis === 'horizontal' ? 'plan-perspective' : 'section-perspective'
       : settings.view;
     const paper = customPapers.get(settings.paper);
-    return `${fileStem(sheetTitle())}-${view}-${paper ? fileStem(paper.name) : settings.paper}-1-${rendered.denominator}.${extension}`;
+    const part = areaSet && ['svg', 'psd'].includes(extension) ? `-sheet-${areaSheet + 1}` : '';
+    return `${fileStem(sheetTitle())}-${view}-${paper ? fileStem(paper.name) : settings.paper}-1-${rendered.denominator}${part}.${extension}`;
   }
   const drawingPrintPages = $('drawingPrintPages');
   function printPages(sheets, { width, height }) {
@@ -2108,6 +2214,23 @@ const openDrawingWorkspace = (() => {
     return sheets;
   }
 
+  async function* prepareAreaPages(signal, report) {
+    const set = areaSet, revision = renderRevision, paper = paperDimensions(), camera = viewCamera();
+    const clips = drawingClips(settings.planes), section = sectionView(camera, clips);
+    for (let index = 0; index < set.count; index++) {
+      report(`Preparing sheet ${index + 1} of ${set.count}…`);
+      await yieldForDrawingOutput();
+      signal.throwIfAborted();
+      if (revision !== renderRevision) throw Error('The drawing changed during export. Start the export again.');
+      if (index === areaSheet) yield vectorDrawingSheet();
+      else {
+        const frame = renderAreaSheet(set, index, camera, clips, paper, section), art = svgElement('g', {});
+        renderPens(art, frame, true);
+        yield vectorDrawingSheet({ frame, art, pageIndex: index });
+      }
+    }
+  }
+
   const exportPanel = createSheetExportPanel({
     storageKey: storageKey + '-export',
     getSheet() {
@@ -2117,11 +2240,13 @@ const openDrawingWorkspace = (() => {
         factor = unit === 'mm' ? 25.4 : 1;
       const size = [paper.width, paper.height].map((side) =>
         (side * factor).toLocaleString(undefined, { maximumFractionDigits: 2 })).join(' × ');
-      return { title: sheetTitle(), view: $('sheetViewContext').textContent, paper, paperLabel: `${label} · ${size} ${unit}`, scale: settings.scale };
+      return { title: sheetTitle(), view: $('sheetViewContext').textContent, paper, paperLabel: `${label} · ${size} ${unit}`,
+        scale: settings.scale, areaPages: areaSet?.count ?? 0, areaPage: areaSheet + 1 };
     },
     artwork: vectorDrawingSheet,
     filename: drawingFilename,
     prepareFloors: prepareFloorPrint,
+    prepareArea: prepareAreaPages,
     printSheets: printPages
   });
   window.addEventListener('afterprint', () => {
@@ -2222,6 +2347,7 @@ const openDrawingWorkspace = (() => {
   function setBase(snapshot, select) {
     if (select || !base) base = snapshot;
     if (select) {
+      areaSheet = 0;
       settings.view = 'nav';
       settings.orbitLocked = true;
       orientationStatus.hidden = true;
@@ -2231,7 +2357,7 @@ const openDrawingWorkspace = (() => {
     syncSettings();
     queueDrawing();
   }
-  $('useNavView').onclick = () => setBase(viewer.snapshot(), true);
+  $('useNavView').onclick = () => setBase(load.captureView?.() ?? viewer.snapshot(), true);
 
   load.setBase = setBase;
   load.refresh = queueDrawing;

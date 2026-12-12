@@ -22,10 +22,29 @@
     projectName = '',
     busy = false,
     mode = 'draw'; // 'nav' (3D navigation) or 'draw' (the drawing sheet)
+  let selectedArea = null, areaStart = null, areaCamera = null;
+  const areaOverlay = $('navAreaOverlay'), areaBox = $('navAreaBox'), areaToggle = $('navSelectArea');
+
+  function setAreaTool(armed) {
+    areaOverlay.toggleAttribute('data-armed', armed);
+    areaOverlay.hidden = !armed && !selectedArea;
+    areaToggle.setAttribute('aria-pressed', String(armed));
+    $('navClearArea').hidden = !selectedArea;
+  }
+  function clearArea() {
+    selectedArea = areaStart = areaCamera = null;
+    areaBox.hidden = true;
+    setAreaTool(false);
+    $('navToDrawing').textContent = 'Capture to sheet';
+  }
+  function captureView() {
+    const snapshot = viewer.snapshot();
+    return selectedArea ? { ...snapshot, region: selectedArea } : snapshot;
+  }
 
   // Seed a new sheet from the camera. Later camera changes reach the sheet on explicit capture.
   function setMode(next, capture = false) {
-    const snapshot = viewer.ok && next === 'draw' ? viewer.snapshot() : null;
+    const snapshot = viewer.ok && next === 'draw' ? captureView() : null;
     mode = next;
     workspace.dataset.mode = next;
     $('navStage').hidden = next !== 'nav';
@@ -152,6 +171,7 @@
 
   // Hand a finished model to the workspace and rebuild the layer list.
   function show(model, label, { identity, reinterpret = false, project = null, replacement = null } = {}) {
+    clearArea();
     const unitRatio = reinterpret ? model.units.metresPerUnit / current.units.metresPerUnit : 1;
     const reuse = Boolean(reinterpret || replacement);
     current = model;
@@ -416,6 +436,58 @@
     $('drawingSheet').focus({ preventScroll: true });
   };
   $('navExtents').onclick = () => viewer.zoomExtents();
+  openDrawingWorkspace.captureView = captureView;
+  areaToggle.onclick = () => {
+    const armed = !areaOverlay.hasAttribute('data-armed');
+    if (armed) {
+      clearArea();
+      viewer.setPicking(false);
+      $('navSetFocus').setAttribute('aria-pressed', 'false');
+    }
+    setAreaTool(armed);
+    if (armed) $('navStatus').textContent = 'Drag a rectangle around the area to capture.';
+  };
+  $('navClearArea').onclick = clearArea;
+  function areaPoint(event) {
+    const { left, top, width, height } = areaOverlay.getBoundingClientRect();
+    return [clamp((event.clientX - left) / width, 0, 1), clamp((event.clientY - top) / height, 0, 1)];
+  }
+  function drawArea(point) {
+    const [left, top] = areaStart.map((value, i) => Math.min(value, point[i]));
+    const [right, bottom] = areaStart.map((value, i) => Math.max(value, point[i]));
+    Object.assign(areaBox.style, { left: left*100+'%', top: top*100+'%', width: (right-left)*100+'%', height: (bottom-top)*100+'%' });
+    areaBox.hidden = false;
+    return { left, top, right, bottom };
+  }
+  areaOverlay.onpointerdown = (event) => {
+    if (event.button !== 0 || areaStart) return;
+    areaStart = areaPoint(event);
+    areaOverlay.setPointerCapture(event.pointerId);
+    drawArea(areaStart);
+  };
+  areaOverlay.onpointermove = (event) => { if (areaStart) drawArea(areaPoint(event)); };
+  areaOverlay.onpointercancel = clearArea;
+  areaOverlay.onpointerup = (event) => {
+    if (!areaStart) return;
+    const { left, top, right, bottom } = drawArea(areaPoint(event));
+    if ((right-left)*areaOverlay.clientWidth < 8 || (bottom-top)*areaOverlay.clientHeight < 8) {
+      areaStart = null;
+      areaBox.hidden = true;
+      return;
+    }
+    areaCamera = viewer.snapshot();
+    const { right: axis, up } = orbitBasis(areaCamera);
+    const x = u => dot(areaCamera.target, axis) + (2*u-1)*areaCamera.halfWidth;
+    const y = v => -dot(areaCamera.target, up) + (2*v-1)*areaCamera.halfHeight;
+    selectedArea = { left: x(left), top: y(top), right: x(right), bottom: y(bottom) };
+    areaStart = null;
+    setAreaTool(false);
+    $('navToDrawing').textContent = 'Capture selected area';
+    $('navStatus').textContent = 'Area selected. Capture it to preview and export the sheets.';
+  };
+  $('navStage').addEventListener('keydown', event => {
+    if (event.key === 'Escape' && (selectedArea || areaOverlay.hasAttribute('data-armed'))) clearArea();
+  });
   // "Set orbit centre" arms the next click on the 3D view; it disarms itself once a point is picked.
   if (viewer.ok) {
     for (const box of document.querySelectorAll('#navLines [data-line]'))
@@ -438,7 +510,10 @@
     });
     const syncNavCompass = () => {
       orientationStatus.hidden = true;
-      const { az, el } = viewer.snapshot();
+      const snapshot = viewer.snapshot();
+      const { az, el } = snapshot;
+      if (areaCamera && (['az', 'el', 'halfHeight', 'halfWidth'].some(key => snapshot[key] !== areaCamera[key])
+        || snapshot.target.some((value, index) => value !== areaCamera.target[index]))) clearArea();
       const axo = viewer.activeAxo !== null;
       const elevation = el === 0 && !axo;
       const plan = el > Math.PI / 2 - 0.001 && !axo;
@@ -455,6 +530,7 @@
     viewer.onPick = () => setFocus.setAttribute('aria-pressed', 'false');
     setFocus.onclick = () => {
       const on = setFocus.getAttribute('aria-pressed') !== 'true';
+      if (on && areaOverlay.hasAttribute('data-armed')) clearArea();
       setFocus.setAttribute('aria-pressed', String(on));
       viewer.setPicking(on);
     };

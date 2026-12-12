@@ -3,7 +3,7 @@ import { buildingMaterialColors, parseBuildingObj, readMaterialColors } from './
 import { cameraFocalLength, createViewport, focalLengthRange, groups, terrainColor } from './model-view.mjs';
 import { smoothMassingGeometry } from './massing-smooth.mjs';
 import { amenityProgramFor, blockFaces, buildCells, buildingPodium, generateMassing, layeredPodium, projectedFootprint, pathOracle,
-  mergeAcrossPath, mergeDefaults, parcelSlabs, splashParkParcel } from './cell-massing.mjs';
+  mergeAcrossPath, mergeDefaults, parcelSlabs, splashParkParcel, consolidateParcels, civicPlazaParcel } from './cell-massing.mjs';
 import { amenityFinishes, amenityMassColors } from './amenities.mjs';
 import { createSplashActivity } from './people.mjs';
 import { makeAppearance, pathRoles, terrainPaint, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
@@ -12,7 +12,7 @@ import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
 import { commercialFacadeSurfaces, commercialPodiumSurfaces, podiumGlazingSurface, podiumKinds, podiumPostSurface, printPodiumPostSurface,
   slabPlateMesh, storeySlabMesh } from './tectonics.mjs';
-import { deckGroundMask, networkPlan, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
+import { groundBelowDecks, networkPlan, podiumWalkClipper, thickenDeck } from './network-decks.mjs';
 import { journeyAreaRing, journeyPathLabels, journeyPeople, journeySettings, journeysInArea, mapJourneys, siteRoamingRoutes } from './journeys.mjs';
 import { areaCirculation, focusPlanBounds, journeyBoard, perspectiveMoment, riverViewpoint } from './journey-presentation.mjs';
 import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
@@ -424,7 +424,7 @@ function bindFields(container, fields, callback, live = true) {
         select.querySelector('option[value="staggered"]').textContent = rowHousing ? 'Staggered arches' : residentialSlabPatterns.staggered;
         const pattern = slabPatternFor(values.residentialType, values[name]);
         const hint = pattern === 'diagonal'
-          ? 'Diagonal stars lean from terrace edges to the slab above. Perforated screens follow the lean in selected bays.'
+          ? 'Diagonal stars lean along aligned slab edges. Perforated screens follow the lean in selected bays.'
           : massingFieldHints[name];
         show[name].querySelector('.field-hint').textContent = rowHousing
           ? 'Choose centered arch crowns or stagger them across adjacent bays and floors.' : hint;
@@ -738,13 +738,16 @@ function readStudy(value, cells, legacyCenters, partition) {
 
 
 async function run(model, partition, arenaText, decks, highDeckOutline, gradingAreas) {
-  partition = { ...partition, cells: partition.cells.filter(cell => !removedParcels.has(cell.source ?? cell.id)) };
+  partition = consolidateParcels({ ...partition, cells: partition.cells.filter(cell => !removedParcels.has(cell.source ?? cell.id)) });
   model = { ...model, objects: model.objects.filter(object => !removedParcels.has(object.path)) };
   const cells = buildCells(partition);
+  const centralCells = [...cells.values()].filter(cell => cell.siteGroup === 'central-blocks');
+  const selectionCells = id => cells.get(id)?.siteGroup === 'central-blocks' ? centralCells : [cells.get(id)];
   const sample = terrainSampler(model);
   const measureParcelTerrain = parcelTerrain(model);
   for (const cell of cells.values()) cell.y = sample(cell.center.x, cell.center.z, cell.y);
-  const gradeZones = new Map([...cells].map(([id, cell]) => [id, gradingAreas?.[id]?.map(area => buildCells({ cells: [{ ...area, id, y: cell.y }] }).get(id)) ?? [cell]]));
+  const gradeZones = new Map([...cells].map(([id, cell]) => [id,
+    cell.joined ? [cell] : gradingAreas?.[id]?.map(area => buildCells({ cells: [{ ...area, id, y: cell.y }] }).get(id)) ?? [cell]]));
   const nearRiver = riverProximity(model, cells);
   const legacyCenters = new Map();
   for (const object of model.objects.filter(item => item.group === 'parcels')) {
@@ -792,6 +795,23 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   ] });
   const deckGrade = terrainSampler({ objects: deckSurfaces.map(object => ({ ...object, group: 'terrain' })) });
   const tierGrades = new Map(deckSurfaces.map((object, i) => [decks[i].tier, terrainSampler({ objects: [{ ...object, group: 'terrain' }] })]));
+  const centralGround = centralCells.length ? groundUnderCentralBlocks() : null;
+  function groundUnderCentralBlocks() {
+    const padding = 32;
+    const left = Math.min(...centralCells.map(cell => cell.box[0])) - padding;
+    const right = Math.max(...centralCells.map(cell => cell.box[2])) + padding;
+    const top = Math.min(...centralCells.map(cell => cell.box[1])) - padding;
+    const bottom = Math.max(...centralCells.map(cell => cell.box[3])) + padding;
+    let datum = Infinity;
+    for (const { positions } of terrainObjects) for (let i = 1; i < positions.length; i += 3) {
+      datum = Math.min(datum, positions[i]);
+    }
+    const ring = [
+      [left,top], [right,top], [right,bottom], [left,bottom]
+    ];
+    // Back the gaps between the imported ground patches with the study base below the lowest grade.
+    return Number.isFinite(datum) ? landscapeSurface([ring],() => datum-.5,'central ground infill') : null;
+  }
   const samplePath = (x, z, fallback) => deckGrade(x, z) ?? legacyPathGrade(x, z, fallback);
   const casino = buildCasinoStudy(cells, partition, sample, decks.length ? deckGrade : samplePath);
   const casinoConflict = () => casino.cells.some(id => buildingOwner(id))
@@ -865,7 +885,17 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   const retiredGeometry = new Set();
   const deckGeometry = new Map();
   const deckContacts = new Map();
-  let podiumJunctions, measureDeckContact;
+  function groundMeshForDecks(object, key, trim) {
+    const cacheKey = object.path + '/' + key;
+    if (!deckContacts.has(cacheKey)) {
+      if (deckContacts.size > 64) deckContacts.clear();
+      const cut = trim(object.positions, object.parts.flatMap(part => part.triangles));
+      cut.uv = cut.positions.flatMap((value, index) => index % 3 === 1 ? [] : [value]);
+      deckContacts.set(cacheKey, cut);
+    }
+    return deckContacts.get(cacheKey);
+  }
+  let podiumJunctions;
   let mergeDraft = { ...mergeDefaults };
   let activeMerge = null;
   let mergeRun = 0;
@@ -1169,6 +1199,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const cell = cells.get(id);
     const amenityRules = { ...fillDefaults, seed, ...site, ...program, ...extra };
     if (splashParkParcel(cell)) amenityRules.amenityType = extra?.amenityType ?? 'splash';
+    if (civicPlazaParcel(cell)) amenityRules.amenityType = extra?.amenityType ?? 'plaza';
     const amenityProgram = use === 'amenities' ? amenityProgramFor(cell, amenityRules) : null;
     const preset = use === 'residential' ? residentialPreset(extra?.residentialType ?? program?.residentialType ?? site.residentialType)
       : use === 'commercial' ? commercialPreset(extra?.commercialType ?? program?.commercialType ?? site.commercialType)
@@ -1214,7 +1245,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const owner = buildingOwner(id);
     return !(casinoVisible() && casino.cells.includes(id)) && !state.excluded[id] && (!owner || state.placed[owner].keepMassing)
       && (Object.hasOwn(state.fills, id) || (state.site.enabled && programEnabled(cellUse(id)))
-        || (splashParkParcel(cells.get(id)) && cellUse(id) === 'amenities' && programEnabled('amenities')));
+        || ((splashParkParcel(cells.get(id)) || civicPlazaParcel(cells.get(id))) && cellUse(id) === 'amenities' && programEnabled('amenities')));
   }
 
   function updateCell() {
@@ -1268,6 +1299,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const shaped = parcelGrades.get(selected);
     const imported = shaped ? null : importedParcelGround(cell);
     $('cell-summary').textContent = cell.label + ' · ' + origin + ' · ' + Math.round(cell.area) + ' m²' + off + gap
+      + (cell.siteGroup === 'central-blocks' ? ' · Joined site: 127, 128, 132, 133, 134' : '')
       + (civicLabel && !designingPark && !concept ? ` · ${civicLabel}` + (amenity?.length ? ` · ${amenity.length.toFixed(1)} m basin` : '') : '')
       + (park ? (park.joined ? ' · Connected greenspace' : ' · Landscaped greenspace')
         : count ? ' · ' + count + ' blocks · ' + coverage + '% ground coverage' : '')
@@ -1610,18 +1642,29 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   };
 
   function podiumConnection(edge, direction, site, allowed = null) {
-    for (const distance of allowed ? [1, 2.5, 4, 6, 9, 12] : [1, 2.5, 4, 6]) {
-      const x = edge.x + direction.x * distance, z = edge.z + direction.z * distance;
-      if (site.inCell(x, z)) continue;
-      if (localCells(x, z).some(([id, cell]) => id !== site.id && !allowed?.has(id) && cell.inCell(x, z))) return null;
-      const ground = designGround(x, z, site.y) + podiumWalkLift;
-      const decks = groundContext.decksAt(x, z).filter(deck => deck.walkable !== false);
-      const flush = decks.find(deck => Math.abs(deck.y + .07 - ground) < .12 + distance * .08
-        && Math.abs(deck.y + .07 - edge.y) < .12 + distance * .08);
-      if (flush) return { x, z, y: flush.y + .07, crossSlope: false, tier: flush.tier };
-      if (decks.some(deck => deck.bottom - ground >= 2.5) && !decks.some(deck => deck.y > ground && deck.bottom - ground < 2.5))
-        return { x, z, y: ground, underpass: true };
-      if (!decks.length && onPath(x, z) && Math.abs(ground - edge.y) < .12 + distance * .08) return { x, z, y: ground, connected: true };
+    const distances = allowed ? [.45,.85,1.5,2.5,4,6,8,10,12] : [.45,.85,1.5,2.5,4,6,7.5];
+    const crossesParcel = (x,z) => localCells(x,z).some(([id,cell]) => id!==site.id && !allowed?.has(id) && cell.inCell(x,z));
+    for (const distance of distances) for (const lateral of distance < 2.5 ? [0] : [0,-.85,.85]) {
+      const x = edge.x+direction.x*distance-direction.z*lateral, z = edge.z+direction.z*distance+direction.x*lateral;
+      if (site.inCell(x,z) || crossesParcel(x,z)) continue;
+      const ground = designGround(x,z,site.y)+podiumWalkLift;
+      const decks = groundContext.decksAt(x,z);
+      const flush = decks.find(deck => deck.walkable!==false && Math.abs(deck.y+.07-ground) < .16+distance*.095
+        && Math.abs(deck.y+.07-edge.y) < .19+distance*.14);
+      const legacy = !decks.length && onPath(x,z) && Math.abs(ground-edge.y) < .17+distance*.13;
+      if (!flush && !legacy) continue;
+      const y = flush ? flush.y+.07 : ground;
+      let covered = false;
+      const steps = Math.ceil(distance/.45);
+      let clear = true;
+      for (let i=1; i<=steps; i++) {
+        const t=i/steps, px=edge.x+(x-edge.x)*t, pz=edge.z+(z-edge.z)*t, py=edge.y+(y-edge.y)*t;
+        if (crossesParcel(px,pz) || Math.abs(designGround(px,pz,site.y)+podiumWalkLift-py) > .64) { clear=false; break; }
+        const layers = groundContext.decksAt(px,pz);
+        if (layers.some(deck=>deck.y > py+.22 && deck.bottom < py+minPodiumHeadroom-.12)) { clear=false; break; }
+        covered ||= layers.some(deck=>deck.bottom >= py+minPodiumHeadroom-.12);
+      }
+      if (clear) return { x,z,y,crossSlope:false,tier:flush?.tier,connected:true,underpass:covered };
     }
     return null;
   }
@@ -2104,7 +2147,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           stroke: '#56804e', 'stroke-width': .32, 'data-cell': id, 'data-podium-ground': id }));
         for (const slab of podiums) if (!slab.band || slab.openDeck) massing.append(svg('path', { d: massPath([slab.polygon, ...slab.holes]), 'fill-rule': 'evenodd',
           fill: slab.openDeck ? podiumPaving : podiumTone(masterplan ? planMassColor : state.appearance.programs[cellUse(id)].color, slab.tier), 'stroke-linejoin': 'round', 'stroke-width': '.45',
-          'data-cell': id, 'data-podium-tier': slab.tier, ...(slab.bearingBridge && { 'data-podium-bearing-bridge': id }) }));
+          'data-cell': id, 'data-podium-tier': slab.tier, ...(slab.bearingBridge && { 'data-podium-bearing-bridge': id }),
+          ...(slab.podiumLink && { 'data-podium-link': id }) }));
         for (const terrace of terraces) if (!terrace.roof) drawTerrace(id, terrace);
         for (const { a, b, tier, program } of glazing) massing.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z,
           stroke: '#64879e', 'stroke-width': .55, 'data-podium-glazing': id, 'data-podium-glazing-tier': tier,
@@ -2305,12 +2349,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     const notes = svgGroup('notes', { 'font-family': 'sans-serif', stroke: '#fbf5ed', 'paint-order': 'stroke' });
     if (notes) appendPlanNotes(notes);
-    if (masterplan && selected && cellGraphics.has(selected)) {
-      const mark = planPath(cellGraphics.get(selected), 'none', '#69547e', 1.8);
-      mark.setAttribute('pointer-events', 'none');
-      mark.setAttribute('data-parcel-selection', selected);
-      map.append(mark);
-    }
+    if (masterplan && selected && cellGraphics.has(selected)) for (const cell of selectionCells(selected)) {
+        const mark = planPath(cellGraphics.get(cell.id), 'none', '#69547e', cell.id === selected ? 1.8 : 1.15);
+        mark.setAttribute('pointer-events', 'none');
+        mark.setAttribute('data-parcel-selection', cell.id);
+        map.append(mark);
+      }
     if (mode === 'building') drawBuildingSite();
     if (physicalActive()) drawPhysicalCrop();
   }
@@ -3123,29 +3167,23 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       const { min, max } = view3D.bounds;
       groundPaint ??= terrainPaint([min.x, min.z, max.x, max.z], terrainColor);
       if (key !== groundPaintKey) {
-        const contacts = [];
-        for (const layer of shownDecks) {
-          measureDeckContact ??= deckGroundMask(terrainObjects);
-          if (!deckContacts.has(layer.tier)) {
-            deckContacts.set(layer.tier, measureDeckContact(layer));
-            yield;
-          }
-          contacts.push(deckContacts.get(layer.tier));
-        }
         const planting = parks.flatMap(park => [
           { rings: park.cell.rings, color: parkPalette.grass },
           ...park.finishes.filter(item => item.kind !== 'step').map(({ rings, kind }) => ({ rings, color: parkPalette[kind] })),
         ]);
         groundPaint.paint(showTerrain, parcels, planting, [...parcelGrades.values()].map(grade => grade.surface)
-          .concat(contacts, parks.flatMap(park => park.steps)));
+          .concat(parks.flatMap(park => park.steps)));
         groundPaintKey = key;
       }
       for (const object of terrainObjects) materials[object.path] = object.parts.map(() => ({
         color: '#ffffff', map: groundPaint.map, alphaTest: .5,
       }));
     }
+    const paving = shownDecks.concat(studyPaths.flatMap(({ strip }) => strip ? [{ ...strip, triangles:strip.indices }] : []));
+    const replaceTerrain = paving.length && (showTerrain || showCells || parks.length);
+    const trimGround = replaceTerrain ? groundBelowDecks(paving) : null;
     view3D.apply({
-      layers: { ...Object.fromEntries(Object.keys(groups).map(group => [group, visible(group)])), terrain: showTerrain || showCells || parks.length > 0,
+      layers: { ...Object.fromEntries(Object.keys(groups).map(group => [group, visible(group)])), terrain: !replaceTerrain && (showTerrain || showCells || parks.length > 0),
         parcels: false, network: !decks.length && visible('network') },
       cut: { axis: 'off', level: 0 }, edits: {}, materials,
     });
@@ -3163,6 +3201,21 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       mesh.userData = { studyGeometry: true, studyMaterial: true, glazing, renderRole, noShadow };
       scene.add(mesh);
       return mesh;
+    }
+    if (replaceTerrain) for (const object of terrainObjects) {
+      const key = shownDecks.map(layer => layer.tier).join('/') + (studyPaths.length ? '/'+groundNetworkKey : '');
+      const mesh = addSurface({ ...groundMeshForDecks(object,key,trimGround), renderRole: 'terrain' }, '#ffffff', true, groundPaint.map);
+      if (mesh) {
+        mesh.name = object.path;
+        mesh.material.alphaTest = .5;
+        mesh.userData.studyGround = true;
+      }
+      yield;
+    }
+    if (showTerrain && centralGround) {
+      const infill = trimGround ? trimGround(centralGround.positions,centralGround.indices) : centralGround;
+      const mesh = addSurface({ ...infill, renderRole:'terrain' },terrainColor,true);
+      if (mesh) mesh.userData.studyGround = true;
     }
     for (const layer of shownDecks) {
       const style = state.appearance.paths[layer.tier];
@@ -3188,9 +3241,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           const tone = showCells && top ? tint : gradeColors[part.kind];
           const key = part.kind + new THREE.Color(tone).getHexString();
           if (!land.has(key)) land.set(key, { tone, top, positions: [], indices: [] });
+          const face = top && trimGround ? trimGround(part.positions, part.indices) : part;
           const piece = land.get(key), offset = piece.positions.length / 3;
-          for (const point of part.positions) piece.positions.push(point);
-          for (const index of part.indices) piece.indices.push(index + offset);
+          for (const point of face.positions) piece.positions.push(point);
+          for (const index of face.indices) piece.indices.push(index + offset);
         }
       }
       for (const part of land.values()) {
@@ -3296,8 +3350,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         }
         for (const part of civic?.solids ?? []) {
           const [color, role] = amenityFinishes[part.kind];
-          if (part.groundFollowing) batchSurface(color, { ...amenityGroundSurface(id, part), renderRole: role, noShadow: part.surfaceOnly, flatShading: !part.surfaceOnly });
-          else addSoftMass({ ...part, color }, scene, null, role);
+          if (part.groundFollowing) {
+            const surface = amenityGroundSurface(id, part);
+            const ground = trimGround ? trimGround(surface.positions,surface.indices) : surface;
+            batchSurface(color, { ...ground, renderRole: role, noShadow: part.surfaceOnly, flatShading: !part.surfaceOnly, keepStudyColor: civic.program === 'plaza' });
+          } else addSoftMass({ ...part, color }, scene, null, role, civic.program === 'plaza');
         }
         for (const panel of civic?.panels ?? []) {
           const [color, role] = amenityFinishes[panel.kind];
@@ -3317,7 +3374,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         addSoftMass(span, scene, state.appearance.programs[program], program);
       }
       addParkObjects(scene, [...displayedParks.values(), ...terraceFurniture]);
-      for (const park of parks) for (const surface of [...park.structures, ...park.steps]) batchSurface(parkPalette[surface.kind], surface);
+      for (const park of parks) for (const surface of [...park.structures, ...park.steps]) {
+        const ground = surface.kind === 'parkGround' && trimGround ? trimGround(surface.positions,surface.indices) : surface;
+        batchSurface(parkPalette[surface.kind], { ...surface, ...ground });
+      }
       yield;
     }
     for (const [id, config] of state.context3D.generated ? Object.entries(state.placed) : []) {
@@ -3434,11 +3494,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const placed = mode === 'building' && state.placed[selected];
     let outline;
     if (selected && !presentation.open) {
-      const ids = [selected, ...(placed?.siteCells ?? [])];
+      const ids = placed ? [selected, ...placed.siteCells] : selectionCells(selected).map(cell => cell.id);
       const points = ids.flatMap(id => {
         const cell = cells.get(id);
         return cell.rings.flatMap(ring => ring.flatMap((point, index) =>
-          [point, ring[(index + 1) % ring.length]].map(([x, z]) => new THREE.Vector3(x, parcelGround(selected, x, z, cell.y) + .6, z))));
+          [point, ring[(index + 1) % ring.length]].map(([x, z]) => new THREE.Vector3(x, parcelGround(id, x, z, cell.y) + .6, z))));
       });
       const geometry = new THREE.BufferGeometry().setFromPoints(points);
       outline = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: '#ffed70', depthTest: false, depthWrite: false }));
@@ -3886,16 +3946,23 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       addMesh(positions, geometry.index.array, group);
       geometry.dispose();
     }
+    const trimGround = spec.layers.terrain && spec.layers.network && decks.length ? groundBelowDecks(decks) : null;
     for (const object of model.objects) {
       const group = ({river:'terrain',terrain:'terrain',context:'context'})[object.group];
-      if (group && spec.layers[group]) addMesh(object.positions, object.parts.flatMap(part => part.triangles), group);
+      if (!group || !spec.layers[group]) continue;
+      if (trimGround && object.group === 'terrain') {
+        const {positions,indices} = groundMeshForDecks(object,decks.map(layer=>layer.tier).join('/'),trimGround);
+        addMesh(positions,indices,group);
+      } else addMesh(object.positions, object.parts.flatMap(part => part.triangles), group);
     }
+    if (centralGround && spec.layers.terrain) addMesh(centralGround.positions,centralGround.indices,'terrain');
     if (spec.layers.parcels) for (const cell of cells.values()) {
       for (const ring of cell.rings) trace(ring, 'parcels', (x,z) => parcelGround(cell.id, x,z,cell.y));
     }
     if (spec.layers.terrain) for (const grade of parcelGrades.values()) {
       for (const part of [grade.surface, grade.walls, ...grade.entries.flatMap(entry => entry.mesh ?? [])]) {
-        addMesh(part.positions, part.indices, 'terrain');
+        const mesh = trimGround && part === grade.surface ? trimGround(part.positions,part.indices) : part;
+        addMesh(mesh.positions, mesh.indices, 'terrain');
       }
     }
     if (spec.layers.network) {
@@ -4748,13 +4815,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const cell = cells.get(selected);
     if (!cell || !view3D) return;
     const placed = mode === 'building' && state.placed[selected];
-    const site = [cell, ...(placed?.siteCells ?? []).map(id => cells.get(id))];
+    const site = placed ? [cell, ...(placed.siteCells ?? []).map(id => cells.get(id))] : selectionCells(cell.id);
     const box = new THREE.Box3();
     for (const piece of site) for (const ring of piece.rings) for (const [x, z] of ring) {
       box.expandByPoint(new THREE.Vector3(x, parcelGround(piece.id, x, z, piece.y), z));
     }
-    const masses = displayed.get(selected) ?? [];
-    for (const block of [...masses, ...(massingCache.get(selected)?.amenity?.solids ?? [])]) {
+    for (const block of site.flatMap(({ id }) => [...(displayed.get(id) ?? []), ...(massingCache.get(id)?.amenity?.solids ?? [])])) {
       const top = block.y + block.height;
       if (Number.isFinite(top)) box.max.y = Math.max(box.max.y, top);
     }

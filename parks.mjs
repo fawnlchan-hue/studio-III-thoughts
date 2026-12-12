@@ -283,30 +283,62 @@ function retainingPlanters(cell, context, elevation, walk, seed) {
       const high = Math.max(bank, ...decks.map(deck => deck.y));
       return { foot, bank, high };
     };
+    const deckCeiling = (distance, inset, width, min) => Math.min(Infinity,...[0,.5,1].flatMap(t =>
+      context.decksAt(...point(distance,inset+width*t)).filter(deck => deck.y > min+.20).map(deck => deck.bottom-.08)));
+    function station(distance) {
+      const { foot, high } = profile(distance);
+      // Follow the inside edge of the deck in short runs where its actual curve crosses the parcel chord.
+      let inset = .025;
+      for (let probe=.035; probe<=1.5; probe+=.12) {
+        if (deckCeiling(distance,probe,0,foot+.25) >= high-.07) break;
+        inset = probe+.17;
+      }
+      const low = elevation(...point(distance,inset+.42))-.22;
+      const top = Math.min(high-.08,deckCeiling(distance,inset,.34,low));
+      return { distance,inset,low,top };
+    }
+    const between = (a,b,t) => a+(b-a)*t;
     for (let j=0; j<count; j++) {
       const start = j * length / count, end = (j+1) * length / count, middle = (start+end)/2;
       const { foot, bank, high } = profile(middle);
       if (bank-foot < 1.05 || high-foot < 1.65) continue;
-      const ends = [profile(start+.04),profile(end-.04)];
-      const levels = ends.map(p => [p.foot-.25,Math.max(p.foot+.75,Math.min(p.high,high+1)) - .055]);
-      const panel = [point(start,.015),point(end,.015),point(end,.34),point(start,.34)];
-      prism(wall,panel,levels.map(p=>p[0]),levels.map(p=>p[1]));
-      finishes.push({ kind:'planterWall', rings:[panel] });
-      const pot = [point(start+.095,.28),point(end-.095,.28),point(end-.095,.91),point(start+.095,.91)];
+      const samples = Math.ceil((end-start)/.39);
+      const edge = Array.from({length:samples+1},(_,i)=>station(between(start,end,i/samples)));
+      const along = (p,t) => point(p.distance,p.inset+t);
+      const outline = (line,back,front) => [...line.map(p=>along(p,back)), ...line.map(p=>along(p,front)).reverse()];
+      if (edge.some(p=>p.top-p.low<.43)) continue;
+      for (const [index,a] of edge.slice(0,-1).entries()) {
+        const b=edge[index+1];
+        const top = Math.min(a.top,b.top,deckCeiling((a.distance+b.distance)/2,(a.inset+b.inset)/2,.34,Math.min(a.low,b.low)));
+        if (top <= Math.max(a.low,b.low)+.08) continue;
+        prism(wall,outline([a,b],0,.34),[a.low,b.low],[top,top]);
+      }
+      finishes.push({ kind:'planterWall', rings:[outline(edge,0,.34)] });
+      const pots = Array.from({length:samples+1},(_,i)=>station(between(start+.095,end-.095,i/samples)));
+      const pot = outline(pots,.28,.86);
       if (!pot.every(p => cell.inCell(...p)) || intersect([planRing(pot)], walk).some(part => areaOf(part) > .015)) continue;
       const stacks = Math.min(6, Math.max(1, Math.floor((high-foot) / 1.05)));
       for (let row=0; row<stacks; row++) {
         const fraction = (row+1)/(stacks+1);
-        const rim = levels.map(([low,top]) => low + (top-low)*fraction + .10);
-        prism(wall,pot,rim.map(y=>y-.34),rim);
-        const bed = [point(start+.17,.33),point(end-.17,.33),point(end-.17,.80),point(start+.17,.80)];
-        prism(soil,bed,rim.map(y=>y-.02),rim.map(y=>y+.014));
-        for (const station of [.17, .37, .59, .82]) {
-          const t = station + (random() - .5) * .065;
-          const [x,z] = point(start + (end-start)*t, .62 + (random() - .5) * .08);
-          features.push({ kind: 'trailPlant', x, z, y: rim[0] + (rim[1]-rim[0])*t + .018, normal,
-            height: Math.min(.82, (high-foot)/(stacks+1) * (.76 + random()*.35)), drop: .34 + random()*.53,
-            seed: Math.floor(random()*0x100000000), flowers: random() > .26 });
+        const rim = p => between(p.low,p.top,fraction)+.10;
+        for (const [index,a] of pots.slice(0,-1).entries()) {
+          const b=pots[index+1];
+          const limit = deckCeiling((a.distance+b.distance)/2,(a.inset+b.inset)/2,.86,Math.min(a.low,b.low));
+          const levels = [a,b].map(p=>Math.min(rim(p),limit,deckCeiling(p.distance,p.inset,.86,p.low)));
+          if (Math.min(...levels) <= Math.max(a.low,b.low)+.34) continue;
+          prism(wall,outline([a,b],.28,.86),levels.map(y=>y-.34),levels);
+          prism(soil,outline([a,b],.33,.76),levels.map(y=>y-.017),levels.map(y=>y+.014));
+        }
+        for (const location of [.17, .37, .59, .82]) {
+          const t = location + (random() - .5) * .065;
+          const p = station(between(start,end,t));
+          const [x,z] = along(p,.58 + (random() - .5) * .08);
+          const ceiling = deckCeiling(p.distance,p.inset,1.22,p.low);
+          const y = Math.min(rim(p),ceiling)+.018;
+          if (y < p.low+.35 || ceiling-y < .22) continue;
+          features.push({ kind: 'trailPlant', x, z, y, normal,
+            height: Math.max(.16,Math.min(.82,ceiling-y-.31,(high-foot)/(stacks+1)*(.76+random()*.35))), drop:.34+random()*.53,
+            seed: Math.floor(random()*0x100000000), flowers: random() > .26 && ceiling-y > .54 });
         }
       }
     }

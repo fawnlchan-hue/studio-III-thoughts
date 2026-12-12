@@ -12,6 +12,10 @@ export const amenityFinishes = {
   splashGarden: ['#739565', 'splashGarden'], splashFlowers: ['#9785a9', 'splashFlowers'],
   splashRoof: ['#e9d2a1', 'splashRoof'], splashPosts: ['#73898a', 'amenityTrim'],
   splashNozzle: ['#4a7d88', 'poolWater'],
+  plazaBrick: ['#b49382', 'plazaBrick'], plazaJoints: ['#dfd3be', 'plazaJoints'],
+  cafeTable: ['#6a9a8e', 'cafeTable'], cafeChair: ['#d1a487', 'cafeChair'],
+  fountainStone: ['#e4d4b2', 'fountainStone'], fountainJet: ['#87c6d6', 'poolWater'],
+  plazaFlowers: ['#bd789b', 'plazaFlowers'],
 };
 
 const spanRing = ([left, right, near, far], point) => [[left, near], [right, near], [right, far], [left, far]].map(([u, v]) => point(u, v));
@@ -23,6 +27,73 @@ export function amenitySolid(kind, rings, y, height, base = () => 0, roof = () =
 
 const transitSizes = [[20, 7], [15, 5.6], [10, 4.4], [7, 3.5], [4.8, 2.6], [3, 1.8], [1.25, 1.25]];
 const poolSizes = [[29, 17], [24, 14], [19, 11], [14, 8.2], [10, 6.4]];
+
+export function amenityPlaza(pavedRings, places, joints, ground) {
+  const solids = [], panels = [];
+  const add = (kind, rings, y, height, base, roof) => solids.push(amenitySolid(kind, rings, y, height, base, roof));
+  const pave = (kind, rings, surfaceLift) => {
+    add(kind, rings, 0, surfaceLift, (x,z) => ground(x,z)-.08, (x,z) => ground(x,z)+surfaceLift);
+    Object.assign(solids.at(-1), { groundFollowing:true, surfaceOnly:true, surfaceLift });
+  };
+  for (const rings of pavedRings) pave('plazaBrick', rings, .12);
+  for (const rings of joints) pave('plazaJoints', rings, .145);
+  const circle = (x,z,r,count=32) => Array.from({ length:count },(_,i) => {
+    const angle = 2*Math.PI*i/count;
+    return { x:x+r*Math.cos(angle),z:z+r*Math.sin(angle) };
+  });
+  const rect = (x,z,angle,w,d) => spanRing([-w/2,w/2,-d/2,d/2],(u,v) => ({
+    x:x+u*Math.cos(angle)-v*Math.sin(angle),z:z+u*Math.sin(angle)+v*Math.cos(angle)
+  }));
+  for (const place of places) {
+    const { x,z,kind,angle } = place;
+    const y = ground(x,z)+.14;
+    const disc = (finish, radius, lift, height, count) => add(finish,[circle(x,z,radius,count)],y+lift,height);
+    if (kind === 'fountain') {
+      const r = place.radius;
+      disc('fountainStone',r,-.12,.24);
+      add('fountainStone',[circle(x,z,r),circle(x,z,r-.42).reverse()],y+.12,.48);
+      disc('water',r-.42,.35,.035);
+      disc('fountainStone',r*.28,.35,.49,20);
+      disc('fountainStone',r*.18,.84,.26,20);
+      disc('fountainJet',.085,1.1,1.14,10);
+      for (let i=0;i<8;i++) {
+        const theta=i*Math.PI/4;
+        const positions=[], indices=[];
+        for (let j=0;j<=10;j++) {
+          const t=j/10, run=r*(.07+t*.65), h=y+.38+(1-t)*.65+Math.sin(Math.PI*t)*r*.25;
+          for (const w of [-.035,.035]) positions.push(x+Math.cos(theta)*run-Math.sin(theta)*w,h,z+Math.sin(theta)*run+Math.cos(theta)*w);
+          if (j) indices.push(j*2-2,j*2-1,j*2,j*2-1,j*2+1,j*2);
+        }
+        panels.push({ kind:'fountainJet',positions,indices });
+      }
+    } else if (kind === 'table') {
+      disc('structure',.09,0,.72,10);
+      disc('cafeTable',.59,.72,.10,18);
+      for (const theta of [angle,angle+Math.PI*.5,angle+Math.PI,angle+Math.PI*1.5]) {
+        const cx=x+Math.cos(theta)*1.02, cz=z+Math.sin(theta)*1.02;
+        const sy=ground(cx,cz)+.14;
+        add('structure',[circle(cx,cz,.074,8)],sy,.46);
+        add('cafeChair',[rect(cx,cz,theta,.49,.50)],sy+.44,.09);
+        add('cafeChair',[rect(cx+Math.cos(theta)*.22,cz+Math.sin(theta)*.22,theta,.075,.51)],sy+.52,.40);
+      }
+    } else {
+      const bed = rect(x,z,angle,place.width,1.08);
+      add('fountainStone',[bed],y-.08,.52);
+      add('planting',[rect(x,z,angle,place.width-.22,.89)],y+.44,.17);
+      for (let i=0;i<Math.floor(place.width/.56);i++) {
+        const d=(i+.5-Math.floor(place.width/.56)/2)*.56, dx=x+d*Math.cos(angle), dz=z+d*Math.sin(angle);
+        add(i%3===2?'plazaFlowers':'planting',[circle(dx,dz,.25+(i%2)*.09,7)],y+.56,.19+(i%3)*.17);
+      }
+      const bx=x+Math.sin(angle)*.67,bz=z-Math.cos(angle)*.67;
+      add('seat',[rect(bx,bz,angle,place.width*.76,.43)],y+.39,.12);
+      for (const sign of [-1,1]) {
+        const span=sign*place.width*.30;
+        add('structure',[rect(bx+Math.cos(angle)*span,bz+Math.sin(angle)*span,angle,.15,.37)],y-.05,.45);
+      }
+    }
+  }
+  return { program:'plaza', solids, panels, places };
+}
 
 export function amenitySite(program, pavedRings, fit, ground, seed) {
   const solids = [], panels = [];

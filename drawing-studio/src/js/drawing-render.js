@@ -12,10 +12,10 @@ function drawingViewport(paper, region) {
 function drawingProjection(geometry, camera, planes) {
   const basis = orbitBasis(camera), { right, up, back } = basis;
   const raw = geometry.points.map((p) => [dot(p, right), -dot(p, up), dot(p, back)]);
-  const clips = planes.map(({ normal, offset, flip }) => {
+  const clips = planes.map(({ normal, offset, flip, crop }) => {
     const sign = flip ? -1 : 1;
     return { x: sign * dot(normal, right), y: -sign * dot(normal, up),
-      z: sign * dot(normal, back), level: sign * offset };
+      z: sign * dot(normal, back), level: sign * offset, crop };
   });
   const bounds = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
   let ground = 0;
@@ -255,8 +255,8 @@ function renderDrawing(
           owner: new Uint16Array(width * height)
         }
       : null;
-  const clips = modelClips.map(({ x, y, z, level }) => ({
-    x: x / scale, y: y / scale, z, level: level + (x * originX + y * originY) / scale
+  const clips = modelClips.map(({ x, y, z, level, crop }) => ({
+    x: x / scale, y: y / scale, z, level: level + (x * originX + y * originY) / scale, crop
   }));
   const alignedPlane = clips[sectionView?.planeIndex];
   const cutPlane = alignedPlane?.z > 0.999999 ? alignedPlane : null;
@@ -299,7 +299,7 @@ function renderDrawing(
     }
     for (const plane of clips) {
       if (
-        !triangle.some((p) => drawingDistance(p, plane) > 1e-7) ||
+        plane.crop || !triangle.some((p) => drawingDistance(p, plane) > 1e-7) ||
         !triangle.some((p) => drawingDistance(p, plane) < -1e-7)
       )
         continue;

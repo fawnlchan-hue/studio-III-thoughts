@@ -120,7 +120,7 @@ function loadDrawingExportScript(name, errorMessage) {
 }
 
 let pdfTools;
-async function createBluebeamPdf(svg, { width, height }) {
+async function createBluebeamPdf(pages, { width, height }) {
   const loadScript = (name) => loadDrawingExportScript(name, 'The PDF exporter could not be loaded.');
   pdfTools ??= (async () => {
     if (!window.jspdf?.jsPDF) await loadScript('jspdf.umd.min.js');
@@ -131,13 +131,18 @@ async function createBluebeamPdf(svg, { width, height }) {
     throw error;
   });
   const Pdf = await pdfTools;
+  const orientation = width > height ? 'landscape' : 'portrait';
   const pdf = new Pdf({
-    orientation: width > height ? 'landscape' : 'portrait',
+    orientation,
     unit: 'in',
     format: [width, height],
     compress: true
   });
-  pdf.setProperties({ title: svg.querySelector('title').textContent, creator: 'Drawing Studio' });
-  await pdf.svg(svg, { x: 0, y: 0, width, height, loadExternalStyleSheets: false });
+  let index = 0;
+  for await (const svg of pages) {
+    if (index++) pdf.addPage([width, height], orientation);
+    else pdf.setProperties({ title: svg.querySelector('title').textContent, creator: 'Drawing Studio' });
+    await pdf.svg(svg, { x: 0, y: 0, width, height, loadExternalStyleSheets: false });
+  }
   return pdf.output('blob');
 }

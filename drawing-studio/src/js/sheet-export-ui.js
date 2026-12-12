@@ -1,6 +1,6 @@
 // All output formats share one dialog and start with the same rendered sheet. Drawing Studio's
 // saved project format keeps the original SVG and PSD preference fields for older projects.
-function createSheetExportPanel({ storageKey, getSheet, artwork, filename, prepareFloors, printSheets }) {
+function createSheetExportPanel({ storageKey, getSheet, artwork, filename, prepareFloors, prepareArea, printSheets }) {
   const launcher = $('openSheetExport'), dialog = $('sheetExport'), form = $('sheetExportForm'),
     formats = $('exportFormats'), tabs = [...formats.querySelectorAll('[role="tab"]')],
     workspace = $('exportWorkspace'), close = $('closeSheetExport'), submit = $('confirmSheetExport'),
@@ -49,7 +49,13 @@ function createSheetExportPanel({ storageKey, getSheet, artwork, filename, prepa
     if (!dialog.open) return;
     const format = selected.dataset.format;
     const printingFloors = format === 'print' && floorSet();
-    const actions = { svg: 'Download SVG', psd: 'Download PSD', pdf: 'Download PDF', print: printingFloors ? 'Print floor set' : 'Print sheet' };
+    const { areaPages, areaPage } = getSheet();
+    const actions = {
+      svg: areaPages > 1 ? `Download SVG · sheet ${areaPage}` : 'Download SVG',
+      psd: areaPages > 1 ? `Download PSD · sheet ${areaPage}` : 'Download PSD',
+      pdf: areaPages > 1 ? `Download PDF · ${areaPages} sheets` : 'Download PDF',
+      print: printingFloors ? 'Print floor set' : areaPages > 1 ? `Print ${areaPages} sheets` : 'Print sheet'
+    };
     submit.textContent = actions[format];
     close.textContent = job ? (format === 'print' ? 'Cancel print setup' : 'Cancel export') : 'Close';
     printScope.hidden = !floorCount;
@@ -90,7 +96,7 @@ function createSheetExportPanel({ storageKey, getSheet, artwork, filename, prepa
   launcher.onclick = () => {
     const sheet = getSheet();
     $('exportSheetTitle').textContent = sheet.title;
-    $('exportSheetContext').textContent = `${sheet.view} · ${sheet.paperLabel}`;
+    $('exportSheetContext').textContent = `${sheet.view} · ${sheet.paperLabel}${sheet.areaPages ? ` · Sheet ${sheet.areaPage} of ${sheet.areaPages}` : ''}`;
     printFloors.checked = !sheetReady;
     printCurrent.checked = sheetReady;
     if (!sheetReady && floorCount) {
@@ -111,7 +117,7 @@ function createSheetExportPanel({ storageKey, getSheet, artwork, filename, prepa
     event.preventDefault();
     if (submit.disabled) return;
     const format = selected.dataset.format, printingFloors = format === 'print' && floorSet();
-    const { paper: dimensions } = getSheet();
+    const { paper: dimensions, areaPages } = getSheet();
     const name = format === 'print' ? null : filename(format);
     const { signal } = (job = new AbortController());
     const report = (message) => { progress.textContent = message; };
@@ -123,7 +129,10 @@ function createSheetExportPanel({ storageKey, getSheet, artwork, filename, prepa
       await yieldForDrawingOutput();
       signal.throwIfAborted();
       if (format === 'print') {
-        const pages = printingFloors ? await prepareFloors(signal, report) : [artwork()];
+        let pages = printingFloors ? await prepareFloors(signal, report) : [];
+        if (!printingFloors) {
+          for await (const page of areaPages > 1 ? prepareArea(signal, report) : [artwork()]) pages.push(page);
+        }
         signal.throwIfAborted();
         dialog.close();
         printSheets(pages, dimensions);
@@ -139,7 +148,7 @@ function createSheetExportPanel({ storageKey, getSheet, artwork, filename, prepa
           file = await createDrawingPsd(svg, dimensions, options.ppi, signal, report);
           type = 'image/vnd.adobe.photoshop';
         } else {
-          file = await createBluebeamPdf(artwork(), dimensions);
+          file = await createBluebeamPdf(areaPages > 1 ? prepareArea(signal, report) : [artwork()], dimensions);
           type = 'application/pdf';
         }
         signal.throwIfAborted();

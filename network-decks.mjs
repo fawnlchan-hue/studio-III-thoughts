@@ -93,6 +93,44 @@ export function deckGroundMask(terrainObjects) {
   };
 }
 
+// Cut terrain triangles at the actual intersection with the paving. Ground below a deck stays intact.
+export function groundBelowDecks(layers) {
+  const buckets = new Map();
+  for (const layer of layers) for (let i = 0; i < layer.triangles.length; i += 3) {
+    const deck = facetAt(layer.positions, layer.triangles, i);
+    if (deck) indexFacet(buckets, deck);
+  }
+  return (source, originalIndices) => {
+    const positions = [], indices = [];
+    for (let i = 0; i < originalIndices.length; i += 3) {
+      const facet = facetAt(source, originalIndices, i);
+      if (!facet) {
+        const start = positions.length / 3;
+        for (let j = 0; j < 3; j++) {
+          const offset = originalIndices[i + j] * 3;
+          positions.push(source[offset], source[offset + 1], source[offset + 2]);
+        }
+        indices.push(start, start + 1, start + 2);
+        continue;
+      }
+      let pieces = [facet.vertices];
+      for (const deck of overlappingFacets(buckets, facet.box)) {
+        if (facet.maxY < deck.minY - contactTolerance) continue;
+        const abovePaving = clipFacet(deck.vertices, point => facet.height(point) - deck.height(point) + contactTolerance);
+        if (footprintArea(abovePaving) <= minimumPavingArea) continue;
+        pieces = pieces.flatMap(piece => subtractFootprint(piece, abovePaving));
+        if (!pieces.length) break;
+      }
+      for (const piece of pieces) {
+        const start = positions.length / 3;
+        for (const point of piece) positions.push(point[0], facet.height(point), point[1]);
+        for (let j = 1; j < piece.length - 1; j++) indices.push(start, start + j + 1, start + j);
+      }
+    }
+    return { positions, indices };
+  };
+}
+
 function footprintArea(ring) {
   if (ring.length < 3) return 0;
   const [x, z] = ring[0];
