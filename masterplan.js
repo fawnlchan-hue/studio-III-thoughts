@@ -181,7 +181,7 @@ const massingFieldHints = {
   podiumLandscape: 'Choose planted ledges with paved walks or fully paved terraces.',
   podiumGround: 'Reserve planted space at grade along the podium and passage entrances.',
   podiumGlazing: 'Recess window bays between solid walls. Commercial bays follow the selected program.',
-  podiumBridges: 'Bridge selected gaps at shared floor levels, with aligned top and bottom slabs and an opening at least 4 m wide and 3 m high.',
+  podiumBridges: 'Bridge selected gaps where both ends reach a podium body or a building. Ground passages keep their headroom.',
   podiumAccess: 'Find nearby paths and underpasses automatically or set the passage bearing yourself.',
   podiumClearance: 'Set the free height under a tier that bridges the passage.',
   openingWidth: 'Set the clear width between the sides of the passage.',
@@ -2079,7 +2079,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           stroke: '#56804e', 'stroke-width': .32, 'data-cell': id, 'data-podium-ground': id }));
         for (const slab of podiums) if (!slab.band || slab.openDeck) massing.append(svg('path', { d: massPath([slab.polygon, ...slab.holes]), 'fill-rule': 'evenodd',
           fill: slab.openDeck ? podiumPaving : podiumTone(state.appearance.programs[cellUse(id)].color, slab.tier), 'stroke-linejoin': 'round', 'stroke-width': '.45',
-          'data-cell': id, 'data-podium-tier': slab.tier }));
+          'data-cell': id, 'data-podium-tier': slab.tier, ...(slab.bearingBridge && { 'data-podium-bearing-bridge': id }) }));
         for (const terrace of terraces) if (!terrace.roof) drawTerrace(id, terrace);
         for (const { a, b, tier, program } of glazing) massing.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z,
           stroke: '#64879e', 'stroke-width': .55, 'data-podium-glazing': id, 'data-podium-glazing-tier': tier,
