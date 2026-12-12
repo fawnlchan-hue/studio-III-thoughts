@@ -223,7 +223,17 @@ const mergeFields = {
   landing: ['Overlap into each cell', 1, 8, .5, ' m'],
 };
 const drawingLayers = { river: 'River', guide: 'Main network', cells: 'Site and parcels', massing: 'Proposed massing', merges: 'Overhead merges', envelopes: 'Parent form outlines', routes: 'Traced routes', test: 'Tested walk', notes: 'Callouts' };
-const planNetworkColors = { high: ['#e8e6ed', '#bfb9c9'], moderate: ['#f0eef2', '#d5d0d9'], low: ['#fdfcfb', '#ded9da'] };
+const networkMaterials = {
+  high: [.174, .2107, .5225],
+  moderate: [.2684, .321, .762],
+  low: [.5782, .7754, .9661],
+};
+const networkMaterialTiers = new Map(Object.entries(networkMaterials).map(([tier, rgb]) => [rgb.join(','), tier]));
+const planNetworkColors = Object.fromEntries(Object.entries(networkMaterials).map(([tier, rgb]) => {
+  const color = new THREE.Color(...rgb);
+  const edge = color.clone().lerp(new THREE.Color('#35486e'), .18);
+  return [tier, ['#' + color.getHexString(), '#' + edge.getHexString()]];
+}));
 const planParcelColors = { parcel: '#f5f3f0', landscape: '#eef1e8' };
 const planMassColor = '#e6e2e3', planMassEdge = '#ae9fa7';
 const planParkColors = { grass: planParcelColors.landscape, planting: '#dce6d6', tree: '#9caf93', relief: '#9aab8e',
@@ -3144,10 +3154,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
     }
     const materials = {};
-    const roles = new Map([['0.174,0.2107,0.5225','high'],['0.2684,0.321,0.762','moderate'],['0.5782,0.7754,0.9661','low']]);
     for (const object of decks.length ? [] : corridorObjects) {
       materials[object.path] = object.parts.map(part => {
-        const tier = roles.get(part.color?.join(','));
+        const tier = networkMaterialTiers.get(part.color?.join(','));
         const item = state.appearance.paths[tier];
         return item ? { color: item.color, map: textureFor(item), keepStudyColor: customPathColor(tier) } : null;
       });
