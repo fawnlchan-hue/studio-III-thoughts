@@ -567,7 +567,8 @@ const openDrawingWorkspace = (() => {
     for (const button of sheetViewButtons) {
       const view = button.dataset.sheetView;
       if (view === 'diagram') button.hidden = !planDiagram;
-      button.disabled = (view === 'nav' && !base) || (view === 'aligned' && !currentPlane()) || (view === 'diagram' && !planDiagram);
+      button.disabled = view === 'diagram' ? !planDiagram
+        : !sourceModel || (view === 'nav' && !base) || (view === 'aligned' && !currentPlane());
       button.setAttribute('aria-pressed', String(view === settings.view));
     }
     const heading = compassHeading(viewCamera().az + (plan ? Math.PI : 0));
@@ -579,6 +580,7 @@ const openDrawingWorkspace = (() => {
     sheet.classList.toggle('planset', allPlans());
     $('placeDrawingPlane').disabled = allPlans();
     $('drawingRendering').disabled = $('drawingGlazing').disabled = diagram;
+    $('clipMenuToggle').disabled = !sourceModel;
     $('centerDrawing').disabled = allPlans() || Boolean(capturedArea());
     syncSectionControls();
   }
@@ -1140,7 +1142,7 @@ const openDrawingWorkspace = (() => {
   }
 
   const currentRender = (revision) =>
-    revision === renderRevision && sourceModel && !panel.hidden && !$('drawingStage').hidden;
+    revision === renderRevision && (sourceModel || (settings.view === 'diagram' && planDiagram)) && !panel.hidden && !$('drawingStage').hidden;
 
   function setDrawingProgress(message, done, total) {
     loading.hidden = !message;
@@ -1208,9 +1210,10 @@ const openDrawingWorkspace = (() => {
     if (documentElement.localName !== 'g' || documentElement.namespaceURI !== svgNS) return;
     planDiagram = { graphic: document.importNode(documentElement, true), frame };
     pendingDiagramSelection ||= open === true;
-    if (!sourceModel) return;
+    if (!sourceModel && !pendingDiagramSelection) return;
     selectPendingDiagram();
-    syncCompass();
+    if (sourceModel) syncCompass();
+    else syncSettings();
     if (settings.view === 'diagram') queueDrawing();
   }
 
@@ -1367,7 +1370,7 @@ const openDrawingWorkspace = (() => {
       if (revision === renderRevision && !loading.hidden) setDrawingProgress('');
     }
   }
-  const sheetTitle = () => $('drawingTitle').value.trim() || sourceModel.name;
+  const sheetTitle = () => $('drawingTitle').value.trim() || sourceModel?.name || 'West Village';
   function showStatus() {
     if (!loading.hidden) return;
     if (placing) {
@@ -1738,6 +1741,7 @@ const openDrawingWorkspace = (() => {
     $('drawingOrientation').value = settings.orientation;
     syncScale();
     $('drawingGlazing').checked = settings.glazing;
+    if (!sourceModel) return;
     $('drawingNoPlanes').hidden = Boolean(plane);
     $('drawingPlaneFields').hidden = !plane;
     $('drawingPlanes').replaceChildren(

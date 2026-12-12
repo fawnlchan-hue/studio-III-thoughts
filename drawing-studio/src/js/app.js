@@ -44,7 +44,7 @@
 
   // Seed a new sheet from the camera. Later camera changes reach the sheet on explicit capture.
   function setMode(next, capture = false) {
-    const snapshot = viewer.ok && next === 'draw' ? captureView() : null;
+    const snapshot = current && viewer.ok && next === 'draw' ? captureView() : null;
     mode = next;
     workspace.dataset.mode = next;
     $('navStage').hidden = next !== 'nav';
@@ -94,7 +94,7 @@
   }
   const yieldForImport = () => new Promise((resolve) => setTimeout(resolve, 20));
   const embedded = new URLSearchParams(location.search).has('embedded') && window.parent !== window;
-  let siteScope = null;
+  let siteScope = null, showModelAfterImport = false;
 
   // Same-origin handoff from Mega Fawna's Design workspace. Keep the first
   // datum and sheet settings when later revisions update the same model scope.
@@ -103,8 +103,21 @@
     window.addEventListener('message', async event => {
       if (event.origin !== location.origin || event.source !== window.parent) return;
       if (event.data?.type === 'mega-fawna:plan-diagram') {
-        if (event.data.open && current && mode === 'nav') setMode('draw');
+        if (event.data.open) {
+          if (!current) {
+            dropZone.hidden = true;
+            $('skipViewport').hidden = false;
+            $('modeDraw').disabled = false;
+            $('modeNav').disabled = false;
+            fileName.hidden = false;
+            fileName.textContent = 'West Village plan diagram';
+            controls.inert = false;
+            workspace.querySelector('.project-browser').hidden = true;
+          }
+          if (mode !== 'draw' || $('drawingStage').hidden) setMode('draw');
+        }
         openDrawingWorkspace.setPlanDiagram(event.data);
+        if (event.data.open) window.parent.postMessage({ type: 'mega-fawna:diagram-ready' }, location.origin);
         return;
       }
       if (event.data?.type !== 'mega-fawna:design') return;
@@ -159,7 +172,7 @@
         }
         const model = registerComponents(builder.finish(resolveModelUnits('m'), replacing ? current.datum : undefined));
         show(model, 'West Village design', replacing ? { identity:id, replacement:'Design workspace' }
-          : { identity:id, project:{mode:'draw'} });
+          : { identity:id, project:{mode:showModelAfterImport ? 'nav' : 'draw'} });
         lastFile = new File([chunks.join('\n')], 'West-Village.obj', {type:'text/plain'});
         projectId = null;
         projectName = '';
@@ -169,6 +182,7 @@
         say('Could not open the site design: ' + error.message,'error');
         window.parent.postMessage({type:'mega-fawna:drawing-error',message:error.message},location.origin);
       } finally {
+        showModelAfterImport = false;
         setImportBusy(false);
       }
     });
@@ -181,6 +195,7 @@
     const unitRatio = reinterpret ? model.units.metresPerUnit / current.units.metresPerUnit : 1;
     const reuse = Boolean(reinterpret || replacement);
     current = model;
+    workspace.querySelector('.project-browser').hidden = false;
     controls.inert = false;
     dropZone.hidden = true;
     $('skipViewport').hidden = false;
@@ -435,7 +450,12 @@
     $('studioCredits').showModal();
   };
   // Controls
-  $('modeNav').onclick = () => mode !== 'nav' && setMode('nav');
+  $('modeNav').onclick = () => {
+    if (!current && embedded) {
+      showModelAfterImport = true;
+      window.parent.postMessage({ type: 'mega-fawna:request-design' }, location.origin);
+    } else if (mode !== 'nav') setMode('nav');
+  };
   $('modeDraw').onclick = () => mode !== 'draw' && setMode('draw');
   $('navToDrawing').onclick = () => {
     setMode('draw', true);

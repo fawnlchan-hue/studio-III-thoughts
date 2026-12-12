@@ -887,7 +887,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   let drawingTab = 'studio';
   let physicalCache, physicalMeasureTimer, physicalDraft;
   let sketchingCrop = false;
-  let studioFrame, studioReady = false, designRevision = 0, lastStudioSync = null, openStudioDiagram = false;
+  let studioFrame, studioReady = false, designRevision = 0, lastStudioSync = null;
   let restoring = true;
   let restored = {};
   try { restored = JSON.parse(localStorage.getItem(key + '.workspace')) ?? {}; } catch {}
@@ -4147,9 +4147,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   function syncStudio(force = false) {
     if (!studioFrame || !studioReady) return;
+    const diagramOnly = drawingTab === 'diagram-sheet';
     const graphic = new XMLSerializer().serializeToString(presentationPlan(true));
-    studioFrame.contentWindow.postMessage({ type: 'mega-fawna:plan-diagram', graphic, frame, open: openStudioDiagram }, location.origin);
-    openStudioDiagram = false;
+    studioFrame.contentWindow.postMessage({ type: 'mega-fawna:plan-diagram', graphic, frame, open: diagramOnly }, location.origin);
+    if (diagramOnly) return;
     const revision = designRevision;
     if (!force && revision === lastStudioSync) return;
     const scope = 'site';
@@ -4170,7 +4171,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (event.origin !== location.origin || event.source !== studioFrame?.contentWindow) return;
     if (event.data?.type === 'mega-fawna:drawing-online') {
       studioReady = true;
-      if (mode === 'drawing' && drawingTab === 'studio') syncStudio();
+      if (mode === 'drawing' && isStudioTab(drawingTab)) syncStudio();
+    } else if (event.data?.type === 'mega-fawna:request-design' && drawingTab === 'diagram-sheet') {
+      showDrawingTab('studio');
+    } else if (event.data?.type === 'mega-fawna:diagram-ready' && drawingTab === 'diagram-sheet') {
+      $('studio-status').textContent = '';
     } else if (event.data?.type === 'mega-fawna:drawing-ready') {
       $('studio-status').textContent = '';
     } else if (event.data?.type === 'mega-fawna:drawing-error') {
@@ -4179,10 +4184,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
   });
 
+  const isStudioTab = tab => tab === 'studio' || tab === 'diagram-sheet';
+
   function showDrawingTab(tab) {
     drawingTab = tab;
     const sheet = mode === 'drawing' && tab === 'sheets';
-    const studio = mode === 'drawing' && tab === 'studio';
+    const studio = mode === 'drawing' && isStudioTab(tab);
     const physical = physicalActive();
     if (!physical) setPhysicalSketch(false);
     $('sheet-stage').hidden = $('sheet-controls').hidden = !sheet;
@@ -4204,7 +4211,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (!studioFrame) {
         studioFrame = document.createElement('iframe');
         studioFrame.title = 'Mega Fawna Drawing Studio';
-        studioFrame.src = './drawing-studio/index.html?embedded=1&theme=white-blue';
+        studioFrame.src = './drawing-studio/index.html?embedded=1&theme=white-blue&v=diagram-sheet';
         $('studio-stage').append(studioFrame);
         $('studio-status').textContent = 'Opening Drawing Studio…';
       } else syncStudio();
@@ -4957,10 +4964,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   });
   $('open-sheets').addEventListener('click', () => showDrawingTab('sheets'));
   $('open-studio').addEventListener('click', () => showDrawingTab('studio'));
-  $('diagram-to-sheet').addEventListener('click', () => {
-    openStudioDiagram = true;
-    showDrawingTab('studio');
-  });
+  $('diagram-to-sheet').addEventListener('click', () => showDrawingTab('diagram-sheet'));
   $('open-physical').addEventListener('click', () => showDrawingTab('physical'));
   $('sync-studio').addEventListener('click', () => syncStudio(true));
   $('edit-building').addEventListener('click', () => document.querySelector('[data-mode="building"]').click());
@@ -5651,7 +5655,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   renderDesign();
   document.querySelector('[data-tool="' + (['parcels', 'rules', 'network', 'journeys', 'appearance', 'sun'].includes(restored.tool) ? restored.tool : 'parcels') + '"]').click();
   const entry = new URLSearchParams(location.search);
-  const drawingTabs = ['diagram', 'sheets', 'studio', 'physical'];
+  const drawingTabs = ['diagram', 'sheets', 'studio', 'diagram-sheet', 'physical'];
   drawingTab = drawingTabs.includes(entry.get('tab')) ? entry.get('tab')
     : drawingTabs.includes(restored.drawingTab) ? restored.drawingTab : 'studio';
   if (entry.get('view') !== 'plan') {
