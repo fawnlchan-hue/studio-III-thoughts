@@ -622,13 +622,13 @@ export const civicPlazaParcel = cell => cell?.siteGroup === 'civic-plaza';
 export function consolidateParcels(partition) {
   const aliases = new Map();
   const combined = new Map();
-  for (const number of [29, 127, 135]) {
+  for (const number of [29, 124, 127, 135]) {
     const pieces = partition.cells.filter(cell => parcelNumber(cell) === number);
     const [primary] = pieces;
     if (pieces.length < 2) continue;
     const paths = pieces.flatMap(cell => cell.rings.map(path));
-    // Parcel 029 shares an exact boundary. The civic parcels need millimetre-sized seam repairs.
-    const outline = number === 29 ? paths : offset(offset(union(paths), .015, .002), -.015, .002);
+    // The civic parcels need millimetre-sized seam repairs. Parcels 029 and 124 share exact boundaries.
+    const outline = number === 29 || number === 124 ? paths : offset(offset(union(paths), .015, .002), -.015, .002);
     const joined = boolean(outline, [], Clipper.ClipType.ctUnion);
     if (joined.length !== 1) continue;
     const area = areaOf(ringsOf(joined[0]));
@@ -648,15 +648,18 @@ export function consolidateParcels(partition) {
   const previousCells = Object.fromEntries(Object.entries(partition.previousCells ?? {}).map(([id, cell]) => [id, {
     ...cell, targets: cell.targets.map(([target, overlap]) => [aliases.get(target) ?? target, overlap])
   }]));
-  const previousCivicCells = {};
+  const previousCivicCells = {}, previous029Cells = {};
   for (const cell of partition.cells) {
     previousCells[cell.id] = { center: cell.center, targets: [[aliases.get(cell.id) ?? cell.id, cell.area]] };
-    if (parcelNumber(cell) === 29) previousCivicCells[cell.id] = previousCells[cell.id];
+    const number = parcelNumber(cell);
+    if (number === 29 || number === 124) previousCivicCells[cell.id] = previousCells[cell.id];
+    if (number === 124) previous029Cells[cell.id] = previousCells[cell.id];
   }
-  // Studies saved after the civic merge already use the combined centers for 127 and 135.
+  // Migrate only the parcels whose centers changed since the saved study's revision.
   const civicRevision = partition.parcelRevision + '-joined-civic';
-  const previousCellsByRevision = new Map([[civicRevision, previousCivicCells]]);
-  return { ...partition, cells, previousCells, previousCellsByRevision, parcelRevision: civicRevision + '-029' };
+  const revision029 = civicRevision + '-029';
+  const previousCellsByRevision = new Map([[civicRevision, previousCivicCells], [revision029, previous029Cells]]);
+  return { ...partition, cells, previousCells, previousCellsByRevision, parcelRevision: revision029 + '-124' };
 }
 
 function axes(outline, center, turn) {
