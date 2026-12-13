@@ -4413,7 +4413,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (!studioFrame) {
         studioFrame = document.createElement('iframe');
         studioFrame.title = 'Mega Fawna Drawing Studio';
-        studioFrame.src = './drawing-studio/index.html?embedded=1&theme=white-blue&v=light-and-depth';
+        studioFrame.src = './drawing-studio/index.html?embedded=1&theme=white-blue&v=sheet-settings';
         $('studio-stage').append(studioFrame);
         $('studio-status').textContent = 'Opening Drawing Studio…';
       } else syncStudio();

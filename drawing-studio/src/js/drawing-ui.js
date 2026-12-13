@@ -139,6 +139,7 @@ const openDrawingWorkspace = (() => {
       storey: 3.5,
       bodies: 'layer',
       planSheet: 'single',
+      diagramPenWidths: false,
       glazing: false,
       selected: null,
       planes: [],
@@ -191,6 +192,7 @@ const openDrawingWorkspace = (() => {
         center: saved.placement?.center === true
       },
       planSheet: saved.planSheet === 'floors' ? 'floors' : 'single',
+      diagramPenWidths: saved.diagramPenWidths === true,
       glazing: saved.glazing === true,
       pens: drawingPens(saved.pens),
       selected: Number.isFinite(saved.selected) ? saved.selected : null,
@@ -585,6 +587,10 @@ const openDrawingWorkspace = (() => {
     sheet.classList.toggle('planset', allPlans());
     $('placeDrawingPlane').disabled = allPlans();
     $('drawingRendering').disabled = $('drawingGlazing').disabled = diagram;
+    $('penMenu').toggleAttribute('data-diagram', diagram);
+    $('diagramPenOptions').hidden = !diagram;
+    $('diagramPenWidths').checked = settings.diagramPenWidths;
+    $('drawingCustomPens').hidden = !diagram && settings.pens.mode === 'rhino';
     $('clipMenuToggle').disabled = !sourceModel;
     $('centerDrawing').disabled = allPlans() || Boolean(currentSheetArea());
     syncSectionControls();
@@ -1245,6 +1251,7 @@ const openDrawingWorkspace = (() => {
     settings.view = 'diagram';
     settings.placement = { x: 0, y: 0, ground: false, center: true };
     stopPlacing();
+    selectInspectorTab($('paperTab'));
   }
 
   function renderPlanDiagram(set, index) {
@@ -1265,11 +1272,19 @@ const openDrawingWorkspace = (() => {
     const clipped = svgElement('g', { 'clip-path': `url(#${clip.id})` });
     const map = planDiagram.graphic.cloneNode(true);
     map.setAttribute('transform', `translate(${originX} ${originY}) scale(${scale})`);
-    // Keep plan line weights on paper when scaling the drawing, including in vector PDF.
-    for (const mark of map.querySelectorAll('[vector-effect="non-scaling-stroke"]')) {
+    // Convert the diagram's paper-space line hierarchy before applying the map scale.
+    const marks = [...map.querySelectorAll('[vector-effect="non-scaling-stroke"]')];
+    const widths = [...new Set(marks.filter(mark => mark.getAttribute('stroke') !== 'none')
+      .map(mark => Number(mark.getAttribute('stroke-width'))).filter(width => width > 0))].sort((a, b) => b - a);
+    const pens = settings.pens.widths;
+    const diagramWidths = new Map(settings.diagramPenWidths ? widths.map((width, i) => [width,
+      pens[Math.round(i * (pens.length - 1) / Math.max(1, widths.length - 1))] * pixelsPerMillimetre]) : []);
+    for (const mark of marks) {
       for (const name of ['stroke-width', 'stroke-dasharray']) {
         const value = mark.getAttribute(name);
-        if (value && value !== 'none') mark.setAttribute(name, value.split(/[ ,]+/).map(length => Number(length) / scale).join(' '));
+        if (!value || value === 'none') continue;
+        const width = name === 'stroke-width' && diagramWidths.get(Number(value));
+        mark.setAttribute(name, width ? width / scale : value.split(/[ ,]+/).map(length => Number(length) / scale).join(' '));
       }
       mark.removeAttribute('vector-effect');
     }
@@ -1606,7 +1621,7 @@ const openDrawingWorkspace = (() => {
     $('drawingLightField').hidden = pens.mode !== 'lighting';
     $('drawingLightDirection').value = pens.lightDirection;
     const useRhino = pens.mode === 'rhino';
-    $('drawingCustomPens').hidden = useRhino;
+    $('drawingCustomPens').hidden = useRhino && settings.view !== 'diagram';
     $('drawingRhinoPens').hidden = !useRhino;
     if (useRhino) {
       const rows = sourceModel.layers.map((layer) => {
@@ -1688,6 +1703,7 @@ const openDrawingWorkspace = (() => {
             ? clamp(value, DRAWING_PEN_LIMITS.min, DRAWING_PEN_LIMITS.max)
             : pens.widths[i];
           pens.widths[i] = next;
+          if (settings.view === 'diagram') $('diagramPenWidths').checked = settings.diagramPenWidths = true;
           number.value = next;
           showSample();
           for (const select of components.querySelectorAll('select'))
@@ -1702,6 +1718,10 @@ const openDrawingWorkspace = (() => {
       })
     );
   }
+  $('diagramPenWidths').onchange = (event) => {
+    settings.diagramPenWidths = event.target.checked;
+    queueDrawing();
+  };
   $('drawingPenMode').onchange = (event) => {
     settings.pens.mode = event.target.value;
     syncPenControls();
@@ -1717,6 +1737,7 @@ const openDrawingWorkspace = (() => {
       components: undefined,
       widths: DRAWING_PEN_PRESETS[Number(event.target.value)]
     });
+    if (settings.view === 'diagram') $('diagramPenWidths').checked = settings.diagramPenWidths = true;
     syncPenControls();
     queueDrawing();
   };

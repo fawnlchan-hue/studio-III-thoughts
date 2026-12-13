@@ -26,7 +26,7 @@
     <link rel="stylesheet" href="src/css/layout.css" />
     <link rel="stylesheet" href="src/css/drawing.css" />
     <link rel="stylesheet" href="src/css/studio.css" />
-    <link rel="stylesheet" href="src/css/workspace.css" />
+    <link rel="stylesheet" href="src/css/workspace.css?v=sheet-settings" />
     <link rel="stylesheet" href="src/css/print.css" />
     <link rel="stylesheet" href="mega-fawna.css?v=white-blue" />
   </head>
@@ -174,7 +174,7 @@
             <div class="stage-title"><h2 id="drawingSheetTitle">Drawing sheet</h2><span id="sheetViewContext"></span></div>
             <div class="stage-actions">
               <button type="button" id="expandDrawing" aria-haspopup="dialog" disabled>Expand sheet</button>
-              <button type="button" class="primary desktop-edit" id="openSheetExport" aria-haspopup="dialog" disabled>Export…</button>
+              <button type="button" class="primary" id="openSheetExport" aria-haspopup="dialog" disabled>Export…</button>
             </div>
           </div>
           <div class="drawing-toolbar sheet-toolbar">
@@ -187,13 +187,13 @@
               <button type="button" data-sheet-view="nav" aria-pressed="false" disabled>Captured</button>
             </div>
             <div class="toolbar-group sheet-placement">
-              <label class="desktop-edit"
+              <label
                 >Scale
                 <select id="drawingScale">
                   <option value="auto">Auto fit</option>
                 </select>
               </label>
-              <label id="customDrawingScaleLabel" class="desktop-edit" hidden>1:
+              <label id="customDrawingScaleLabel" hidden>1:
                 <input id="customDrawingScale" type="number" min="0" step="any" inputmode="decimal" aria-label="Custom scale denominator">
               </label>
               <div class="toolbar-group" role="group" aria-label="Sheet placement">
@@ -209,6 +209,10 @@
                   Ground
                 </button>
               </div>
+            </div>
+            <div class="sheet-settings-shortcuts" role="group" aria-label="Sheet settings">
+              <button type="button" data-inspector-tab="paperTab" aria-controls="paperProperties">Paper size</button>
+              <button type="button" data-inspector-tab="penMenuToggle" aria-controls="penMenu">Line weights</button>
             </div>
           </div>
           <div id="areaSheetControls" class="drawing-toolbar" aria-label="Selected area sheets" hidden>
@@ -233,7 +237,6 @@
             ></svg>
           </div>
           <p class="stage-status" id="drawingStatus" role="status">Open a Rhino file to begin.</p>
-          <p class="mobile-view-note">For drawing and exporting, use a larger screen with a mouse and keyboard.</p>
         </div>
 
         <aside class="drawing-controls workspace-inspector" id="drawingControls" aria-label="Properties" inert>
@@ -279,8 +282,8 @@
           <div class="sheet-properties" id="sheetInspector">
             <div class="inspector-tabs" role="tablist" aria-label="Drawing properties">
               <button type="button" id="viewTab" role="tab" aria-selected="true" aria-controls="viewProperties">View</button>
-              <button type="button" id="paperTab" role="tab" aria-selected="false" aria-controls="paperProperties" tabindex="-1">Paper</button>
-              <button type="button" id="penMenuToggle" role="tab" aria-selected="false" aria-controls="penMenu" tabindex="-1" title="Line weights">Pens</button>
+              <button type="button" id="paperTab" role="tab" aria-selected="false" aria-controls="paperProperties" tabindex="-1" title="Paper size">Paper</button>
+              <button type="button" id="penMenuToggle" role="tab" aria-selected="false" aria-controls="penMenu" tabindex="-1">Line weights</button>
               <button type="button" id="clipMenuToggle" role="tab" aria-selected="false" aria-controls="clipMenu" tabindex="-1" title="Clipping planes">Cuts</button>
             </div>
             <div id="viewProperties" class="inspector-pane" role="tabpanel" aria-labelledby="viewTab">
@@ -366,7 +369,11 @@
             </div>
             <div id="penMenu" class="inspector-pane pen-panel" role="tabpanel" aria-labelledby="penMenuToggle" hidden>
               <h3>Line weights</h3>
-              <label class="drawing-view-field"
+              <div id="diagramPenOptions" hidden>
+                <label class="check"><input type="checkbox" id="diagramPenWidths" /> Use sheet pen widths</label>
+                <p class="hint">Pens run from the heaviest diagram outlines to the finest. The diagram keeps its original colours.</p>
+              </div>
+              <label class="drawing-view-field" data-model-pens
                 >Weight assignment
                 <select id="drawingPenMode">
                   <option value="lighting">Light and depth</option>
@@ -401,7 +408,7 @@
                   <div id="drawingPenWidths"></div>
                   <p class="hint pen-width-note">Widths stay fixed on paper when the scale changes.</p>
                 </div>
-                <fieldset id="drawingDistanceFields" class="drawing-distance">
+                <fieldset id="drawingDistanceFields" class="drawing-distance" data-model-pens>
                   <legend>Pen ranges by depth</legend>
                   <div class="depth-endpoints" aria-hidden="true"><span>0% nearest</span><span>100% farthest</span></div>
                   <div id="drawingDepthStrip" class="depth-strip" aria-hidden="true"></div>
@@ -413,13 +420,13 @@
                   </div>
                 </fieldset>
               </div>
-              <div id="drawingRhinoPens" hidden>
+              <div id="drawingRhinoPens" data-model-pens hidden>
                 <p class="hint">Layers set to Default use 0.25 mm. Layers set to No print are left out of the sheet.</p>
                 <ul id="drawingRhinoLayerWeights" class="depth-bands" aria-label="Rhino layer print widths"></ul>
               </div>
-              <label class="drawing-view-field paper-colour">Set all pen colours <input id="drawingInkColor" type="color" /></label>
-              <div id="drawingPenComponents" hidden></div>
-              <div class="nav-lines" role="group" aria-labelledby="drawingEdgesTitle">
+              <label class="drawing-view-field paper-colour" data-model-pens>Set all pen colours <input id="drawingInkColor" type="color" /></label>
+              <div id="drawingPenComponents" data-model-pens hidden></div>
+              <div class="nav-lines" role="group" aria-labelledby="drawingEdgesTitle" data-model-pens>
                 <strong id="drawingEdgesTitle">Drawn edges</strong>
                 <label><input type="checkbox" id="drawingCurves" /> Curves and wire edges</label>
                 <label><input type="checkbox" id="drawingOpenEdges" /> Open edges (surface boundaries)</label>
@@ -430,11 +437,11 @@
                   <output id="drawingCreaseOut">10°</output>
                 </label>
               </div>
-              <fieldset class="drawing-detail-pens">
+              <fieldset class="drawing-detail-pens" data-model-pens>
                 <legend>Silhouette, outlines and ground</legend>
                 <div id="drawingDetailPens"></div>
               </fieldset>
-              <label class="drawing-view-field"
+              <label class="drawing-view-field" data-model-pens
                 >Outlines follow
                 <select id="drawingBodies">
                   <option value="layer">Layers</option>
@@ -711,9 +718,9 @@
     <script src="src/vendor/label-font.js"></script>
     <script src="src/js/drawing-export.js"></script>
     <script src="src/js/drawing-psd.js"></script>
-    <script src="src/js/workspace.js"></script>
+    <script src="src/js/workspace.js?v=sheet-settings"></script>
     <script src="src/js/sheet-export-ui.js"></script>
-    <script src="src/js/drawing-ui.js?v=light-and-depth"></script>
+    <script src="src/js/drawing-ui.js?v=sheet-settings"></script>
     <script src="src/js/studio-art.js"></script>
     <script src="src/js/app.js?v=diagram-sheet"></script>
   </body>

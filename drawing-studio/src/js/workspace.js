@@ -28,3 +28,6 @@ function bindWorkspaceTabs(list, select = selectInspectorTab) {
 }
 
 for (const list of document.querySelectorAll('.inspector-tabs')) bindWorkspaceTabs(list);
+for (const shortcut of document.querySelectorAll('[data-inspector-tab]')) {
+  shortcut.onclick = () => selectInspectorTab($(shortcut.dataset.inspectorTab), true);
+}
