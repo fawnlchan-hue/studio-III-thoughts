@@ -15,6 +15,7 @@ import { commercialFacadeSurfaces, commercialPodiumSurfaces, podiumGlazingSurfac
 import { groundBelowDecks, networkPlan, podiumWalkClipper, printableNetworkOutline, thickenDeck } from './network-decks.mjs';
 import { journeyAreaRing, journeyPathLabels, journeyPeople, journeyPointAtDistance, journeyPose, journeySettings, journeysInArea, mapJourneys, siteRoamingRoutes } from './journeys.mjs';
 import { areaCirculation, focusPlanBounds, journeyBoard, journeyLegend, perspectiveMoment, riverViewpoint, routeColors } from './journey-presentation.mjs';
+import { studioSky } from './journey-render.mjs';
 import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
 import { migrateParcelStudy, parcelTargets, previousParcelCells } from './parcel-migration.mjs';
 import { parcelPlacementSvg, physicalDimensions, physicalSettings, physicalStl, prepareMassingLayer, preparePhysicalModel,
@@ -3665,7 +3666,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         const geometry = item.asset.source.clone(true);
         const material = new THREE.MeshLambertMaterial({ color: style.color, map: textureFor(style), side: THREE.DoubleSide });
         if (customProgramColor(program)) material.userData.keepStudyColor = true;
-        const placedMaterial = source => source.userData.keepStudyColor ? source : material;
+        const placedMaterial = source => {
+          if (source.userData.architecturalGlazing && !source.envMap) source.envMap = studioSky();
+          return source.userData.keepStudyColor ? source : material;
+        };
         geometry.traverse(node => {
           if (!node.isMesh) return;
           node.material = Array.isArray(node.material) ? node.material.map(placedMaterial) : placedMaterial(node.material);

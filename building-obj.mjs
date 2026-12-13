@@ -1,4 +1,4 @@
-import { Box3, DoubleSide, Group, SRGBColorSpace, Vector3 } from 'three';
+import { Box3, DoubleSide, Group, MeshStandardMaterial, SRGBColorSpace, Vector3 } from 'three';
 import { OBJLoader } from './vendor/OBJLoader.js';
 
 export function buildingMaterialColors(value) {
@@ -35,6 +35,30 @@ function completeVertexColors(text) {
   });
 }
 
+function glazedFacade(material) {
+  const glazing = new MeshStandardMaterial({
+    name: material.name, color: material.color, side: DoubleSide, vertexColors: material.vertexColors,
+    roughness: .19, metalness: .48, envMapIntensity: 1.05, userData: { keepStudyColor: true, architecturalGlazing: true },
+  });
+  glazing.onBeforeCompile = shader => {
+    shader.vertexShader = 'varying vec3 facadePosition;\n' + shader.vertexShader.replace('#include <begin_vertex>',
+      '#include <begin_vertex>\nfacadePosition = position;');
+    shader.fragmentShader = 'varying vec3 facadePosition;\n' + shader.fragmentShader.replace('#include <color_fragment>', `
+      #include <color_fragment>
+      vec3 faceNormal = normalize(cross(dFdx(facadePosition), dFdy(facadePosition)));
+      vec2 tangent = vec2(faceNormal.z, -faceNormal.x);
+      float facade = length(tangent);
+      vec2 pane = vec2(dot(facadePosition.xz, tangent) / max(facade, 0.001) / 1.85, facadePosition.y / 3.5);
+      vec2 width = max(fwidth(pane), vec2(0.001));
+      vec2 edge = abs(fract(pane + 0.5) - 0.5);
+      vec2 joint = (1.0 - smoothstep(vec2(0.014, 0.009), vec2(0.014, 0.009) + width, edge))
+        * (1.0 - smoothstep(vec2(0.12), vec2(0.5), width));
+      diffuseColor.rgb *= 1.0 - 0.38 * max(joint.x, joint.y) * smoothstep(0.3, 0.6, facade);
+    `);
+  };
+  return glazing;
+}
+
 export function parseBuildingObj(text, colors = {}) {
   const model = new OBJLoader().parse(completeVertexColors(text));
   const bounds = new Box3().setFromObject(model);
@@ -45,15 +69,18 @@ export function parseBuildingObj(text, colors = {}) {
   const materialNames = new Set();
   model.traverse(node => {
     if (!node.isMesh) return;
-    for (const material of [].concat(node.material)) {
+    const applyColor = material => {
       if (material.name) materialNames.add(material.name);
       const assigned = Object.hasOwn(colors, material.name);
       if (assigned) material.color.setRGB(...colors[material.name], SRGBColorSpace);
+      if (assigned && material.name === 'Studio_Glazing') return glazedFacade(material);
       if (assigned || material.vertexColors) {
         material.side = DoubleSide;
         material.userData.keepStudyColor = true;
       }
-    }
+      return material;
+    };
+    node.material = Array.isArray(node.material) ? node.material.map(applyColor) : applyColor(node.material);
   });
   const center = bounds.getCenter(new Vector3());
   model.position.set(-center.x, -bounds.min.y, -center.z);

@@ -31,7 +31,7 @@ const finishes = {
 const finishEffects = [[], ['network', 'paving'], ['river', 'water', 'poolWater'], ['timber'],
   ['terrain', 'parcels', 'public'], ['context', 'residential', 'commercial', 'amenities', 'amenityLibrary', 'amenityMuseum']];
 let skyTexture;
-function studioSky() {
+export function studioSky() {
   if (skyTexture) return skyTexture;
   const sheet = Object.assign(document.createElement('canvas'), { width: 512, height: 256 });
   const ctx = sheet.getContext('2d');
@@ -131,7 +131,8 @@ function applyFinishes(scene, materials, restored) {
     const finish = node.userData.journeyFinish ?? node.userData.renderRole;
     const replace = (source, i) => {
       if (!source.color || source.isShaderMaterial || source.isMeshBasicMaterial) return source;
-      const role = finish === 'network' && i > 0 ? 'deckEdge' : finish ?? (source.transparent ? 'glazing' : 'default');
+      const role = source.userData.architecturalGlazing ? 'glazing'
+        : finish === 'network' && i > 0 ? 'deckEdge' : finish ?? (source.transparent ? 'glazing' : 'default');
       if (!materials.has(source)) materials.set(source, new Map());
       const variants = materials.get(source);
       if (!variants.has(role)) variants.set(role, detailMaterial(source, role));
