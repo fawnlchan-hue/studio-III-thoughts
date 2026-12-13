@@ -798,7 +798,8 @@ const openDrawingWorkspace = (() => {
       const faded = mark.hasAttribute('data-perspective-stroke');
       const opacity = faded ? perspectiveOpacity() : 1;
       if (!opacity) continue;
-      entries.set(`${key}/${faded}`, { key, faded, opacity, ink: mark.getAttribute('stroke') || mark.getAttribute('fill') });
+      const ink = mark.dataset.contrastColor || mark.getAttribute('stroke') || mark.getAttribute('fill');
+      entries.set(`${key}/${faded}`, { key, faded, opacity, ink });
     }
     const fails = [...entries.values()].map((entry) => ({ ...entry, ratio: paperContrast(entry.ink, paper, entry.opacity) }))
       .filter(({ ratio }) => ratio < 3);
@@ -940,19 +941,29 @@ const openDrawingWorkspace = (() => {
         stroke,
         'stroke-width': (width * DRAWING_PIXELS_PER_INCH) / 25.4,
         'stroke-linecap': 'round',
-        'stroke-linejoin': 'round',
-        'data-contrast-ink': contrastInk
+        'stroke-linejoin': 'round'
       });
+      if (contrastInk) line.setAttribute('data-contrast-ink', contrastInk);
       if (receding) {
         line.setAttribute('data-perspective-stroke', '');
         line.setAttribute('stroke-opacity', perspectiveOpacity());
       }
       return line;
     }
+    function tonedInk(layer, role) {
+      for (const [paths, receding] of strokes) {
+        for (const { d, width, stroke, color, inkKey } of paths.toned.get(role) ?? []) {
+          const line = path(d, width, stroke, inkKey, receding);
+          line.dataset.contrastColor = color;
+          layer.append(line);
+        }
+      }
+    }
     const layers = [colorLayer, textureLayer];
-    const firstInk = ink.findIndex((mark, i) => mark || perspective?.ink[i]);
+    tonedInk(textureLayer, 'texture');
     const order = widths.map((_, i) => i).sort((a, b) => widths[a] - widths[b]);
     const penKey = (i) => `pen-${pens.mode === 'rhino' ? 0 : i}`;
+    const firstInk = ink.findIndex((mark, i) => mark || perspective?.ink[i] || frame.toned.has(penKey(i)) || perspective?.toned.has(penKey(i)));
     for (const i of order) {
       const width = widths[i],
         stroke = colors[i];
@@ -964,10 +975,10 @@ const openDrawingWorkspace = (() => {
       );
       for (const [paths, receding] of strokes) {
         if (!paths.ink[i]) continue;
-        const linework = path(paths.ink[i], width, stroke, penKey(i), receding);
-        if (identified && i === firstInk && !layer.hasChildNodes()) linework.id = 'drawingLinework';
-        layer.append(linework);
+        layer.append(path(paths.ink[i], width, stroke, penKey(i), receding));
       }
+      tonedInk(layer, penKey(i));
+      if (identified && i === firstInk) layer.firstElementChild.id = 'drawingLinework';
       layers.push(layer);
       if (i === heaviest && perspective?.section)
         layer.append(path(perspective.section, width, stroke, penKey(i), true));
@@ -981,6 +992,7 @@ const openDrawingWorkspace = (() => {
       const layer = markSvgLayer(svgElement('g', { 'data-weight-mm': width }), DRAWING_DETAIL_PENS[key].label);
       for (const [paths, receding] of strokes)
         if (paths[field]) layer.append(path(paths[field], width, color, key, receding));
+      tonedInk(layer, key);
       if (layer.hasChildNodes()) layers.push(layer);
     }
     if (cutFills?.length) {
@@ -1591,6 +1603,8 @@ const openDrawingWorkspace = (() => {
     rhino.disabled = !sourceModel?.layers.some((layer) => Number.isFinite(layer.plotWeight));
     if (rhino.disabled && pens.mode === 'rhino') pens.mode = 'distance';
     modes.value = pens.mode;
+    $('drawingLightField').hidden = pens.mode !== 'lighting';
+    $('drawingLightDirection').value = pens.lightDirection;
     const useRhino = pens.mode === 'rhino';
     $('drawingCustomPens').hidden = useRhino;
     $('drawingRhinoPens').hidden = !useRhino;
@@ -1691,6 +1705,10 @@ const openDrawingWorkspace = (() => {
   $('drawingPenMode').onchange = (event) => {
     settings.pens.mode = event.target.value;
     syncPenControls();
+    queueDrawing();
+  };
+  $('drawingLightDirection').onchange = (event) => {
+    settings.pens.lightDirection = event.target.value;
     queueDrawing();
   };
   $('drawingPenCount').onchange = (event) => {

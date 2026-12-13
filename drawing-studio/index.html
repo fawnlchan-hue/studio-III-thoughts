@@ -358,7 +358,7 @@
               </label>
               <details id="sheetContrast" class="inspector-details sheet-contrast">
                 <summary>Check sheet contrast</summary>
-                <p class="hint">Checks visible ink against the selected paper using 3:1 for graphics and 4.5:1 for labels. Model shading can affect contrast and needs a visual review.</p>
+                <p class="hint">Checks primary ink against the selected paper using 3:1 for graphics and 4.5:1 for labels. Review background tones and model shading on the sheet.</p>
                 <p id="sheetContrastStatus" role="status" tabindex="-1"></p>
                 <ul id="sheetContrastResults" hidden></ul>
                 <button type="button" id="applySheetContrast" disabled>Apply suggestions</button>
@@ -369,10 +369,20 @@
               <label class="drawing-view-field"
                 >Weight assignment
                 <select id="drawingPenMode">
+                  <option value="lighting">Light and depth</option>
                   <option value="distance">Camera distance</option>
                   <option value="component">Layers</option>
                   <option value="profile">Outlines and detail</option>
                   <option value="rhino" disabled>Rhino Print Width by layer</option>
+                </select>
+              </label>
+              <label class="drawing-view-field" id="drawingLightField"
+                >Light direction on sheet
+                <select id="drawingLightDirection">
+                  <option value="upper-right">Upper right</option>
+                  <option value="upper-left">Upper left</option>
+                  <option value="lower-right">Lower right</option>
+                  <option value="lower-left">Lower left</option>
                 </select>
               </label>
               <div id="drawingCustomPens">
@@ -693,8 +703,8 @@
     <script src="src/js/util.js"></script>
     <script src="src/js/contrast.js"></script>
     <script src="src/js/project-file.js"></script>
-    <script src="src/js/drawing-core.js"></script>
-    <script src="src/js/drawing-render.js"></script>
+    <script src="src/js/drawing-core.js?v=light-and-depth"></script>
+    <script src="src/js/drawing-render.js?v=light-and-depth"></script>
     <script src="src/js/model-import.js"></script>
     <script src="src/js/navigate.js"></script>
     <script src="src/vendor/opentype.min.js"></script>
@@ -703,7 +713,7 @@
     <script src="src/js/drawing-psd.js"></script>
     <script src="src/js/workspace.js"></script>
     <script src="src/js/sheet-export-ui.js"></script>
-    <script src="src/js/drawing-ui.js?v=diagram-sheet-pages"></script>
+    <script src="src/js/drawing-ui.js?v=light-and-depth"></script>
     <script src="src/js/studio-art.js"></script>
     <script src="src/js/app.js?v=diagram-sheet"></script>
   </body>

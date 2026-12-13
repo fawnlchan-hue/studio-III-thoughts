@@ -206,6 +206,35 @@ function sectionHatch(groups, spacing, [originX, originY], rising) {
   return strokes.join('');
 }
 
+function drawingEdgeLight(start, end, faces, projected, towardLens, light, optics) {
+  const onSheet = (i) => optics ? optics.project(projected[i]) : projected[i];
+  const [x, y] = onSheet(start), [endX, endY] = onSheet(end);
+  const dx = endX - x, dy = endY - y, length = Math.hypot(dx, dy);
+  if (length < 1e-6) return 0.5;
+  let best = -Infinity, outward = 0;
+  const viewLength = Math.hypot(...towardLens) || 1;
+  for (const face of faces) {
+    const other = face.vertices.find(vertex => vertex !== start && vertex !== end);
+    const [u, v] = onSheet(other);
+    const side = dx * (v - y) - dy * (u - x);
+    if (Math.abs(side) < length * 1e-5) continue;
+    const cosine = dot(face.normal, towardLens) / viewLength;
+    const priority = cosine > 1e-6 ? 1 + cosine : Math.abs(cosine);
+    if (priority <= best) continue;
+    // The light-facing edge points away from the projected interior of the principal seen face.
+    best = priority;
+    outward = Math.sign(side);
+  }
+  return clamp((1 + outward * (dy * light[0] - dx * light[1]) / length) / 2, 0, 1);
+}
+
+function drawingTonedInk(ink, paper, amount) {
+  if (!amount) return ink;
+  const ground = rgb(paper);
+  return '#' + rgb(ink).map((channel, i) =>
+    Math.round((channel + (ground[i] - channel) * amount) * 255).toString(16).padStart(2, '0')).join('');
+}
+
 // Project, crop and render the drawing on a physical sheet.
 function renderDrawing(
   geometry,
@@ -225,6 +254,7 @@ function renderDrawing(
   const { width, height, margin, drawingHeight, pixelsPerMillimetre } = viewport;
   const { basis, raw, clips: modelClips, ground, bounds, hasBounds } = drawingProjection(geometry, camera, planes);
   const { right, up, back } = basis;
+  const light = pens.mode === 'lighting' ? DRAWING_LIGHT_DIRECTIONS[pens.lightDirection] : null;
   let midX = (bounds.left + bounds.right) / 2, midY = (bounds.top + bounds.bottom) / 2;
   // Manual scales can stay centred on a captured camera target until the user centres the drawing.
   if (frame && scaleChoice !== 'auto' && !placement.center) {
@@ -375,7 +405,7 @@ function renderDrawing(
       const target = optics && (from[2] + to[2]) / 2 < -1e-7 ? recedingSection : section;
       target.push(command);
     }, { frontCut: frontCut && Boolean(optics || cutFills.length) });
-  function strokeModelEdge(a, b, component, detail, { texture = false, bodies, outlineOnly, minimumLength } = {}) {
+  function strokeModelEdge(a, b, component, detail, { texture = false, bodies, outlineOnly, minimumLength, illumination } = {}) {
     const clipped = clipDrawingLine(projected[a], projected[b], clips);
     if (clipped)
       strokeVisible(clipped[0], clipped[1], (command, from, to) => {
@@ -390,7 +420,8 @@ function renderDrawing(
           component,
           detail,
           texture,
-          boundary
+          boundary,
+          illumination
         });
       }, { minimumLength });
   }
@@ -416,8 +447,10 @@ function renderDrawing(
     const bodies = outline && faces.map((face) => face.body || (pens.silhouette ? 1 : 0)).filter(Boolean);
     const joint = pens.componentOutlines && bodies.some((body) => body !== bodies[0]);
     const drawEdge = silhouette || crease || joint;
-    if (drawEdge || (bodies?.length && (open || turning)))
-      strokeModelEdge(start, end, first.component, silhouette ? 0 : 0.52, { bodies, outlineOnly: !drawEdge });
+    if (drawEdge || (bodies?.length && (open || turning))) {
+      const illumination = light ? drawingEdgeLight(start, end, faces, projected, towardLens, light, optics) : undefined;
+      strokeModelEdge(start, end, first.component, silhouette ? 0 : 0.52, { bodies, outlineOnly: !drawEdge, illumination });
+    }
   }
   if (pens.curves)
     for (const { a, b, component, texture } of geometry.lines)
@@ -428,7 +461,7 @@ function renderDrawing(
   const penPaths = (cuts) => ({
     ink: Array.from({ length: count }, () => []),
     texture: Array.from({ length: count }, () => []),
-    silhouetteInk: [], componentInk: [], section: cuts
+    silhouetteInk: [], componentInk: [], tones: new Map(), section: cuts
   });
   const front = penPaths(section), receding = optics && penPaths(recedingSection);
   let far = Infinity,
@@ -437,10 +470,39 @@ function renderDrawing(
     far = Math.min(far, mark.depth);
     near = Math.max(near, mark.depth);
   }
+  function toneStroke(paths, mark, distance) {
+    const illumination = mark.illumination ?? 0.5;
+    const curve = mark.illumination === undefined;
+    const rank = curve ? count - 1 : Math.round((count - 1) * illumination);
+    const i = ranked[rank];
+    let role = mark.texture ? 'texture' : `pen-${i}`;
+    if (!mark.texture && mark.boundary) {
+      if (pens.silhouette && mark.boundary === 'silhouette') role = 'silhouette';
+      else if (pens.componentOutlines) role = 'componentOutlines';
+    }
+    // Keep a small set of printable values so exports stay editable and compact.
+    const tone = Math.min(7, Math.round(5.8 * Math.sqrt(distance) + 0.9 * illumination + (curve ? 1 : 0)));
+    const detail = pens.detailPens[role];
+    const direction = Math.round(illumination * 4);
+    const width = detail ? clamp(detail.width * (1.24 - 0.15 * direction), DRAWING_PEN_LIMITS.min, DRAWING_PEN_LIMITS.max)
+      : palette.widths[i];
+    const color = detail?.color ?? palette.colors[i];
+    const key = role + '/' + width + '/' + color + '/' + tone;
+    if (!paths.tones.has(key)) paths.tones.set(key, {
+      role, width, stroke: drawingTonedInk(color, pens.paper, tone / 9), color,
+      inkKey: detail ? role : `pen-${i}`, commands: []
+    });
+    paths.tones.get(key).commands.push(mark.command);
+  }
   // Base the intervals on visible strokes so a clip or a cropped sheet still uses the pen range.
   for (const mark of marks) {
-    const { ink, texture, silhouetteInk, componentInk } = receding && mark.depth < -1e-7 ? receding : front;
-    const position = near > far ? (near - mark.depth) / (near - far) : 0;
+    const paths = receding && mark.depth < -1e-7 ? receding : front;
+    const position = near - far > 1e-6 ? clamp((near - mark.depth) / (near - far), 0, 1) : 0;
+    if (light) {
+      toneStroke(paths, mark, position);
+      continue;
+    }
+    const { ink, texture, silhouetteInk, componentInk } = paths;
     const index = layerIndices ? (layerIndices.get(mark.component) ?? 0)
       : pens.mode === 'component'
         ? pens.components[mark.component]
@@ -476,12 +538,18 @@ function renderDrawing(
     ctx.putImageData(paint, 0, 0);
     wash = image.toDataURL('image/png');
   }
-  function joinPaths({ ink, texture, silhouetteInk, componentInk, section }) {
+  function joinPaths({ ink, texture, silhouetteInk, componentInk, tones, section }) {
+    const toned = new Map();
+    for (const { role, width, stroke, color, inkKey, commands } of tones.values()) {
+      if (!toned.has(role)) toned.set(role, []);
+      toned.get(role).push({ width, stroke, color, inkKey, d: commands.join('') });
+    }
     return {
       ink: ink.map((paths) => paths.join('')),
       texture: texture.map((paths) => paths.join('')),
       silhouetteInk: silhouetteInk.join(''),
       componentInk: componentInk.join(''),
+      toned,
       section: section.join('')
     };
   }

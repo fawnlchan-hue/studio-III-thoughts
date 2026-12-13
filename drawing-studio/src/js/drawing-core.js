@@ -359,6 +359,10 @@ const DRAWING_PEN_PRESETS = [
   [0.7, 0.5, 0.35, 0.25, 0.18]
 ];
 const DRAWING_PEN_LIMITS = { min: 0.05, max: 2, step: 0.01 };
+const DRAWING_LIGHT_DIRECTIONS = {
+  'upper-right': [0.6, -0.8], 'upper-left': [-0.6, -0.8],
+  'lower-right': [0.6, 0.8], 'lower-left': [-0.6, 0.8]
+};
 const RHINO_DEFAULT_PLOT_WIDTH = 0.25;
 const rhinoPlotWidth = ({ plotWeight }) => plotWeight === -1 || plotWeight > 0 ? plotWeight : RHINO_DEFAULT_PLOT_WIDTH;
 const DRAWING_DETAIL_PENS = {
@@ -414,6 +418,15 @@ function drawingPens(saved = {}) {
     Array.isArray(saved?.widths) && saved.widths.length >= 1 && saved.widths.length <= 5
       ? saved.widths.length
       : 3;
+  const depthBreaks = drawingDepthBoundaries(count, saved);
+  const preset = DRAWING_PEN_PRESETS[count];
+  const oldDefault = saved?.mode === 'distance' && !Object.hasOwn(saved, 'lightDirection')
+    && count === 3 && preset.every((width, i) => (saved.widths?.[i] ?? width) === width)
+    && drawingDepthBoundaries(count).every((value, i) => value === depthBreaks[i])
+    && (!saved.colors || Array.isArray(saved.colors) && saved.colors.every(color => paintHex(color) === '#43534c'));
+  const mode = !oldDefault && ['lighting', 'distance', 'component', 'profile', 'rhino'].includes(saved?.mode)
+    ? saved.mode : 'lighting';
+  const defaultInk = mode === 'lighting' ? '#383838' : '#43534c';
   // A layer may be missing in a model revision and return in a later one.
   const components = new Map();
   for (const [key, pen] of Object.entries(saved?.components ?? {}))
@@ -421,7 +434,8 @@ function drawingPens(saved = {}) {
   for (const [key, [, portion]] of Object.entries(DRAWING_COMPONENTS))
     if (!components.has(key)) components.set(key, Math.round((count - 1) * portion));
   return {
-    mode: ['distance', 'component', 'profile', 'rhino'].includes(saved?.mode) ? saved.mode : 'distance',
+    mode,
+    lightDirection: Object.hasOwn(DRAWING_LIGHT_DIRECTIONS, saved?.lightDirection) ? saved.lightDirection : 'upper-right',
     silhouette: saved?.silhouette === true,
     componentOutlines: saved?.componentOutlines === true,
     groundLine: saved?.groundLine === true,
@@ -429,7 +443,7 @@ function drawingPens(saved = {}) {
       const pen = saved?.detailPens?.[key];
       return [key, {
         width: Number.isFinite(pen?.width) ? clamp(pen.width, DRAWING_PEN_LIMITS.min, DRAWING_PEN_LIMITS.max) : width,
-        color: paintHex(pen?.color) || paintHex(saved?.colors?.[0]) || '#43534c'
+        color: paintHex(pen?.color) || (!oldDefault && paintHex(saved?.colors?.[0])) || defaultInk
       }];
     })),
     // Which mesh edges become strokes; all on with a 10° crease angle matches the original drawings.
@@ -438,10 +452,10 @@ function drawingPens(saved = {}) {
     openEdges: saved?.openEdges !== false,
     creases: saved?.creases !== false,
     creaseAngle: Number.isFinite(saved?.creaseAngle) ? clamp(Math.round(saved.creaseAngle), 5, 90) : 10,
-    depthBreaks: drawingDepthBoundaries(count, saved),
+    depthBreaks,
     paper: paintHex(saved?.paper) || '#ffffff',
-    colors: DRAWING_PEN_PRESETS[count].map((_, i) => paintHex(saved?.colors?.[i]) || '#43534c'),
-    widths: DRAWING_PEN_PRESETS[count].map((width, i) =>
+    colors: preset.map((_, i) => (!oldDefault && paintHex(saved?.colors?.[i])) || defaultInk),
+    widths: preset.map((width, i) =>
       Number.isFinite(saved?.widths?.[i])
         ? clamp(saved.widths[i], DRAWING_PEN_LIMITS.min, DRAWING_PEN_LIMITS.max)
         : width
