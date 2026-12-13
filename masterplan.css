@@ -74,7 +74,19 @@
 #journey-summary, #journey-path-use { margin:.3em 0 0; color:var(--note-ink); font-size:clamp(10px,.86cqw,16px); }
 #journey-summary:empty { display:none; }
 #journey-presentation { grid-area:imagery; display:grid; grid-template-rows:auto minmax(0,1fr) auto; min-height:0; border-left:1px solid var(--line); padding-left:2.2cqw; gap:.7cqw; }
+.journey-presentation-header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:5px 8px; }
 #journey-moments-heading { margin:0; color:var(--accent-strong); font-size:clamp(13px,1.38cqw,26px); }
+#journey-follow { font-size:.8rem; padding:.35em .65em; }
+#journey-playback { display:grid; grid-template-rows:minmax(0,1fr) auto auto auto; gap:8px; min-width:0; min-height:0; }
+#journey-3d-stage { min-height:0; overflow:hidden; border:1px solid var(--line); background:var(--surface-muted); }
+#journey-3d-stage canvas { display:block; width:100%; height:100%; }
+#journey-location { margin:0; padding-left:9px; border-left:4px solid var(--journey-tier, var(--accent-strong)); font-size:.84rem; }
+#journey-location[data-underpass] { border-left-style:dashed; }
+.journey-timeline { display:flex; align-items:center; gap:8px; }
+#journey-time { flex:1; min-width:40px; margin:0; }
+#journey-clock { color:var(--note-ink); font-size:.78rem; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.journey-playback-controls { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:.8rem; }
+.journey-playback-controls label { margin-left:auto; }
 #journey-moments { display:grid; grid-template-rows:repeat(3,minmax(0,1fr)); gap:1.15cqw; min-height:0; }
 #journey-moments:empty { display:none; }
 #journey-moments button {
@@ -99,6 +111,7 @@
   #journey-sheet:not(:fullscreen) #journey-map-slot { height:min(82vw,510px); }
   #journey-sheet:not(:fullscreen) #journey-presentation { border-left:0; padding:8px 0 0; border-top:1px solid var(--line); }
   #journey-sheet:not(:fullscreen) .journey-moment-image { height:auto; aspect-ratio:16 / 9; }
+  #journey-sheet:not(:fullscreen) #journey-3d-stage { height:clamp(240px,64vw,440px); }
   .journey-edit-body { left:0; right:auto; }
 }
 .plan-tools .range-field:has(.field-hint) { row-gap: 3px; }

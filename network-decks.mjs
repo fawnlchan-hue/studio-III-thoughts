@@ -318,6 +318,17 @@ export function networkPlan(layers) {
     }
     return { visible: joinedLines(exposed), hidden: joinedLines(covered) };
   }
+  function decksAbove(x, y, z) {
+    const point = [x, z], pad = 1e-7;
+    const found = new Map();
+    for (const facet of overlappingFacets(surface, [x - pad, z - pad, x + pad, z + pad])) {
+      if (facet.maxY < y + planClearance) continue;
+      const height = facet.height(point);
+      if (height < y + planClearance || height >= (found.get(facet.layer) ?? Infinity)) continue;
+      if (facet.vertices.every((v, i) => edgeDistance(v, facet.vertices[(i + 1) % 3])(point) >= -pad)) found.set(facet.layer, height);
+    }
+    return [...found].map(([tier, y]) => ({ tier, y }));
+  }
   const projected = layers.map(({ positions, boundary, key, tier, outline, authored, centerline }, index) => {
     const occluded = [], hidden = [];
     for (const facet of facets[index]) {
@@ -342,7 +353,7 @@ export function networkPlan(layers) {
     const mask = rings.map(ring => 'M' + ring.map(({ X, Y }) => X / drawingScale + ',' + Y / drawingScale).join('L') + 'Z').join('');
     return { key, tier, authored, outline, mask, underpasses: centerline ? trace(centerline, key).hidden : joinedLines(hidden) };
   });
-  return { layers: projected, trace };
+  return { layers: projected, trace, decksAbove };
 }
 
 // The plan paths contain straight, closed rings. Cut the masked regions out for vector printing.

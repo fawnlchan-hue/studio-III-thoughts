@@ -218,6 +218,26 @@ export function journeyFigure(person) {
   return group;
 }
 
+export function walkingJourneyFigure(person) {
+  const group = new THREE.Group();
+  const actors = person === 'family' ? [strollerPortrait(), sculpt('walk', 0, undefined, true), sculpt('walk', 6, undefined, true)]
+    : [sculpt(person === 'elder' ? 'older' : 'visitor', 5, undefined, true)];
+  if (person === 'family') {
+    actors[1].group.position.set(-.63, 0, .57);
+    actors[2].group.position.set(-.98, 0, -.49);
+    actors[2].group.scale.setScalar(.63);
+  }
+  group.add(...actors.map(actor => actor.group));
+  return { group, step(distance, walking) {
+    for (const [i, { group: body, legs }] of actors.entries()) {
+      const stride = person === 'elder' ? .92 : i === 2 ? .68 : 1.22;
+      const swing = walking ? Math.sin(distance * 2 * Math.PI / stride + i * 1.8) : 0;
+      body.position.y = Math.abs(swing) * .024;
+      for (const [side, leg] of legs.entries()) leg.rotation.z = (side ? 1 : -1) * swing * (person === 'elder' ? .21 : .34);
+    }
+  } };
+}
+
 export function createSplashActivity({ sprays, players }, ground, showPeople) {
   const visitors = new THREE.Group();
   visitors.visible = showPeople;
@@ -378,8 +398,7 @@ function playgroundScene(group) {
   }
 }
 
-export function familyJourneyScene(staging, level) {
-  const group = new THREE.Group();
+function strollerPortrait() {
   const pusher = sculpt('stroller', 5, undefined, true);
   part(pusher.group, sphere, [.94, .65, 0], [.13, .12, .12], '#d17f68');
   part(pusher.group, sphere, [.98, .80, 0], [.068, .072, .067], '#f2c8a9');
@@ -388,6 +407,12 @@ export function familyJourneyScene(staging, level) {
     stick(pusher.group, [.94, .625, side * .06], [1.10, .585, side * .07], .033, '#685c83');
     part(pusher.group, box, [1.12, .581, side * .07], [.10, .052, .061], '#fff1d4');
   }
+  return pusher;
+}
+
+export function familyJourneyScene(staging, level) {
+  const group = new THREE.Group();
+  const pusher = strollerPortrait();
   const parent = sculpt('walk', 0, undefined, true), child = sculpt('walk', 6, undefined, true);
   pusher.group.scale.setScalar(1.04);
   parent.group.scale.setScalar(1.12);

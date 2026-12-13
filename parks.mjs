@@ -208,6 +208,7 @@ export function generatePark(cell, config, seed, terrain, context, group = lands
   for (const { rings } of finishes.filter(part => part.kind === 'frame')) {
     structures.push(landscapeSurface(rings, (x, z) => elevation(x, z) + .13, 'frame', 2.5));
   }
+  const stepEdges = new Map();
   for (let i = 0; i < walk.length - 1; i++) {
     const a = walk[i], b = walk[i + 1], rise = Math.abs(b.y - a.y), length = Math.hypot(b.x - a.x, b.z - a.z);
     if (rise < .27 || rise / length < .14) continue;
@@ -219,14 +220,31 @@ export function generatePark(cell, config, seed, terrain, context, group = lands
       const strip = intersect(pavements, [planRing([left[0], right[0], right[1], left[1]])]);
       const y = a.y + (b.y - a.y) * (step + .5) / count + .07;
       for (const part of strip) {
-        if (areaOf(part) < .12) continue;
+        if (areaOf(part) <= .00001) continue;
         const rings = ringsOf(part).map(worldRing);
         steps.push(landscapeSurface(rings, () => y, 'step'));
         finishes.push({ kind: 'step', rings });
+        for (const ring of rings) for (const [index, a] of ring.entries()) {
+          const b = ring[(index + 1) % ring.length];
+          const key = [a.join(','), b.join(',')].sort().join('/');
+          const edge = stepEdges.get(key);
+          if (edge) edge.levels.push(y);
+          else stepEdges.set(key, { a, b, levels: [y] });
+        }
       }
-      if (step > 0 && left.every(([x, z]) => cell.inCell(x, z))) structures.push(riser(left, y - (b.y - a.y) / count, y));
     }
   }
+  const risers = { kind: 'step', positions: [], indices: [] };
+  for (const { a, b, levels } of stepEdges.values()) {
+    const top = Math.max(...levels);
+    const [floorA, floorB] = levels.length > 1 ? [Math.min(...levels), Math.min(...levels)]
+      : [a, b].map(([x, z]) => Math.min(top, elevation(x, z) - .21));
+    if (top - Math.min(floorA, floorB) < .001) continue;
+    const offset = risers.positions.length / 3;
+    risers.positions.push(a[0], floorA, a[1], b[0], floorB, b[1], b[0], top, b[1], a[0], top, a[1]);
+    risers.indices.push(offset, offset + 1, offset + 2, offset, offset + 2, offset + 3);
+  }
+  if (risers.indices.length) structures.push(risers);
   const plantedPaths = beds.flatMap(ringsOf);
   // Keep a continuous surface beneath cut edges and underpasses in the imported terrain.
   const cover = landscapeSurface(cell.rings, (x, z) => elevation(x, z) - .19, 'parkGround', 1.8);
@@ -360,10 +378,6 @@ function retainingPlanters(cell, context, elevation, walk, seed) {
 function contains(paths, [x, z]) {
   const p = { X: Math.round(x * units), Y: Math.round(z * units) };
   return paths.reduce((inside, ring) => Clipper.Clipper.PointInPolygon(p, ring) ? !inside : inside, false);
-}
-
-function riser([[x0, z0], [x1, z1]], floor, ceiling) {
-  return { kind: 'step', positions: [x0, floor, z0, x1, floor, z1, x1, ceiling, z1, x0, ceiling, z0], indices: [0, 1, 2, 0, 2, 3] };
 }
 
 export function addParkObjects(parent, parks) {

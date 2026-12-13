@@ -78,21 +78,23 @@ export function createIllustrationPass(renderer, scene) {
     });
   }
 
-  function render(camera) {
-    renderer.getDrawingBufferSize(size);
-    target.setSize(size.x, size.y);
+  function render(camera, finish = true) {
+    if (finish) {
+      renderer.getDrawingBufferSize(size);
+      target.setSize(size.x, size.y);
+    }
     for (const [material, { color, original }] of colors) {
       original.copy(material.color);
       material.color.copy(color);
     }
     try {
-      renderer.setRenderTarget(target);
+      if (finish) renderer.setRenderTarget(target);
       renderer.render(scene, camera);
     } finally {
-      renderer.setRenderTarget(null);
+      if (finish) renderer.setRenderTarget(null);
       for (const [material, { original }] of colors) material.color.copy(original);
     }
-    renderer.render(finishScene, finishCamera);
+    if (finish) renderer.render(finishScene, finishCamera);
   }
 
   return { refreshMaterials, render };

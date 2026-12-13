@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mega Fawna's Studio III | West Village</title>
-<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=journey-networks"><link rel="stylesheet" href="./brand.css?v=white-blue">
+<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=journey-playback"><link rel="stylesheet" href="./brand.css?v=white-blue">
 </head>
 <body>
 <header class="masthead">
@@ -70,8 +70,24 @@
         <p id="journey-path-use" hidden></p>
       </div>
       <section id="journey-presentation" hidden aria-labelledby="journey-moments-heading">
-        <h3 id="journey-moments-heading">Perspective moments</h3>
+        <header class="journey-presentation-header">
+          <h3 id="journey-moments-heading">Perspective moments</h3>
+          <button id="journey-follow" type="button">Follow in 3D</button>
+        </header>
         <div id="journey-moments"></div>
+        <div id="journey-playback" hidden>
+          <div id="journey-3d-stage"></div>
+          <p id="journey-location" role="status"></p>
+          <div class="journey-timeline">
+            <input id="journey-time" type="range" min="0" value="0" step="any" aria-label="Journey time">
+            <span id="journey-clock" aria-hidden="true"></span>
+          </div>
+          <div class="journey-playback-controls">
+            <button id="journey-play" type="button">Play</button>
+            <button id="journey-restart" type="button">Restart</button>
+            <label>Speed <select id="journey-speed"><option value="1">1×</option><option value="2">2×</option><option value="4" selected>4×</option><option value="8">8×</option></select></label>
+          </div>
+        </div>
         <p id="journey-render-status" role="status"></p>
       </section>
     </section>

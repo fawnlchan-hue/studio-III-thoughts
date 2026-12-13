@@ -394,11 +394,25 @@ function studyTrace(points, profile) {
   const distance = segments.reduce((sum, segment) => sum + segment.length, 0);
   if (distance < .25) return null;
   const events = profile.moments;
-  const moments = [], pathDistances = { high: 0, moderate: 0, low: 0 };
+  const moments = [], timeline = [], pathDistances = { high: 0, moderate: 0, low: 0 };
   let walked = 0, walkSeconds = 0, dwell = 0, nearGround = 0, surveyed = 0, next = 0;
   for (const { a, b, length } of segments) {
-    const speed = profile.speeds?.[a.tier] ?? profile.speed;
     const angle = Math.atan2(b.z - a.z, b.x - a.x);
+    const tierAt = fraction => fraction < .5 ? a.tier : b.tier;
+    let from = 0;
+    function walkTo(to, tier) {
+      if (to <= from) return;
+      const speed = profile.speeds?.[tier] ?? profile.speed;
+      const start = walkSeconds + dwell;
+      walkSeconds += length * (to - from) / speed;
+      timeline.push({ start, end: walkSeconds + dwell, a: interpolate(a, b, from), b: interpolate(a, b, to),
+        angle, tier, distance: walked + length * from, length: length * (to - from) });
+      from = to;
+    }
+    function advance(to) {
+      if (a.tier !== b.tier && from < .5 && to > .5) walkTo(.5, a.tier);
+      walkTo(to, tierAt((from + to) / 2));
+    }
     if (Object.hasOwn(pathDistances, a.tier) && Object.hasOwn(pathDistances, b.tier)) {
       pathDistances[a.tier] += length / 2;
       pathDistances[b.tier] += length / 2;
@@ -411,13 +425,46 @@ function studyTrace(points, profile) {
     while (events[next] && distance * events[next].at <= walked + length) {
       const { at, ...moment } = events[next++];
       const fraction = Math.max(0, Math.min(1, (distance * at - walked) / length));
-      moments.push({ ...moment, point: interpolate(a, b, fraction), angle });
-      dwell += moment.seconds;
+      const point = interpolate(a, b, fraction);
+      moments.push({ ...moment, point, angle });
+      if (moment.seconds > 0) {
+        advance(fraction);
+        const start = walkSeconds + dwell;
+        dwell += moment.seconds;
+        timeline.push({ start, end: walkSeconds + dwell, a: point, b: point, angle, tier: tierAt(fraction),
+          distance: walked + length * fraction, length: 0, moment: moment.activity });
+      }
     }
+    advance(1);
     walked += length;
-    walkSeconds += length / speed;
   }
-  return { points, moments, distance, pathDistances, nearGround, surveyed, walkSeconds, dwell };
+  return { points, moments, distance, pathDistances, nearGround, surveyed, walkSeconds, dwell, timeline, duration: walkSeconds + dwell };
+}
+
+export function journeyPose({ timeline, duration }, time) {
+  const seconds = Math.max(0, Math.min(time, duration));
+  let low = 0, high = timeline.length - 1;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (timeline[middle].end <= seconds) low = middle + 1;
+    else high = middle;
+  }
+  const { start, end, a, b, angle, tier, distance, length, moment } = timeline[low];
+  const fraction = (seconds - start) / (end - start);
+  return { ...interpolate(a, b, fraction), angle, tier, distance: distance + length * fraction,
+    walking: length > 0 && seconds < duration, moment };
+}
+
+export function journeyPointAtDistance({ timeline }, distance) {
+  let low = 0, high = timeline.length - 1;
+  while (low < high) {
+    const middle = (low + high) >>> 1, interval = timeline[middle];
+    if (interval.distance + interval.length <= distance) low = middle + 1;
+    else high = middle;
+  }
+  const { a, b, length, distance: start } = timeline[low];
+  const fraction = Math.max(0, Math.min(1, (distance - start) / (length || 1)));
+  return interpolate(a, b, fraction);
 }
 
 export function journeysInArea(network, ring) {

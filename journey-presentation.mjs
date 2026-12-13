@@ -22,7 +22,7 @@ export function focusPlanBounds(ring) {
   return [x - radius, z - radius, 2 * radius, 2 * radius];
 }
 
-const routeColors = { high: '#303c9c', moderate: '#596ee0', low: '#359bd8' };
+export const routeColors = { high: '#303c9c', moderate: '#596ee0', low: '#359bd8' };
 const mappedRoutes = new WeakMap();
 
 export function journeyLegend(routes, selected) {
@@ -266,7 +266,7 @@ function fitText(ctx, text, width) {
 
 async function planImage(plan, area, width, height) {
   const copy = svg('svg', { width, height, viewBox: focusPlanBounds(area.ring).join(' '), 'font-family': 'system-ui' });
-  copy.append(...[...plan.children].filter(node => !node.hasAttribute('data-journey-area-draft')).map(node => node.cloneNode(true)));
+  copy.append(...[...plan.children].filter(node => !node.matches('[data-journey-area-draft], [data-journey-playhead]')).map(node => node.cloneNode(true)));
   const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(copy)], { type: 'image/svg+xml' }));
   try {
     const image = new Image();

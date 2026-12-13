@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import { createFauna } from './fauna.mjs';
-import { createPeople } from './people.mjs';
+import { createPeople, walkingJourneyFigure } from './people.mjs';
 import { createIllustrationPass, illustrateView, illustrationBackground, illustrationDaylight } from './quick-render.mjs';
 
 export const groups = {
@@ -175,12 +175,18 @@ export function createViewport(stage, data, onSelect, {
   let lastAnimalFrame = 0;
   let wildlifeTime = 0;
   let drawCost = 0;
+  let journey;
+  const journeyCamera = new THREE.PerspectiveCamera(56, 1, .06, 1700);
+  const cameraRay = new THREE.Raycaster(), cameraDirection = new THREE.Vector3(), cameraSubject = new THREE.Vector3();
+  const cameraObstacles = new Set(['context', 'residential', 'commercial', 'amenities', 'unassigned']);
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const available = () => !renderer.getContext().isContextLost();
-  const visible = () => !stage.hidden && stage.clientWidth > 0 && !document.hidden && available();
+  const renderHost = () => journey?.host ?? stage;
+  const visible = () => !renderHost().hidden && renderHost().clientWidth > 0 && !document.hidden && available();
   function render() {
     const start = performance.now();
-    illustration.render(camera);
+    if (journey) illustration.render(journeyCamera, false);
+    else illustration.render(camera);
     drawCost = Math.max(performance.now() - start, drawCost * .8);
   }
   function repaint() {
@@ -226,7 +232,7 @@ export function createViewport(stage, data, onSelect, {
   const hasActivity = () => fauna?.group.visible || people?.group.visible || splashActivities.length;
   function moveFauna(time) {
     animalFrame = 0;
-    if (!hasActivity() || !visible() || reducedMotion.matches) {
+    if (journey || !hasActivity() || !visible() || reducedMotion.matches) {
       lastAnimalFrame = 0;
       return;
     }
@@ -335,10 +341,14 @@ export function createViewport(stage, data, onSelect, {
   }
 
   function resize() {
-    const width = Math.max(stage.clientWidth, 1);
-    const height = Math.max(stage.clientHeight, 1);
+    const host = renderHost();
+    const width = Math.max(host.clientWidth, 1);
+    const height = Math.max(host.clientHeight, 1);
     const aspect = width / height;
-    if (camera.isPerspectiveCamera) {
+    if (journey) {
+      journeyCamera.aspect = aspect;
+      journeyCamera.updateProjectionMatrix();
+    } else if (camera.isPerspectiveCamera) {
       camera.aspect = aspect;
       camera.setFocalLength(focalLength);
     } else {
@@ -352,7 +362,69 @@ export function createViewport(stage, data, onSelect, {
     repaint();
     wakeFauna();
   }
-  new ResizeObserver(resize).observe(stage);
+  const viewSize = new ResizeObserver(resize);
+  viewSize.observe(stage);
+
+  function followJourney(host, person) {
+    const actor = walkingJourneyFigure(person);
+    if (journey) journey.actor.group.removeFromParent();
+    else {
+      host.append(renderer.domElement);
+      viewSize.observe(host);
+      controls.enabled = false;
+      renderer.domElement.setAttribute('aria-label', '3D journey through West Village');
+    }
+    const obstacles = [];
+    scene.updateMatrixWorld(true);
+    scene.traverseVisible(mesh => {
+      if (!mesh.isMesh || mesh.isInstancedMesh || !cameraObstacles.has(mesh.userData.renderRole)) return;
+      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+      obstacles.push({ mesh, bounds: mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld) });
+    });
+    journey = { host, actor, obstacles };
+    scene.add(actor.group);
+    resize();
+  }
+
+  function moveJourney(pose, anchor, bearing, ceiling, delta = 0) {
+    if (!journey) return;
+    const { actor } = journey;
+    const { x, y, z, angle, distance, walking } = pose;
+    const blend = delta ? 1 - Math.exp(-10 * delta) : 1;
+    const turn = (from, to) => from + blend * Math.atan2(Math.sin(to - from), Math.cos(to - from));
+    journey.bearing = turn(journey.bearing ?? bearing, bearing);
+    actor.group.rotation.y = turn(actor.group.rotation.y, -angle);
+    actor.group.position.set(x, y + .035, z);
+    actor.step(distance, walking);
+    const dx = Math.cos(journey.bearing), dz = Math.sin(journey.bearing);
+    const roof = ceiling(x, y, z);
+    const side = roof < y + 3 ? .2 : .52;
+    const eyeX = anchor.x + dz * side, eyeZ = anchor.z - dx * side;
+    const height = Math.min(anchor.y + 2.23, roof - .17, ceiling(eyeX, anchor.y, eyeZ) - .17);
+    journeyCamera.position.set(eyeX, Math.max(anchor.y + .44, height), eyeZ);
+    cameraSubject.set(x, Math.max(y + .50, Math.min(y + .98, roof - .26)), z);
+    cameraDirection.subVectors(journeyCamera.position, cameraSubject);
+    const range = cameraDirection.length();
+    cameraRay.set(cameraSubject, cameraDirection.multiplyScalar(1 / Math.max(.001, range)));
+    cameraRay.near = .24;
+    cameraRay.far = range;
+    const candidates = journey.obstacles.filter(({ bounds }) => bounds.distanceToPoint(cameraSubject) < range && cameraRay.ray.intersectsBox(bounds));
+    const wall = cameraRay.intersectObjects(candidates.map(({ mesh }) => mesh), false)[0];
+    if (wall && wall.distance > .65) journeyCamera.position.copy(cameraSubject).addScaledVector(cameraDirection, wall.distance - .19);
+    journeyCamera.lookAt(x + dx * .4, Math.max(y + .60, Math.min(y + .91, roof - .24)), z + dz * .4);
+    repaint();
+  }
+
+  function endJourney() {
+    if (!journey) return;
+    viewSize.unobserve(journey.host);
+    journey.actor.group.removeFromParent();
+    journey = null;
+    stage.append(renderer.domElement);
+    renderer.domElement.setAttribute('aria-label', 'West Village model');
+    controls.enabled = true;
+    resize();
+  }
   renderer.domElement.addEventListener('webglcontextrestored', () => {
     renderer.shadowMap.needsUpdate = sun.castShadow;
     resize();
@@ -438,7 +510,7 @@ export function createViewport(stage, data, onSelect, {
   let pointerStart;
   const ray = new THREE.Raycaster();
   renderer.domElement.addEventListener('pointerdown', event => {
-    if (event.button === 0 && event.isPrimary) pointerStart = [event.clientX, event.clientY];
+    if (!journey && event.button === 0 && event.isPrimary) pointerStart = [event.clientX, event.clientY];
   });
   renderer.domElement.addEventListener('pointerup', event => {
     if (event.button !== 0 || !event.isPrimary || !pointerStart) return;
@@ -491,6 +563,7 @@ export function createViewport(stage, data, onSelect, {
 
   return {
     meshes, bounds, apply, select, setView, exportObj, showFauna, showPeople, setStudyPaths, cameraState, restoreCamera, setCameraLens, available, setSolar,
+    followJourney, moveJourney, endJourney,
     setStudyObjects(objects) {
       studyObjects?.removeFromParent();
       studyObjects = objects;

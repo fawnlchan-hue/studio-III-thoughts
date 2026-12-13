@@ -13,8 +13,8 @@ import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gr
 import { commercialFacadeSurfaces, commercialPodiumSurfaces, podiumGlazingSurface, podiumKinds, podiumPostSurface, printPodiumPostSurface, selectPrintPosts,
   slabPlateMesh, storeySlabMesh } from './tectonics.mjs';
 import { groundBelowDecks, networkPlan, podiumWalkClipper, printableNetworkOutline, thickenDeck } from './network-decks.mjs';
-import { journeyAreaRing, journeyPathLabels, journeyPeople, journeySettings, journeysInArea, mapJourneys, siteRoamingRoutes } from './journeys.mjs';
-import { areaCirculation, focusPlanBounds, journeyBoard, journeyLegend, perspectiveMoment, riverViewpoint } from './journey-presentation.mjs';
+import { journeyAreaRing, journeyPathLabels, journeyPeople, journeyPointAtDistance, journeyPose, journeySettings, journeysInArea, mapJourneys, siteRoamingRoutes } from './journeys.mjs';
+import { areaCirculation, focusPlanBounds, journeyBoard, journeyLegend, perspectiveMoment, riverViewpoint, routeColors } from './journey-presentation.mjs';
 import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
 import { migrateParcelStudy, parcelTargets, previousParcelCells } from './parcel-migration.mjs';
 import { parcelPlacementSvg, physicalDimensions, physicalSettings, physicalStl, prepareMassingLayer, preparePhysicalModel,
@@ -912,6 +912,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       deckContacts.set(cacheKey, cut);
     }
     return deckContacts.get(cacheKey);
+  }
+
+  function parkStairCuts(parks) {
+    const stepped = parks.filter(park => park.steps.length);
+    return {
+      layers: stepped.flatMap(park => park.steps.map(step => ({ ...step, triangles: step.indices }))),
+      key: stepped.length ? '/stairs/' + stepped.map(park => park.id + ':' + park.key).join('|') : '',
+    };
   }
   let podiumJunctions;
   let mergeDraft = { ...mergeDefaults };
@@ -2419,10 +2427,121 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     .map(track => track.map(([x, z]) => [x, samplePath(x, z, 0), z])), sample);
   let circlingJourney = false, journeyDraft = null, activeJourneyPause = null;
   let journeyFrames = new WeakMap(), unavailableJourneyRenders = new WeakSet(), journeyRenderRequest = 0, journeySceneJob;
+  let playback, playbackFrame = 0;
   const journeysActive = () => mode === 'development' && tool === 'journeys';
   const activeJourneyArea = () => state.journeys.areas.find(area => area.id === state.journeys.focus);
   const drawingJourneyArea = () => circlingJourney || Boolean(journeyDraft);
   const shownJourneys = () => Object.entries(journeyRoutes).filter(([person, route]) => route && (state.journeys.compare || person === state.journeys.person));
+
+  function endJourneyPlayback() {
+    cancelAnimationFrame(playbackFrame);
+    playbackFrame = 0;
+    playback?.marker.remove();
+    playback?.viewport?.endJourney();
+    playback = null;
+    $('journey-playback').hidden = true;
+    $('journey-moments').hidden = false;
+    $('journey-moments-heading').textContent = 'Perspective moments';
+    $('journey-follow').textContent = 'Follow in 3D';
+  }
+
+  async function startJourneyPlayback(playing = true) {
+    const person = state.journeys.person, route = journeyRoutes[person];
+    if (!route || drawingJourneyArea()) return;
+    endJourneyPlayback();
+    ++journeyRenderRequest;
+    const marker = svg('g', { 'data-journey-playhead': person, 'pointer-events': 'none', 'aria-hidden': 'true' });
+    marker.append(svg('circle', { r: 10, fill: '#fff', stroke: '#fff', 'stroke-width': 3 }),
+      svg('circle', { r: 8.5, fill: 'currentColor', stroke: 'currentColor', 'stroke-width': 2 }),
+      svg('path', { d: 'M5 0L-3-4V4Z', fill: '#fff' }));
+    const session = playback = { route, person, marker, time: 0, playing: false };
+    $('journey-moments-heading').textContent = 'Follow the journey';
+    $('journey-follow').textContent = 'Back to moments';
+    $('journey-moments').hidden = true;
+    $('journey-render-status').textContent = 'Preparing the 3D site…';
+    try {
+      const viewport = await prepareJourneyViewport();
+      if (session !== playback) return;
+      if (!viewport) throw new Error('3D site unavailable');
+      session.viewport = viewport;
+      $('journey-playback').hidden = false;
+      $('journey-render-status').textContent = '';
+      $('journey-time').max = route.duration;
+      map.append(marker);
+      viewport.followJourney($('journey-3d-stage'), person);
+      setJourneyPlaying(playing);
+    } catch (error) {
+      if (session !== playback) return;
+      console.error(error);
+      endJourneyPlayback();
+      updateJourneyPresentation();
+      $('journey-render-status').textContent = 'The 3D journey could not start. Try Follow in 3D again.';
+    }
+  }
+
+  function updateJourneyMarker(pose, overhead) {
+    const { marker } = playback;
+    const scale = map.viewBox.baseVal.width / Math.max(100, map.clientWidth);
+    marker.setAttribute('transform', `translate(${pose.x} ${pose.z}) scale(${scale}) rotate(${pose.angle * 180 / Math.PI})`);
+    marker.setAttribute('color', routeColors[pose.tier]);
+    marker.querySelector('circle:nth-child(2)').setAttribute('stroke-dasharray', overhead ? '4 3' : 'none');
+    marker.querySelector('circle:nth-child(2)').setAttribute('fill', overhead ? '#fff' : 'currentColor');
+    marker.lastElementChild.setAttribute('fill', overhead ? 'currentColor' : '#fff');
+  }
+
+  const journeyClock = seconds => Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
+
+  function showJourneyPose(delta = 0) {
+    if (!playback?.viewport) return;
+    const { route, time, viewport, playing } = playback;
+    const pose = journeyPose(route, time);
+    const plan = presentationNetwork(true, false);
+    const overhead = plan.decksAbove(pose.x, pose.y, pose.z).sort((a, b) => a.y - b.y)[0];
+    const ceiling = (x, y, z) => Math.min(...plan.decksAbove(x, y, z).map(deck => deck.y - state.appearance.paths[deck.tier].thickness));
+    const behind = journeyPointAtDistance(route, pose.distance - .95), ahead = journeyPointAtDistance(route, pose.distance + 1.25);
+    const bearing = Math.hypot(ahead.x - behind.x, ahead.z - behind.z) > .22
+      ? Math.atan2(ahead.z - behind.z, ahead.x - behind.x) : pose.angle;
+    const trail = 3.35;
+    const anchor = journeyPointAtDistance(route, pose.distance - trail);
+    const approach = Math.max(0, trail - pose.distance);
+    anchor.x -= Math.cos(bearing) * approach;
+    anchor.z -= Math.sin(bearing) * approach;
+    viewport.moveJourney({ ...pose, walking: playing && pose.walking }, anchor, bearing, ceiling, delta);
+    updateJourneyMarker(pose, overhead);
+    const label = $('journey-location');
+    const location = [journeyPathLabels[pose.tier], overhead && 'Under ' + journeyPathLabels[overhead.tier].toLowerCase() + ' deck',
+      pose.moment && 'Pause · ' + pose.moment].filter(Boolean).join(' · ');
+    if (label.textContent !== location) label.textContent = location;
+    label.style.setProperty('--journey-tier', routeColors[pose.tier]);
+    label.toggleAttribute('data-underpass', Boolean(overhead));
+    $('journey-time').value = time;
+    const clock = journeyClock(time) + ' / ' + journeyClock(route.duration);
+    $('journey-time').setAttribute('aria-valuetext', clock);
+    $('journey-clock').textContent = clock;
+  }
+
+  function setJourneyPlaying(playing) {
+    if (!playback?.viewport) return;
+    cancelAnimationFrame(playbackFrame);
+    playback.playing = playing;
+    playback.latest = 0;
+    if (playing && playback.time >= playback.route.duration) playback.time = 0;
+    $('journey-play').textContent = playing ? 'Pause' : playback.time >= playback.route.duration ? 'Replay' : 'Play';
+    showJourneyPose();
+    playbackFrame = playing ? requestAnimationFrame(stepJourneyPlayback) : 0;
+  }
+
+  function stepJourneyPlayback(now) {
+    if (!playback?.playing) return;
+    const delta = playback.latest ? Math.min(.14, (now - playback.latest) / 1000) : 0;
+    playback.latest = now;
+    playback.time = Math.min(playback.route.duration, playback.time + delta * Number($('journey-speed').value));
+    if (playback.time >= playback.route.duration) setJourneyPlaying(false);
+    else {
+      showJourneyPose(delta);
+      playbackFrame = requestAnimationFrame(stepJourneyPlayback);
+    }
+  }
 
   function updateJourneys() {
     if (!journeysActive()) return;
@@ -2498,6 +2617,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const focus = activeJourneyArea();
     $('journey-presentation').hidden = !active || !focus;
     if (!active || !focus) {
+      if (playback) endJourneyPlayback();
       $('journey-focus-name').textContent = '';
       $('journey-diagram-legend').replaceChildren();
       $('journey-moments').replaceChildren();
@@ -2515,6 +2635,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     };
     $('journey-focus-name').textContent = focus.name;
     $('journey-diagram-legend').replaceChildren(...journeyLegend(routes, person).map(legendItem));
+    $('journey-follow').disabled = !route;
+    if (playback && route) {
+      if (playback.route !== route || playback.person !== person) void startJourneyPlayback(playback.playing);
+      return;
+    }
+    if (playback) endJourneyPlayback();
     const frames = journeyFrames.get(route);
     const containers = (route?.moments ?? []).map((moment, i) => {
       const button = document.createElement('button'), image = document.createElement('span'), caption = document.createElement('span');
@@ -2832,6 +2958,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     base.querySelector('[data-layer="guide"]').setAttribute('opacity', '.55');
     base.querySelector('[data-layer="underpasses"]').setAttribute('opacity', '.42');
     map.append(base, areaCirculation(focus, shownJourneys(), state.journeys.person, activeJourneyPause, plan.trace));
+    if (focus && playback?.viewport) {
+      map.append(playback.marker);
+      const pose = journeyPose(playback.route, playback.time);
+      updateJourneyMarker(pose, plan.decksAbove(pose.x, pose.y, pose.z).length);
+    }
     drawJourneyDraft(journeyDraft);
   }
 
@@ -2849,6 +2980,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('journey-circle').setAttribute('aria-pressed', String(enabled));
     $('journey-label-area').hidden = !draft;
     map.toggleAttribute('data-journey-circle', enabled);
+    if (enabled && playback) {
+      endJourneyPlayback();
+      updateJourneyPresentation();
+    }
     updateJourneyFocusControls();
     if (journeysActive()) drawJourneys();
     instruction();
@@ -2881,6 +3016,26 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     draw();
     stash();
   });
+  $('journey-follow').addEventListener('click', () => {
+    if (playback) {
+      endJourneyPlayback();
+      updateJourneyPresentation();
+    } else void startJourneyPlayback();
+  });
+  $('journey-play').addEventListener('click', () => setJourneyPlaying(!playback?.playing));
+  $('journey-restart').addEventListener('click', () => {
+    if (playback?.viewport) {
+      playback.time = 0;
+      setJourneyPlaying(playback.playing);
+    }
+  });
+  $('journey-time').addEventListener('input', event => {
+    if (playback?.viewport) {
+      playback.time = Number(event.target.value);
+      setJourneyPlaying(false);
+    }
+  });
+  document.addEventListener('visibilitychange', () => { if (playback) playback.latest = 0; });
   $('journey-board').addEventListener('click', async () => {
     const person = state.journeys.person, area = activeJourneyArea(), routes = shownJourneys();
     if (!area || !routes.length || drawingJourneyArea()) return;
@@ -3283,15 +3438,15 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           { rings: park.cell.rings, color: parkPalette.grass },
           ...park.finishes.filter(item => item.kind !== 'step').map(({ rings, kind }) => ({ rings, color: parkPalette[kind] })),
         ]);
-        groundPaint.paint(showTerrain, parcels, planting, [...parcelGrades.values()].map(grade => grade.surface)
-          .concat(parks.flatMap(park => park.steps)));
+        groundPaint.paint(showTerrain, parcels, planting, [...parcelGrades.values()].map(grade => grade.surface));
         groundPaintKey = key;
       }
       for (const object of terrainObjects) materials[object.path] = object.parts.map(() => ({
         color: '#ffffff', map: groundPaint.map, alphaTest: .5,
       }));
     }
-    const paving = shownDecks.concat(studyPaths.flatMap(({ strip }) => strip ? [{ ...strip, triangles:strip.indices }] : []));
+    const stairs = parkStairCuts(parks);
+    const paving = shownDecks.concat(studyPaths.flatMap(({ strip }) => strip ? [{ ...strip, triangles: strip.indices }] : []), stairs.layers);
     const replaceTerrain = paving.length && (showTerrain || showCells || parks.length);
     const trimGround = replaceTerrain ? groundBelowDecks(paving) : null;
     view3D.apply({
@@ -3315,7 +3470,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       return mesh;
     }
     if (replaceTerrain) for (const object of terrainObjects) {
-      const key = shownDecks.map(layer => layer.tier).join('/') + (studyPaths.length ? '/'+groundNetworkKey : '');
+      const key = shownDecks.map(layer => layer.tier).join('/') + (studyPaths.length ? '/' + groundNetworkKey : '') + stairs.key;
       const { walls, ...surface } = groundMeshForDecks(object,key,trimGround);
       const mesh = addSurface({ ...surface, renderRole: 'terrain' }, '#ffffff', true, groundPaint.map);
       if (mesh) {
@@ -3330,7 +3485,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       yield;
     }
     if (showTerrain && groundBacking) {
-      const infill = studyPaths.length && trimGround ? trimGround(groundBacking.positions,groundBacking.indices,false) : groundBacking;
+      const infill = (studyPaths.length || stairs.layers.length) && trimGround ? trimGround(groundBacking.positions, groundBacking.indices, false) : groundBacking;
       const mesh = addSurface({ ...infill, renderRole:'terrain' },terrainColor,true);
       if (mesh) {
         mesh.name = 'Ground below the site terrain';
@@ -3933,7 +4088,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           if ($('saved-views').open && cameraEditor.open) syncCameraEditor(camera);
           saveWorkspace();
         },
-        onContextLost() { if (view === '3d') show3DUnavailable(); },
+        onContextLost() {
+          if (playback) {
+            endJourneyPlayback();
+            updateJourneyPresentation();
+          } else if (view === '3d') show3DUnavailable();
+        },
         onMiss() { if (!presentation.open && (tool === 'parcels' || tool === 'sun') && selected) selectCell(''); },
       });
     }
@@ -4070,12 +4230,15 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       addMesh(positions, geometry.index.array, group);
       geometry.dispose();
     }
-    const trimGround = spec.layers.terrain && spec.layers.network && decks.length ? groundBelowDecks(decks) : null;
+    const parks = spec.layers.study && !spec.physical ? [...displayedParks.values()] : [];
+    const stairs = parkStairCuts(parks), paths = spec.layers.network ? decks : [];
+    const paving = paths.concat(stairs.layers);
+    const trimGround = paving.length ? groundBelowDecks(paving) : null;
     for (const object of model.objects) {
       const group = ({river:'terrain',terrain:'terrain',context:'context'})[object.group];
       if (!group || !spec.layers[group]) continue;
       if (trimGround && object.group === 'terrain') {
-        const {positions,indices,walls} = groundMeshForDecks(object,decks.map(layer=>layer.tier).join('/'),trimGround);
+        const { positions, indices, walls } = groundMeshForDecks(object, paths.map(layer => layer.tier).join('/') + stairs.key, trimGround);
         addMesh(positions,indices,group);
         addMesh(walls.positions, walls.indices, group);
       } else addMesh(object.positions, object.parts.flatMap(part => part.triangles), group);
@@ -4131,9 +4294,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         }
       }
       for (const item of spans) if (!item.error) solid(item, 'study');
-      for (const park of spec.physical ? [] : displayedParks.values()) {
-        if (!spec.layers.terrain) addMesh(park.surface.positions, park.surface.indices, 'study');
-        for (const part of [...park.structures, ...park.steps]) addMesh(part.positions, part.indices, 'study');
+      for (const park of parks) {
+        const land = spec.layers.terrain ? [] : [park.surface];
+        for (const part of [...land, ...park.structures, ...park.steps]) {
+          const cut = trimGround && (part === park.surface || part.kind === 'parkGround')
+            ? trimGround(part.positions, part.indices, part === park.surface) : part;
+          addMesh(cut.positions, cut.indices, 'study');
+          if (cut.walls?.indices.length) addMesh(cut.walls.positions, cut.walls.indices, 'study');
+        }
         for (const finish of park.finishes) if (finish.kind === 'paving' || finish.kind === 'court' || finish.kind === 'planting') {
           for (const ring of finish.rings) trace(ring, 'study', (x, z) => park.elevation(x, z) + .04);
         }
