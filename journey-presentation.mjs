@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { inJourneyArea, journeyPeople } from './journeys.mjs';
+import { inJourneyArea, journeyPathLabels, journeyPeople } from './journeys.mjs';
 import { organicLoop } from './park-landscape.mjs';
 import { familyJourneyScene, journeyFigure, olderJourneyScene, visitorJourneyScene } from './people.mjs';
 
@@ -22,7 +22,55 @@ export function focusPlanBounds(ring) {
   return [x - radius, z - radius, 2 * radius, 2 * radius];
 }
 
-export function areaCirculation(area, routes, selected, highlight) {
+const routeColors = { high: '#303c9c', moderate: '#596ee0', low: '#359bd8' };
+const mappedRoutes = new WeakMap();
+
+export function journeyLegend(routes, selected) {
+  return [
+    ...Object.entries(journeyPathLabels).map(([tier, label]) => ({ label, color: routeColors[tier], type: 'tier' })),
+    { label: 'Under another network', color: '#303c9c', type: 'under' },
+    ...routes.filter(([id]) => id !== selected).map(([id]) => ({ ...journeyPeople[id], type: 'comparison' })),
+    ...(routes.length ? [{ label: 'Pause area', color: journeyPeople[selected].color, type: 'pause' }] : []),
+  ];
+}
+
+function routeArtwork(route, trace) {
+  const cached = mappedRoutes.get(route);
+  if (cached && cached.trace === trace) return cached.paths;
+  const paths = new Map();
+  let tier, line;
+  const project = ({ x, y, z }) => [x, y, z];
+  function append(kind, a, b) {
+    if (kind !== tier) {
+      finish();
+      tier = kind;
+      line = [a];
+    }
+    line.push(b);
+  }
+  function finish() {
+    if (!line) return;
+    if (!paths.has(tier)) paths.set(tier, { visible: '', hidden: '' });
+    const part = paths.get(tier), segment = trace(line);
+    part.visible += segment.visible;
+    part.hidden += segment.hidden;
+  }
+  for (let i = 1; i < route.points.length; i++) {
+    const a = route.points[i - 1], b = route.points[i];
+    const from = project(a), to = project(b);
+    if (a.tier === b.tier) append(a.tier, from, to);
+    else {
+      const transition = from.map((value, axis) => (value + to[axis]) / 2);
+      append(a.tier, from, transition);
+      append(b.tier, transition, to);
+    }
+  }
+  finish();
+  mappedRoutes.set(route, { trace, paths });
+  return paths;
+}
+
+export function areaCirculation(area, routes, selected, highlight, trace) {
   const layer = svg('g', { 'data-layer': 'journeys', 'pointer-events': 'none' });
   if (!area) return layer;
   const shape = outline(area.ring), clip = svg('clipPath', { id: 'journey-focus-clip' });
@@ -51,14 +99,28 @@ export function areaCirculation(area, routes, selected, highlight) {
       'data-journey-stop': id, 'data-stop-index': index,
     }));
   }
-  const widths = { family: 10, elder: 7, solo: 4 };
-  function addLine(points, stroke, width, attributes = {}) {
-    lines.append(svg('polyline', { points, fill: 'none', stroke, 'stroke-width': width,
+  function addLine(d, stroke, width, attributes = {}) {
+    lines.append(svg('path', { d, fill: 'none', stroke, 'stroke-width': width,
       'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke', ...attributes }));
   }
-  for (const [id, route] of routes) addLine(outline(route.points), '#fff', (routes.length === 1 ? 6 : widths[id]) + 1.7);
-  for (const [id, route] of routes) addLine(outline(route.points), journeyPeople[id].color, routes.length === 1 ? 6 : widths[id],
-    { 'data-journey-focus-route': id });
+  const activeLast = routes.toSorted(([a], [b]) => Number(a === selected) - Number(b === selected));
+  for (const [id, route] of activeLast) {
+    const active = id === selected, paths = routeArtwork(route, trace);
+    for (const [kind, { hidden }] of paths) {
+      if (!hidden) continue;
+      const color = active ? routeColors[kind] : journeyPeople[id].color;
+      const width = active ? 4 : 2.1;
+      const dash = { 'stroke-dasharray': '6 4', 'stroke-linecap': 'butt' };
+      addLine(hidden, '#fff', width + 1.6, dash);
+      addLine(hidden, color, width, { ...dash, 'data-journey-focus-route': id, 'data-journey-tier': kind, 'data-journey-underpass': '' });
+    }
+    for (const { visible } of paths.values()) if (visible) addLine(visible, '#fff', active ? 8 : 4.1);
+    for (const [kind, { visible }] of paths) {
+      if (!visible) continue;
+      addLine(visible, active ? routeColors[kind] : journeyPeople[id].color, active ? 6 : 2.6,
+        { 'data-journey-focus-route': id, 'data-journey-tier': kind });
+    }
+  }
   for (const [id, route] of routes) if (id === selected) {
     for (const [i, moment] of route.moments.entries()) {
       const { x, z } = moment.point;
@@ -176,21 +238,7 @@ function stagedPerspective(moment, person, environment, width, height) {
   return { camera, subject, architecture: { staging, target, storyboard: person !== 'elder' } };
 }
 
-const olderResidentArtwork = {
-  newspaper: 'journey-elder-newspaper.webp',
-  'duck-pond': 'journey-elder-pond.webp',
-  'garden-walk': 'journey-elder-garden.webp',
-};
-
 export async function perspectiveMoment(prepareViewport, moment, person, environment, width = 1280, height = 720) {
-  const artwork = person === 'elder' && olderResidentArtwork[moment.staging];
-  if (artwork) {
-    const image = new Image();
-    image.alt = moment.activity;
-    image.src = new URL('./data/' + artwork + '?v=widescreen', import.meta.url).href;
-    const ready = await image.decode().then(() => true, () => false);
-    if (ready) return image;
-  }
   const viewport = await prepareViewport();
   if (!viewport) throw new Error('The 3D viewport is unavailable.');
   if (Object.hasOwn(compositions, moment.staging)) {
@@ -264,16 +312,27 @@ export async function journeyBoard(plan, area, person, routes, frames) {
   ctx.strokeStyle = '#bbb1c0'; ctx.lineWidth = 1.7; ctx.stroke();
 
   ctx.font = '600 19px system-ui';
-  let x = left;
-  for (const [id] of routes) {
-    const { color, label } = journeyPeople[id];
-    ctx.fillStyle = color; ctx.fillRect(x, 1026, 29, 5);
-    ctx.fillStyle = '#30252c'; ctx.fillText(label, x + 38, 1036);
-    x += ctx.measureText(label).width + 73;
+  let x = left, rowY = 1020;
+  for (const { color, label, type } of journeyLegend(routes, person)) {
+    const width = ctx.measureText(label).width + 58;
+    if (x + width > 970) { x = left; rowY += 29; }
+    ctx.save();
+    ctx.fillStyle = ctx.strokeStyle = color;
+    ctx.beginPath();
+    if (type === 'pause') {
+      ctx.globalAlpha = .25;
+      ctx.ellipse(x + 14, rowY, 14, 8, 0, 0, 2 * Math.PI);
+      ctx.fill();
+    } else {
+      ctx.lineWidth = type === 'comparison' ? 3 : 5;
+      if (type === 'under') ctx.setLineDash([6, 4]);
+      ctx.moveTo(x, rowY); ctx.lineTo(x + 29, rowY);
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.fillStyle = '#30252c'; ctx.fillText(label, x + 38, rowY + 6);
+    x += width;
   }
-  ctx.globalAlpha = .25; ctx.fillStyle = profile.color;
-  ctx.beginPath(); ctx.ellipse(x + 14, 1029, 14, 8, 0, 0, 2 * Math.PI); ctx.fill();
-  ctx.globalAlpha = 1; ctx.fillStyle = '#30252c'; ctx.fillText('Pause area', x + 36, 1036);
   if (!frames.length) return canvas;
 
   ctx.strokeStyle = '#e5dfe5'; ctx.lineWidth = 1;

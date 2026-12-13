@@ -1,24 +1,24 @@
 export const journeyPeople = {
   family: { label: 'Family outing', convergence: 'Moderate convergence', color: '#c66a39',
     description: 'Two parents stroll with two children, one walking and one in a stroller. A dropped toy briefly interrupts the walk before they spend time at a playground.',
-    preference: 'Secondary and tertiary paths', speed: .88, slopeCost: 9, tiers: { high: 2.5, moderate: .98, low: .8 },
+    preference: 'Moderate- and low-convergence paths', speed: .88, slopeCost: 9, tiers: { high: 2.5, moderate: .98, low: .8 },
     moments: [
       { at: .19, seconds: 0, staging: 'stroll', activity: 'A family stroll', description: 'Two parents walk with one child and push the other in a stroller.' },
       { at: .48, seconds: 25, staging: 'retrieve', activity: 'The dropped toy', description: 'The family doubles back to retrieve the stroller child’s toy.' },
       { at: .77, seconds: 60, staging: 'playground', activity: 'At the playground', description: 'The older child plays while both parents stay nearby.' },
     ] },
-  elder: { label: 'Older resident', color: '#318c78',
+  elder: { label: 'Older resident', convergence: 'Low convergence', color: '#318c78',
     description: 'An older resident takes a familiar outing at a relaxed pace. He reads the newspaper, feeds ducks by a pond, and walks through a landscaped greenspace.',
-    preference: 'Ground-level tertiary and secondary paths', speed: .69, slopeCost: 20, groundCost: 1.1,
+    preference: 'Ground-level paths with low or moderate convergence', speed: .69, slopeCost: 20, groundCost: 1.1,
     tiers: { high: 3.25, moderate: 1.05, low: .76 },
     moments: [
       { at: .19, seconds: 35, staging: 'newspaper', activity: 'Reading the newspaper', description: 'He pauses on a bench to read the newspaper.' },
       { at: .52, seconds: 55, staging: 'duck-pond', activity: 'Feeding ducks by the pond', description: 'Sitting by the water, he offers food to the ducks.' },
       { at: .81, seconds: 0, staging: 'garden-walk', activity: 'A walk through the greenspace', description: 'He follows a curving path between trees and planted beds.' },
     ] },
-  solo: { label: 'Solo visitor', color: '#9063c7',
+  solo: { label: 'Solo visitor', convergence: 'High convergence', color: '#9063c7',
     description: 'A solo visitor asks for directions in a crowd, explores the shops under a lifted podium, and pauses for a selfie by the river.',
-    preference: 'Primary and secondary paths', speed: 1.1, speeds: { high: 1.42, moderate: .95, low: .85 },
+    preference: 'High- and moderate-convergence paths', speed: 1.1, speeds: { high: 1.42, moderate: .95, low: .85 },
     slopeCost: 2.5, tiers: { high: 1.12, moderate: .46, low: 3.4 },
     moments: [
       { at: .20, seconds: 35, staging: 'directions', activity: 'Asking for directions', description: 'In a busy crowd, the visitor opens a map and asks someone which way to go.' },
@@ -27,7 +27,7 @@ export const journeyPeople = {
     ] },
 };
 
-export const journeyPathLabels = { high: 'Primary', moderate: 'Secondary', low: 'Tertiary' };
+export const journeyPathLabels = { high: 'High convergence', moderate: 'Moderate convergence', low: 'Low convergence' };
 
 export function journeySettings(value) {
   const areas = [];

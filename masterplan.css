@@ -68,7 +68,9 @@
 #journey-diagram-legend { display:flex; flex-wrap:wrap; justify-content:center; gap:.4em 1.15em; margin:0; padding:0; list-style:none; font-size:clamp(10px,.92cqw,18px); }
 #journey-diagram-legend li { display:flex; align-items:center; gap:6px; }
 #journey-diagram-legend i { width:18px; height:4px; border-radius:2px; background:var(--route-color); }
-#journey-diagram-legend i.journey-pause-swatch { width:19px; height:12px; border-radius:44% 56% 62% 38%; opacity:.28; }
+#journey-diagram-legend i[data-symbol="under"] { width:21px; border-radius:0; background:repeating-linear-gradient(90deg,var(--route-color) 0 6px,transparent 6px 10px); }
+#journey-diagram-legend i[data-symbol="comparison"] { height:2px; }
+#journey-diagram-legend i[data-symbol="pause"] { width:19px; height:12px; border-radius:44% 56% 62% 38%; opacity:.28; }
 #journey-summary, #journey-path-use { margin:.3em 0 0; color:var(--note-ink); font-size:clamp(10px,.86cqw,16px); }
 #journey-summary:empty { display:none; }
 #journey-presentation { grid-area:imagery; display:grid; grid-template-rows:auto minmax(0,1fr) auto; min-height:0; border-left:1px solid var(--line); padding-left:2.2cqw; gap:.7cqw; }
@@ -82,7 +84,7 @@
 #journey-moments button:hover { background:var(--surface-muted); }
 #journey-moments button[aria-pressed=true] { border-color:var(--route-color); background:var(--surface-muted); }
 .journey-moment-image { grid-column:2; grid-row:1; display:block; width:100%; height:100%; min-height:0; overflow:hidden; background:var(--surface-muted); }
-.journey-moment-image :is(canvas, img) { display:block; width:100%; height:100%; object-fit:contain; background:#fff; }
+.journey-moment-image canvas { display:block; width:100%; height:100%; object-fit:contain; background:#fff; }
 .journey-moment-caption { grid-column:1; grid-row:1; display:grid; align-self:center; gap:.4em; padding:.3em; }
 .journey-moment-caption strong { font-size:clamp(12px,1.32cqw,26px); line-height:1.14; }
 .journey-moment-caption b { display:grid; place-items:center; width:1.76em; height:1.76em; border-radius:50%; color:#fff; background:var(--route-color); font-size:clamp(10px,.9cqw,17px); }

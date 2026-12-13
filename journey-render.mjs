@@ -30,68 +30,6 @@ const finishes = {
 
 const finishEffects = [[], ['network', 'paving'], ['river', 'water', 'poolWater'], ['timber'],
   ['terrain', 'parcels', 'public'], ['context', 'residential', 'commercial', 'amenities', 'amenityLibrary', 'amenityMuseum']];
-const plantingPlane = new THREE.PlaneGeometry(1, 1).translate(0, .5, 0);
-let journeyArtwork;
-
-export function loadJourneyArtwork() {
-  journeyArtwork ??= Promise.all(['sky', 'ash', 'birch', 'meadow'].map(async kind => {
-    const url = new URL('./data/journey-' + kind + '.webp', import.meta.url);
-    const map = await new THREE.TextureLoader().loadAsync(url.href).catch(() => null);
-    if (map) map.colorSpace = THREE.SRGBColorSpace;
-    return [kind, map];
-  })).then(Object.fromEntries);
-  return journeyArtwork;
-}
-
-function paintedPlantings(subject, camera, artwork) {
-  const hidden = [], cards = [], materials = new Map(), plantings = [];
-  subject?.traverse(node => { if (node.userData.journeyPlanting && node.visible) plantings.push(node); });
-  subject?.updateWorldMatrix(true, true);
-  for (const plant of plantings) {
-    const { kind, x, y, z, height, width, depth, seed } = plant.userData.journeyPlanting;
-    const map = artwork?.[kind];
-    if (!map) continue;
-    const parent = plant.parent;
-    const eyes = parent.worldToLocal(camera.position.clone());
-    if (!materials.has(kind)) {
-      const cutout = { map, alphaTest: .36, side: THREE.DoubleSide, allowOverride: false };
-      materials.set(kind, {
-        color: new THREE.MeshLambertMaterial({ ...cutout, color: '#eee9d7', alphaToCoverage: true }),
-        depth: new THREE.MeshDepthMaterial({ ...cutout, depthPacking: THREE.RGBADepthPacking }),
-      });
-    }
-    const material = materials.get(kind);
-    const patch = height === undefined;
-    const pieces = patch ? Math.max(2, Math.min(7, Math.round(width * 4))) : 1;
-    for (let i = 0; i < pieces; i++) {
-      const dx = patch ? (2 * i / (pieces - 1) - 1) * width * .75 : 0;
-      const dz = patch ? depth * .49 * Math.sin(seed + i * 2.4) : 0;
-      const growth = patch ? .29 + .14 * Math.cos(seed + i * 1.9) ** 2 : height;
-      const card = new THREE.Mesh(plantingPlane, material.color);
-      card.position.set(x + dx, y + .01, z + dz);
-      card.rotation.y = Math.atan2(eyes.x - card.position.x, eyes.z - card.position.z);
-      card.scale.set(growth * map.image.width / map.image.height * (seed % 3 ? 1 : -1), growth, 1);
-      card.castShadow = kind !== 'meadow';
-      card.receiveShadow = true;
-      card.customDepthMaterial = material.depth;
-      parent.add(card);
-      cards.push(card);
-    }
-    if (!patch) {
-      plant.visible = false;
-      hidden.push(plant);
-    }
-  }
-  return { cards, dispose() {
-    for (const plant of hidden) plant.visible = true;
-    for (const card of cards) card.removeFromParent();
-    for (const { color, depth } of materials.values()) {
-      color.dispose();
-      depth.dispose();
-    }
-  } };
-}
-
 let skyTexture;
 function studioSky() {
   if (skyTexture) return skyTexture;
@@ -204,7 +142,7 @@ function applyFinishes(scene, materials, restored) {
   });
 }
 
-function depthPreview(renderer, scene, camera, canvas, cards) {
+function depthPreview(renderer, scene, camera, canvas) {
   const width = Math.ceil(canvas.width / 3), height = Math.ceil(canvas.height / 3);
   const map = new THREE.WebGLRenderTarget(width, height);
   const material = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
@@ -215,10 +153,7 @@ function depthPreview(renderer, scene, camera, canvas, cards) {
     renderer.shadowMap.enabled = false;
     renderer.setClearColor('#ffffff', 1);
     renderer.setRenderTarget(map);
-    const original = cards.map(card => card.material);
-    cards.forEach(card => { card.material = card.customDepthMaterial; });
-    try { renderer.render(scene, camera); }
-    finally { cards.forEach((card, index) => { card.material = original[index]; }); }
+    renderer.render(scene, camera);
     renderer.readRenderTargetPixels(map, 0, 0, width, height, pixels);
     return { width, height, pixels };
   } finally {
@@ -227,7 +162,7 @@ function depthPreview(renderer, scene, camera, canvas, cards) {
   }
 }
 
-export function architecturalJourney({ renderer, scene, camera, sun, ambient, outline, width, height, architecture, artwork, subject }) {
+export function architecturalJourney({ renderer, scene, camera, sun, ambient, outline, width, height, architecture }) {
   const canvas = Object.assign(document.createElement('canvas'), { width, height });
   const context = canvas.getContext('2d', { willReadFrequently: true });
   const oldSize = renderer.getSize(new THREE.Vector2());
@@ -257,17 +192,15 @@ export function architecturalJourney({ renderer, scene, camera, sun, ambient, ou
   fill.position.copy(camera.position).add(new THREE.Vector3(0, 4, 0));
   fill.target.position.copy(target);
   const originals = new Map(), materials = new Map();
-  let depth, planting;
+  let depth;
   try {
     if (outline) outline.visible = false;
     sun.visible = ambient.visible = false;
     scene.add(key, key.target, bounce, fill, fill.target);
-    scene.background = artwork?.sky ?? studioSky();
-    scene.environment = studioSky();
+    scene.background = scene.environment = studioSky();
     scene.environmentIntensity = .52;
     scene.fog = new THREE.FogExp2(haze, architecture.staging === 'river-selfie' ? .008 : .013);
     applyFinishes(scene, materials, originals);
-    planting = paintedPlantings(subject, camera, artwork);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.1;
     renderer.shadowMap.enabled = renderer.shadowMap.needsUpdate = true;
@@ -275,9 +208,8 @@ export function architecturalJourney({ renderer, scene, camera, sun, ambient, ou
     renderer.setSize(width, height, false);
     renderer.render(scene, camera);
     context.drawImage(renderer.domElement, 0, 0);
-    depth = depthPreview(renderer, scene, camera, canvas, planting.cards);
+    depth = depthPreview(renderer, scene, camera, canvas);
   } finally {
-    planting?.dispose();
     scene.remove(key, key.target, bounce, fill, fill.target);
     key.shadow.dispose();
     for (const [node, material] of originals) node.material = material;

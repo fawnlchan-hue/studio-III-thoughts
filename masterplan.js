@@ -14,7 +14,7 @@ import { commercialFacadeSurfaces, commercialPodiumSurfaces, podiumGlazingSurfac
   slabPlateMesh, storeySlabMesh } from './tectonics.mjs';
 import { groundBelowDecks, networkPlan, podiumWalkClipper, printableNetworkOutline, thickenDeck } from './network-decks.mjs';
 import { journeyAreaRing, journeyPathLabels, journeyPeople, journeySettings, journeysInArea, mapJourneys, siteRoamingRoutes } from './journeys.mjs';
-import { areaCirculation, focusPlanBounds, journeyBoard, perspectiveMoment, riverViewpoint } from './journey-presentation.mjs';
+import { areaCirculation, focusPlanBounds, journeyBoard, journeyLegend, perspectiveMoment, riverViewpoint } from './journey-presentation.mjs';
 import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
 import { migrateParcelStudy, parcelTargets, previousParcelCells } from './parcel-migration.mjs';
 import { parcelPlacementSvg, physicalDimensions, physicalSettings, physicalStl, prepareMassingLayer, preparePhysicalModel,
@@ -2506,16 +2506,15 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     const person = state.journeys.person, profile = journeyPeople[person], route = journeyRoutes[person];
     const routes = shownJourneys();
-    const legendItem = (label, color, pause = false) => {
+    const legendItem = ({ label, color, type }) => {
       const item = document.createElement('li'), swatch = document.createElement('i');
       swatch.style.setProperty('--route-color', color);
-      if (pause) swatch.className = 'journey-pause-swatch';
+      swatch.dataset.symbol = type;
       item.append(swatch, label);
       return item;
     };
     $('journey-focus-name').textContent = focus.name;
-    $('journey-diagram-legend').replaceChildren(...routes.map(([id]) => legendItem(journeyPeople[id].label, journeyPeople[id].color)));
-    if (routes.length) $('journey-diagram-legend').append(legendItem('Pause area', profile.color, true));
+    $('journey-diagram-legend').replaceChildren(...journeyLegend(routes, person).map(legendItem));
     const frames = journeyFrames.get(route);
     const containers = (route?.moments ?? []).map((moment, i) => {
       const button = document.createElement('button'), image = document.createElement('span'), caption = document.createElement('span');
@@ -2534,7 +2533,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       button.addEventListener('click', () => {
         activeJourneyPause = activeJourneyPause === i ? null : i;
         for (const [index, card] of [...$('journey-moments').children].entries()) card.setAttribute('aria-pressed', String(index === activeJourneyPause));
-        map.querySelector('[data-layer="journeys"]')?.replaceWith(areaCirculation(focus, shownJourneys(), person, activeJourneyPause));
+        map.querySelector('[data-layer="journeys"]')?.replaceWith(areaCirculation(focus, shownJourneys(), person, activeJourneyPause,
+          presentationNetwork(true, false).trace));
       });
       return { button, image };
     });
@@ -2578,7 +2578,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           if (request !== journeyRenderRequest) return;
           image.setAttribute('role', 'img');
           image.setAttribute('data-style', 'architectural-render');
-          if (image instanceof HTMLCanvasElement) image.setAttribute('aria-label', moment.activity + ' in ' + focus.name);
+          image.setAttribute('aria-label', moment.activity + ' in ' + focus.name);
           result.push({ image, moment });
           containers[i].image.append(image);
         }
@@ -2828,8 +2828,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       map.append(defs);
       base.setAttribute('clip-path', 'url(#journey-paper-clip)');
     }
-    appendPlanBase(base);
-    map.append(base, areaCirculation(focus, shownJourneys(), state.journeys.person, activeJourneyPause));
+    const plan = appendPlanBase(base);
+    base.querySelector('[data-layer="guide"]').setAttribute('opacity', '.55');
+    base.querySelector('[data-layer="underpasses"]').setAttribute('opacity', '.42');
+    map.append(base, areaCirculation(focus, shownJourneys(), state.journeys.person, activeJourneyPause, plan.trace));
     drawJourneyDraft(journeyDraft);
   }
 

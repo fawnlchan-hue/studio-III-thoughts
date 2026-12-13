@@ -7,11 +7,13 @@ const cylinder = new THREE.CylinderGeometry(1,1,1,7);
 const wheelShape = new THREE.TorusGeometry(1,.055,6,18);
 const portraitSphere = new THREE.SphereGeometry(1, 22, 16);
 const portraitLimb = new THREE.CylinderGeometry(.88, 1.13, 1, 12);
+const spectacles = new THREE.TorusGeometry(1, .1, 6, 16).rotateY(Math.PI / 2);
 const torsoShape = new THREE.LatheGeometry([[.04,-1],[.74,-.96],[.86,-.65],[.77,-.27],[.87,.22],[.99,.58],
   [.94,.82],[.64,.99],[.03,1]].map(([r,y]) => new THREE.Vector2(r,y)), 20);
 const up=new THREE.Vector3(0,1,0);
 const shirts=['#d17645','#52648a','#dfb554','#8b4b76','#526d64','#398ba4','#d28d89'];
 const skins=['#e4b48c','#a9684f','#ce8d68','#805346','#f2c8a9','#bd8159'];
+const residentPalette = { skin: '#e1b88e', shirt: '#42798a', pants: '#3f414d', hair: '#c8c5b8' };
 const materials=new Map();
 
 function material(color){
@@ -50,6 +52,17 @@ function portraitHead(group, x, y, skin, hair, cap, smiling = false) {
     face([x-.009,y+.113,0], [.116,.045,.103], '#4a4056', 'fabric');
     face([x+.091,y+.073,0], [.101,.011,.089], '#4a4056', 'fabric');
   }
+}
+
+function residentHead(group, x, y) {
+  const { skin, hair } = residentPalette;
+  portraitHead(group, x, y, skin, hair);
+  const frame = '#534d48';
+  for (const side of [-1, 1]) {
+    part(group, spectacles, [x + .087, y + .021, side * .042], [.032, .025, .035], frame);
+    stick(group, [x + .087, y + .023, side * .074], [x - .012, y + .020, side * .091], .004, frame);
+  }
+  stick(group, [x + .090, y + .024, -.014], [x + .090, y + .024, .014], .004, frame);
 }
 
 function wheel(parent,x,y,z,r,color){
@@ -99,7 +112,10 @@ function sculpt(kind,index,arms,portrait = false){
   const group=new THREE.Group(), legs=[];
   const rider = new THREE.Group();
   group.add(rider);
-  const skin=skins[index%skins.length], shirt=kind === 'worker' ? '#4c5368' : shirts[index%shirts.length], pants=index%3===0?'#343246':'#334040';
+  const olderPortrait = kind === 'older' && portrait;
+  const skin = olderPortrait ? residentPalette.skin : skins[index % skins.length];
+  const shirt = olderPortrait ? residentPalette.shirt : kind === 'worker' ? '#4c5368' : shirts[index % shirts.length];
+  const pants = olderPortrait ? residentPalette.pants : index % 3 === 0 ? '#343246' : '#334040';
   const seated=kind==='chair', cycling=kind==='bike'||kind==='ebike', hip=seated?.61:cycling?.86:.92;
   const scooter = kind === 'scooter', board = kind === 'board';
   if (scooter || board) rider.position.y = .15;
@@ -108,7 +124,8 @@ function sculpt(kind,index,arms,portrait = false){
   if (portrait) {
     finished(part(rider, portraitSphere, [0, .938, 0], [.115,.09,.169], pants), 'fabric');
     finished(part(rider, torsoShape, [0, bodyY, 0], [.151,.254,.197], shirt), 'fabric');
-    portraitHead(rider, .031, bodyY + .365, skin, kind === 'older' ? '#b5a99a' : ['#4c372e','#332a2a','#654637'][index % 3], kind === 'visitor');
+    if (olderPortrait) residentHead(rider, .031, bodyY + .365);
+    else portraitHead(rider, .031, bodyY + .365, skin, ['#4c372e','#332a2a','#654637'][index % 3], kind === 'visitor');
   } else {
     part(rider,sphere,[cycling?.15:0,bodyY,0],[.14,.235,.19],shirt).rotation.z=cycling?-.38:0;
     part(rider,sphere,[cycling?.28:.04,bodyY+.31,0],[.115,.125,.11],skin);
@@ -173,7 +190,10 @@ function sculpt(kind,index,arms,portrait = false){
       stick(group,[.56,.13,side*.2],[.98,.46,side*.2],.023,'#667878');
     }
   } else if (kind === 'older') {
-    stick(group,[.09,.86,.26],[.26,.02,.31],.019,'#846c57');
+    const hand = arms?.[1]?.hand ?? [0, bodyY - .34, .26];
+    const [x, y, z] = hand;
+    stick(group, [x + .048, y, z], [x + .16, .008, z + .041], .014, '#846c57');
+    stick(group, [x + .052, y, z], [x - .061, y, z], .019, '#705a48');
   } else if (kind === 'dog') {
     const coat = ['#9e6d40','#8f7965','#5e4953'][index % 3];
     part(group,sphere,[.62,.32,.60],[.32,.17,.14],coat);
@@ -438,7 +458,6 @@ function meadow(group, x, z, width, depth, level, seed) {
   const random = landscapeRandom(seed);
   const count = Math.min(950, Math.ceil(width * depth * 170));
   const blades = finished(new THREE.InstancedMesh(grassBlade, grassShade, count), 'foliage');
-  blades.userData.journeyPlanting = { kind: 'meadow', x, y: level(x, z), z, width, depth, seed };
   blades.castShadow = blades.receiveShadow = true;
   const stem = new THREE.Object3D(), color = new THREE.Color();
   const shades = ['#839460', '#a6ab73', '#a69e65', '#758a60', '#c0a775'];
@@ -458,17 +477,18 @@ function meadow(group, x, z, width, depth, level, seed) {
 
 function gardenTree(group, x, y, z, height, seed) {
   const tree = new THREE.Group();
-  tree.userData.journeyPlanting = { kind: seed % 2 ? 'ash' : 'birch', x, y, z, height, seed };
   group.add(tree);
-  const bark = '#776552';
-  const crown = height * .31;
+  const birch = seed % 2 === 0;
+  const bark = birch ? '#c5b7a7' : '#776552';
+  const crown = height * (birch ? .24 : .33);
   const trunkEnd = [x + .05, y + height * .77, z + .05];
   finished(stick(tree, [x, y, z], trunkEnd, .068 * height / 3.5, bark, portraitLimb), 'timber');
   const branches = [[-.45, .24, .72], [.31, .32, .80], [.43, -.16, .84], [.07, -.46, .78], [0, .02, .98]];
   const leaves = finished(new THREE.InstancedMesh(leafCluster, material('#91a17d'), branches.length * 29), 'foliage');
   leaves.castShadow = leaves.receiveShadow = true;
   const matrix = new THREE.Object3D(), color = new THREE.Color();
-  const greens = ['#b4b895','#819b71','#91a874','#c1b47e','#789572'];
+  const greens = birch ? ['#bac58f', '#a1b479', '#889c68', '#b6b777', '#90a668']
+    : ['#b4b895','#819b71','#91a874','#c1b47e','#789572'];
   const random = landscapeRandom(seed);
   let i = 0;
   for (const [dx, dz, top] of branches) {
@@ -479,7 +499,7 @@ function gardenTree(group, x, y, z, height, seed) {
       const size = (.085 + .18 * random()) * crown;
       matrix.position.set(tip[0] + Math.cos(turn) * radius, tip[1] + (random() - .46) * crown * .78, tip[2] + Math.sin(turn) * radius);
       matrix.rotation.set(turn * .3, turn, random());
-      matrix.scale.set(size * 1.22, size * .64, size);
+      matrix.scale.set(size * 1.22, size * (birch ? .86 : .64), size);
       matrix.updateMatrix();
       leaves.setMatrixAt(i, matrix.matrix);
       leaves.setColorAt(i++, color.set(greens[Math.floor(random() * greens.length)]));
@@ -518,9 +538,9 @@ function paperInHand(group) {
 }
 
 function sittingResident(group, reading) {
-  const shirt = '#42798a', pants = '#3f414d', skin = '#e1b88e';
-  part(group, sphere, [0, .80, 0], [.145, .243, .19], shirt).rotation.z = -.11;
-  portraitHead(group, .066, 1.145, skin, '#c8c5b8');
+  const { shirt, pants, skin } = residentPalette;
+  finished(part(group, torsoShape, [0, .80, 0], [.145, .243, .19], shirt), 'fabric').rotation.z = -.11;
+  residentHead(group, .066, 1.145);
   for (const side of [-1, 1]) {
     const z = side * .105;
     stick(group, [0, .49, z], [.39, .46, z], .063, pants);
@@ -561,6 +581,15 @@ function duckPond(group) {
   meadow(group, 1.95, -2.12, 1.53, .35, () => 0, 478);
   meadow(group, 4.34, .81, .38, .59, () => 0, 234);
   gardenTree(group, -1.18, 0, -1.60, 3.62, 95);
+  for (let i = 0; i < 14; i++) {
+    const angle = i * .19 + 2.5;
+    const size = .074 + (i % 4) * .021;
+    const rock = part(group, leafCluster, [2.08 + Math.cos(angle) * 2.61, .081, -.35 + Math.sin(angle) * 1.66],
+      [size * 1.7, size * .62, size], ['#a69884', '#999181', '#c4b29a'][i % 3]);
+    rock.rotation.y = angle * 1.5;
+  }
+  for (const [x, z, radius] of [[.44,-1.14,.17],[.70,-1.22,.11],[3.68,.61,.13],[3.94,.53,.20],[4.18,.39,.11]])
+    finished(part(group, roundPad, [x, .091, z], [radius, .008, radius * .81], '#688b59'), 'foliage');
   for (const [x, y, z] of [[.10,.61,.88],[.33,.54,.78],[.55,.43,.67],[.80,.29,.54],[1.05,.15,.43],[1.20,.10,.44]]) {
     part(group, sphere, [x, y, z], [.022, .018, .02], '#ebc387');
   }
@@ -596,8 +625,7 @@ function landscapedWalk(group) {
   for (const side of [-1, 1]) for (let i = 0; i < 16; i++) {
     const x = -4.1 + i * .50, z = gardenBend(x) + side * (1.19 + .17 * Math.cos(i * 1.8));
     const size = .15 + .10 * (i % 3) / 2;
-    const shrub = finished(part(group, leafCluster, [x, .10, z], [.22 + size * .49, size, .24], ['#72936f','#a1ad6e','#567d61'][i % 3]), 'foliage');
-    shrub.userData.journeyPlanting = { kind: 'meadow', x, y: .055, z, height: 1.9 * size, seed: i };
+    finished(part(group, leafCluster, [x, .10, z], [.22 + size * .49, size, .24], ['#72936f','#a1ad6e','#567d61'][i % 3]), 'foliage');
   }
   for (const side of [-1, 1]) for (const x of [-3.3, -.9, 1.5, 3.55]) {
     meadow(group, x, gardenBend(x) + side * 1.43, .74, .30, () => .065, Math.floor(100 * (x + 8) + side));
@@ -611,10 +639,13 @@ export function olderJourneyScene(staging, fieldScale = 1) {
     landscapedWalk(planting);
     planting.scale.set(fieldScale, 1, fieldScale);
     group.add(planting);
-    const resident = sculpt('older', 5, undefined, true);
+    const resident = sculpt('older', 5, {
+      '-1': { elbow: [-.06, 1.03, -.21], hand: [-.16, .86, -.23] },
+      '1': { elbow: [.12, 1.02, .22], hand: [.23, .86, .25] },
+    }, true);
     resident.group.position.set(-.40 * fieldScale, .057, gardenBend(-.40) * fieldScale);
     resident.group.rotation.y = -.20;
-    resident.legs.forEach((leg, i) => { leg.rotation.z = i ? .13 : -.13; });
+    resident.legs[0].rotation.z = -.23;
     group.add(resident.group);
   } else {
     const seat = new THREE.Group();
@@ -623,6 +654,7 @@ export function olderJourneyScene(staging, fieldScale = 1) {
     sittingResident(seat, staging === 'newspaper');
     group.add(seat);
     if (staging === 'newspaper') {
+      finished(part(group, roundPad, [-.61, .013, .12], [1.21, .045, .93], '#bcb39e'), 'paving');
       gardenTree(group, -1.55, 0, -1.22, 3.4, 78);
       meadow(group, -1.70, -.93, 1.10, .63, () => 0, 362);
       meadow(group, .42, -.80, .57, .33, () => 0, 366);

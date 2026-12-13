@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mega Fawna's Studio III | West Village</title>
-<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=parcel-program-colours"><link rel="stylesheet" href="./brand.css?v=white-blue">
+<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=journey-networks"><link rel="stylesheet" href="./brand.css?v=white-blue">
 </head>
 <body>
 <header class="masthead">
@@ -65,7 +65,7 @@
       </header>
       <div id="journey-map-slot"></div>
       <div id="journey-diagram-bar" aria-label="Circulation diagram">
-        <ul id="journey-diagram-legend" aria-label="Route colours and pause areas"></ul>
+        <ul id="journey-diagram-legend" aria-label="Network tiers, underpasses and pause areas"></ul>
         <p id="journey-summary" role="status"></p>
         <p id="journey-path-use" hidden></p>
       </div>
@@ -454,7 +454,7 @@
     const revision = Date.now().toString(36);
     const fresh = path => path + '?studio=' + revision;
     const modules = [
-      'amenities', 'appearance', 'building-obj', 'cell-massing', 'drawing-sheets', 'fauna', 'journey-presentation', 'journey-render', 'massing-smooth', 'model-view', 'network-decks',
+      'amenities', 'appearance', 'building-obj', 'cell-massing', 'drawing-sheets', 'fauna', 'journey-presentation', 'journey-render', 'journeys', 'massing-smooth', 'model-view', 'network-decks',
       'parcel-migration', 'park-landscape', 'parks', 'people', 'physical-model', 'plan-core', 'print-kit', 'print-solids', 'quick-render', 'site-grading', 'solar-study', 'tectonics'
     ];
     const imports = { three: './vendor/three.module.js' };
