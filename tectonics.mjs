@@ -181,6 +181,121 @@ export function slabPlateMesh(plates) {
   return mesh;
 }
 
+export function* atriumSurfaces({ program, floor, ceiling, room, posts, enclosure }) {
+  const finishes = new Map();
+  const { at, width, depth } = room;
+  const halfWidth = width / 2, halfDepth = depth / 2;
+  const stone = '#ddd9cf', metal = '#647c80', timber = '#b08967';
+
+  function solid(color, outline, bottom, top, renderRole = 'detail', holes = []) {
+    if (!finishes.has(color)) finishes.set(color, { positions: [], indices: [], renderRole, keepStudyColor: true });
+    const rings = [outline, ...holes].map(ring => ring.map(([x, z]) => ({ X: x * 1000, Y: z * 1000 })));
+    if (!Clipper.Clipper.Orientation(rings[0])) rings[0].reverse();
+    for (const ring of rings.slice(1)) if (Clipper.Clipper.Orientation(ring)) ring.reverse();
+    addSlabPlate(finishes.get(color), rings, floor + bottom, floor + top);
+  }
+  function box(color, x, z, w, d, bottom, top) {
+    solid(color, rectangle(x, z, w, d), bottom, top);
+  }
+  function rectangle(x, z, w, d) {
+    return [at(x - w / 2, z - d / 2), at(x + w / 2, z - d / 2),
+      at(x + w / 2, z + d / 2), at(x - w / 2, z + d / 2)];
+  }
+  const ellipse = (point, x, z, w, d, turn = 0, lobed = false) => Array.from({ length: 12 }, (_, i) => {
+    const a = 2 * Math.PI * i / 12;
+    const taper = lobed ? 1 + .12 * Math.sin(3 * a + .8) : 1;
+    const u = w / 2 * Math.cos(a) * taper, v = d / 2 * Math.sin(a) * taper;
+    return point(x + u * Math.cos(turn) - v * Math.sin(turn), z + u * Math.sin(turn) + v * Math.cos(turn));
+  });
+  function rail(a, b, w, bottom, top) {
+    const length = Math.hypot(b.x - a.x, b.z - a.z);
+    if (length < .025) return;
+    const dx = (b.z - a.z) * w / (2 * length), dz = (a.x - b.x) * w / (2 * length);
+    solid(metal, [[a.x - dx, a.z - dz], [b.x - dx, b.z - dz], [b.x + dx, b.z + dz], [a.x + dx, a.z + dz]], bottom, top);
+  }
+  const clear = ceiling - floor;
+  const outdoor = program === 'garden';
+  const panes = [];
+  for (const ring of enclosure) for (const [i, first] of ring.entries()) {
+    const last = ring[(i + 1) % ring.length];
+    const a = { x: first.X / 1000, z: first.Y / 1000 }, b = { x: last.X / 1000, z: last.Y / 1000 };
+    const length = Math.hypot(b.x - a.x, b.z - a.z);
+    if (length < .001) continue;
+    panes.push({ a, b, floor, top: outdoor ? floor + 1.1 : ceiling });
+    if (outdoor) rail(a, b, .062, 1.04, 1.1);
+    const bays = Math.max(1, Math.ceil(length / (outdoor ? 2.5 : 3.5)));
+    if (length < .45) continue;
+    for (let j = 0; j < bays; j++) {
+      const t = (j + .5) / bays;
+      const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
+      const w = .038;
+      solid(metal, [[x-w,z-w],[x+w,z-w],[x+w,z+w],[x-w,z+w]], 0, outdoor ? 1.06 : clear);
+    }
+  }
+  for (const post of posts) solid('#f1eee6', ellipse((x,z) => [x,z], post.x, post.z, 2 * post.cap, 2 * post.cap),
+    post.y - floor, post.top - floor);
+
+  function bench(x, z, w) {
+    box(metal, x - w * .38, z, .12, .44, .045, .43);
+    box(metal, x + w * .38, z, .12, .44, .045, .43);
+    box(timber, x, z, w, .52, .42, .5);
+  }
+  function basin(x, z, w, d, color, turn = 0) {
+    const rim = ellipse(at, x, z, w, d, turn);
+    const water = ellipse(at, x, z, w - .34, d - .34, turn);
+    solid(stone, rim, .025, .42, 'detail', [water]);
+    solid(color, water, .045, .26, 'poolWater');
+  }
+  if (outdoor) {
+    for (const [x, z, size, turn] of [[-width * .27, depth * .08, 1, .38], [width * .25, -depth * .25, .83, -.31]]) {
+      const w = Math.min(4.6, width * .36) * size, d = Math.min(3.4, depth * .33) * size;
+      solid(stone, ellipse(at, x, z, w, d, turn, true), .015, .33);
+      solid('#7a925d', ellipse(at, x, z, w * .87, d * .84, turn, true), .33, .38, 'planting');
+      for (const [u, v, h] of [[-.18, .09, .91], [.11, -.17, .67], [.23, .13, .76]]) {
+        const crown = Math.min(w, d) * .47;
+        solid('#536c49', ellipse(at, x + w * u, z + d * v, crown, crown * .83), .36, h, 'planting');
+      }
+    }
+    bench(-width * .22, -depth * .3, 1.75);
+    const x = width * .22, z = depth * .17;
+    solid(metal, ellipse(at, x, z, .12, .12), .04, .76);
+    solid(timber, ellipse(at, x, z, .91, .91), .73, .81);
+    bench(x, z - .83, 1.38);
+    bench(x, z + .83, 1.38);
+  } else if (program === 'pool') {
+    const length = Math.min(18, width - 1.8), waterWidth = Math.min(6.4, depth * .42);
+    const z = -depth * .18;
+    box('#c4d5d7', 0, -.55, width - .35, depth - 1.45, .015, .06);
+    const water = rectangle(0, z, length, waterWidth);
+    solid(stone, rectangle(0, z, length + .36, waterWidth + .36), .06, .39, 'detail', [water]);
+    solid('#4a9cae', water, .08, .235, 'poolWater');
+    for (const side of [-1, 1]) {
+      solid('#bde6e8', rectangle(0, z + side * waterWidth * .21, length * .87, .055), .235, .243, 'poolLane');
+      bench(side * width * .25, depth * .22, 1.55);
+    }
+  } else if (program === 'spa') {
+    box('#b69477', 0, -.55, width - .65, depth - 1.5, .015, .06);
+    basin(-width * .24, -depth * .18, Math.min(3.6, width * .37), Math.min(3, depth * .42), '#649da2', .12);
+    basin(width * .24, -depth * .13, Math.min(3.2, width * .32), Math.min(2.6, depth * .37), '#8cb7b9', -.26);
+    bench(-width * .27, depth * .24, 1.74);
+    bench(width * .27, depth * .24, 1.74);
+  } else {
+    box('#b9a68f', 0, -.55, width - .5, depth - 1.45, .015, .055);
+    const stations = Math.min(5, Math.floor(width / 1.65));
+    for (let i = 0; i < stations; i++) {
+      const x = (i + .5) * (width - 1.2) / stations - halfWidth + .6;
+      const z = -halfDepth + 1.35;
+      box(metal, x, z, .85, 1.77, .055, .22);
+      box('#394e55', x, z, .65, 1.38, .22, .245);
+      for (const side of [-1, 1]) box(metal, x + side * .34, z - .54, .06, .08, .18, 1.13);
+      box(metal, x, z - .54, .76, .24, 1.09, 1.2);
+    }
+    for (const side of [-1, 1]) box('#769397', side * width * .23, depth * .11, .82, 1.75, .06, .1);
+  }
+  yield* finishes;
+  yield ['#afcbd2', { ...podiumGlazingSurface(panes), opacity: outdoor ? .16 : .26, renderRole: 'glazing', keepStudyColor: true }];
+}
+
 export function storeySlabMesh(form, includePlates = true, separateDetails = false) {
   const plates = storeySlabPlates(form);
   const mesh = slabPlateMesh(includePlates ? plates : []);
@@ -282,6 +397,8 @@ function storeySlabJoins(form, { storey, depth }, slabPlates, separateDetails) {
         if (plates.has(floor)) rims.set(floor, slabEdgeDistance(plates.get(floor), facade));
       }
       for (let floor = fromFloor; floor <= toFloor; floor++) {
+        if (form.atrium && floor * storey + form.y > form.atrium.floor + .02 &&
+          (floor - 1) * storey + form.y < form.atrium.upperFloor - .02) continue;
         const lowerRim = rims.get(floor - 1), upperRim = rims.get(floor);
         if (!lowerRim || !upperRim) continue;
         const lowerArms = arm(floor - 1), upperArms = arm(floor);

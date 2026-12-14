@@ -2446,6 +2446,125 @@ function slabFootprint(source, polygon, slabs, balconies, minimumWidth) {
 
 const shapePaths = ({ polygon, holes }) => [polygon, ...holes].map(toPath);
 
+const skyPrograms = ['garden', 'pool', 'spa', 'gym'];
+
+function atriumRoom(shape, deck) {
+  const basis = axes(deck[0], shape, 0);
+  const usable = offset(deck, -.9, .1);
+  if (!usable.length) return;
+  const [u0, u1, v0, v1] = localBounds(usable, basis);
+  const span = u1 - u0, depth = v1 - v0;
+  const sizes = [.94, .78, .62, .46].flatMap(u => [.94, .78, .62, .46].map(v => [span * u, depth * v]))
+    .filter(([w, d]) => Math.min(w, d) >= 5.8 && w * d >= 43)
+    .sort((a, b) => b[0] * b[1] - a[0] * a[1]);
+  for (const [width, length] of sizes) {
+    for (const [u, v] of [[.5, .5], [.33, .5], [.67, .5], [.5, .33], [.5, .67], [.33, .33], [.67, .67], [.33, .67], [.67, .33]]) {
+      const x = u0 + width / 2 + (span - width) * u;
+      const z = v0 + length / 2 + (depth - length) * v;
+      const at = (a, b) => basis.world(x + a, z + b);
+      const room = solidPath(path([at(-width / 2, -length / 2), at(width / 2, -length / 2), at(width / 2, length / 2), at(-width / 2, length / 2)]));
+      if (areaOf(difference([room], usable).flatMap(ringsOf)) < .003) return { at, width, depth: length };
+    }
+  }
+}
+
+function atriumEdges(rings, spacing) {
+  return rings.flatMap(ring => {
+    const ends = ring.map(xy);
+    const edges = ends.map((a, i) => {
+      const b = ends[(i + 1) % ends.length];
+      return { a, b, length: Math.hypot(b.x - a.x, b.z - a.z) };
+    });
+    const perimeter = edges.reduce((sum, edge) => sum + edge.length, 0);
+    const count = Math.max(4, Math.ceil(perimeter / spacing));
+    let edge = 0, travelled = 0;
+    return Array.from({ length: count }, (_, i) => {
+      const distance = (i + .22) * perimeter / count;
+      while (edge < edges.length - 1 && distance > travelled + edges[edge].length) travelled += edges[edge++].length;
+      const { a, b, length } = edges[edge];
+      const t = (distance - travelled) / length;
+      return { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t };
+    });
+  });
+}
+
+function atriumBand(form, bands, storey, position, bridges) {
+  const target = form.height * position;
+  const candidates = [];
+  for (const [index, band] of bands.entries()) {
+    const { lower, shape } = band;
+    const lowestRoof = lower + Math.min(...(shape.roofPatches?.flat(2) ?? shape.wallRings.flat()).map(point => point.roof));
+    for (let start = Math.max(2, Math.ceil(lower / storey + 1)); (start + 2) * storey <= lowestRoof; start++) {
+      const bottom = start * storey;
+      for (const levels of [2, 1]) {
+        const top = bottom + levels * storey;
+        if (top + storey > lowestRoof + .03) continue;
+        const obstructed = bridges.some(bridge => bridge.y < form.y + top && bridge.y + bridge.height > form.y + bottom
+          && intersection(shapePaths(bridge), shapePaths(shape)).length);
+        if (!obstructed) candidates.push({ index, band, bottom, top, rank: Math.abs(bottom - target) + (2 - levels) * storey * 2 });
+      }
+    }
+  }
+  candidates.sort((a, b) => a.rank - b.rank);
+  const rooms = new Map();
+  for (const candidate of candidates) {
+    const { index, band: { shape } } = candidate;
+    const deck = shapePaths(shape);
+    if (!rooms.has(index)) rooms.set(index, atriumRoom(shape, deck));
+    const room = rooms.get(index);
+    if (room) return { ...candidate, deck, room };
+  }
+}
+
+export function addSkyAtriums(platform, config, cell) {
+  const choice = config.atrium ?? fillDefaults.atrium;
+  if (choice === 'none') return platform;
+  const parcelNumber = Number(cell.id?.match(/Parcel_(\d+)/)?.[1]) || 0;
+  const matching = platform.masses.map((form, index) => {
+    if (!form.wallRings?.length || form.storeySlabs?.profile === 'row' || form.height < 11) return form;
+    const storey = storeySlabSpec(form.storeySlabs)?.storey ?? podiumStoreyHeight(config);
+    const bands = form.terraceBands ?? [{ lower: 0, upper: form.height, shape: form }];
+    const shift = ((parcelNumber * 19 + index * 7) % 11) / 10;
+    const cut = atriumBand(form, bands, storey, .26 + shift * .32, platform.bridges ?? []);
+    if (!cut) return form;
+    const { band, bottom, top, deck, room } = cut;
+    const { shape, lower } = band;
+    const depth = Math.max(.42, storeySlabSpec(form.storeySlabs)?.depth ?? 0);
+    const floor = form.y + bottom, upperFloor = form.y + top, ceiling = upperFloor - depth;
+    const program = skyPrograms.includes(choice) ? choice : skyPrograms[(parcelNumber + index) % skyPrograms.length];
+    const cutHeight = top - lower;
+    const flatHeight = bottom - lower - depth;
+    const lowerWall = point => ({ ...point, roof: flatHeight });
+    const upperWall = point => ({ ...point, base: 0, roof: (point.roof ?? shape.height) - cutHeight });
+    const lowerShape = { ...shape, height: flatHeight, block: false, roofAt: () => flatHeight, roofPatches: undefined,
+      polygon: shape.polygon.map(lowerWall), holes: shape.holes.map(ring => ring.map(lowerWall)),
+      wallRings: shape.wallRings.map(ring => ring.map(lowerWall)) };
+    const upperShape = { ...shape, y: upperFloor, height: shape.height - cutHeight, block: false, atriumSupported: true,
+      polygon: shape.polygon.map(upperWall), holes: shape.holes.map(ring => ring.map(upperWall)),
+      wallRings: shape.wallRings.map(ring => ring.map(upperWall)),
+      roofAt: point => (shape.roofAt?.(point) ?? shape.height) - cutHeight,
+      roofPatches: shape.roofPatches?.map(patch => patch.map(ring => ring.map(upperWall))) };
+    const posts = atriumEdges(offset(deck, -.89, .12), 7.8).map(({ x, z }) =>
+      ({ x, z, y: floor - .025, top: ceiling + .025, cap: .31, angle: 0, straight: true, spanSupport: true }));
+    const coreHalf = Math.min(1.32, room.width * .16);
+    const back = room.depth / 2;
+    const coreDepth = Math.min(2.8, room.depth * .29);
+    const coreY = floor - .025, coreHeight = ceiling + .025 - coreY;
+    const coreOutline = [room.at(-coreHalf, back - coreDepth), room.at(coreHalf, back - coreDepth),
+      room.at(coreHalf, back), room.at(-coreHalf, back)];
+    const core = { x: shape.x, z: shape.z, y: coreY, height: coreHeight, band: true, holes: [], atriumSupported: true,
+      polygon: solidPath(path(coreOutline)).map(point => ({ ...xy(point), roof: coreHeight })) };
+    const atrium = { program, floor, ceiling, upperFloor, room, core, posts, deck,
+      enclosure: offset(deck, -.22, .075), plates: [{ top: floor, depth, paths: deck }, { top: upperFloor, depth, paths: deck }] };
+    return { ...form, atrium, terraceBands: [
+      ...bands.slice(0, cut.index), { lower, upper: bottom, shape: lowerShape },
+      { ...band, lower: top, shape: upperShape },
+      ...bands.slice(cut.index + 1).map(above => ({ ...above, shape: { ...above.shape, atriumSupported: true } })),
+    ] };
+  });
+  return { ...platform, masses: matching };
+}
+
 function terraceRoof(form, config, baseAt) {
   const { residentialTerraceSide, residentialTerraceUse } = config;
   const spec = storeySlabSpec(form.storeySlabs);
@@ -2759,6 +2878,7 @@ export function parcelSlabs(platform) {
   if (parcelSlabCache.has(platform)) return parcelSlabCache.get(platform);
   const podiums = [];
   const plates = (platform.masses ?? []).flatMap(storeySlabPlates);
+  for (const mass of platform.masses ?? []) if (mass.atrium) plates.push(...mass.atrium.plates);
   for (const slab of platform.podiums) {
     const flat = (slab.band || slab.bearingBridge) && (slab.wallRings ?? [slab.polygon, ...slab.holes]).every(ring =>
       ring.every(point => Math.abs(point.base ?? 0) < .0001 && Math.abs(point.roof - slab.height) < .0001));

@@ -538,10 +538,11 @@ function printableProfiles(parcel, boundary, settings) {
     if (!full.length || shape.y + shape.height <= base) return [];
     const roof = shape.roofPatches?.map(patch => patch.map(ring => ring.map(p => [p.x, p.roof + shape.y, p.z])));
     const top = shape.y + shape.height;
+    const baseOfShape = shape.atriumSupported ? shape.y : base;
     const lowRoof = roof ? Math.min(...roof.flat(2).map(point => point[1])) : top;
-    if (detail !== 'detailed' || !roof || top - lowRoof < feature) return [{ bottom: base, top, paths: full }];
+    if (detail !== 'detailed' || !roof || top - lowRoof < feature) return [{ bottom: baseOfShape, top, paths: full }];
     const count = Math.max(1, Math.min(20, Math.ceil((top - lowRoof) / feature)));
-    const slices = [{ bottom: base, top: lowRoof, paths: full }];
+    const slices = [{ bottom: baseOfShape, top: lowRoof, paths: full }];
     for (let i = 0; i < count; i++) {
       const bottom = lowRoof + (top - lowRoof) * i / count;
       const ceiling = lowRoof + (top - lowRoof) * (i + 1) / count;

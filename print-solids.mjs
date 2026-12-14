@@ -161,7 +161,7 @@ export function detailedParcelTriangles({ Manifold, Mesh, CrossSection, Manifold
     for (const shape of shapes) {
       const elevation = shape.y - origin[1];
       const lowest = shape.band ? Math.min(...shape.polygon.map(point => point.base ?? 0)) : 0;
-      const toBed = rooted && !shape.band && !raisedBodies.has(shape);
+      const toBed = rooted && !shape.band && !shape.atriumSupported && !raisedBodies.has(shape);
       const bottom = Math.max(0, toBed ? 0 : elevation + lowest);
       const top = elevation + shape.height;
       if (top <= bottom) continue;

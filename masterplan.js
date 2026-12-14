@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { buildingMaterialColors, parseBuildingObj, readMaterialColors } from './building-obj.mjs';
 import { cameraFocalLength, createViewport, focalLengthRange, groups, terrainColor } from './model-view.mjs';
 import { smoothMassingGeometry } from './massing-smooth.mjs';
-import { amenityProgramFor, blockFaces, buildCells, buildingPodium, footprintComponents, generateMassing, layeredPodium, projectedFootprint, pathOracle,
+import { addSkyAtriums, amenityProgramFor, blockFaces, buildCells, buildingPodium, footprintComponents, generateMassing, layeredPodium, projectedFootprint, pathOracle,
   mergeAcrossPath, mergeDefaults, parcelSlabs, splashParkParcel, consolidateParcels, civicPlazaParcel, preservesPodiumMassing } from './cell-massing.mjs';
 import { amenityFinishes, amenityMassColors } from './amenities.mjs';
 import { createSplashActivity } from './people.mjs';
@@ -10,7 +10,7 @@ import { makeAppearance, networkMaterials, pathRoles, terrainPaint, textures, pa
 import { addParkObjects, generatePark, landscapeGroups, parkDefaults, parkFeatureRing, parkLabels, parkPalette } from './parks.mjs';
 import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
-import { commercialFacadeSurfaces, commercialPodiumSurfaces, podiumGlazingSurface, podiumKinds, podiumPostSurface, printPodiumPostSurface, selectPrintPosts,
+import { atriumSurfaces, commercialFacadeSurfaces, commercialPodiumSurfaces, podiumGlazingSurface, podiumKinds, podiumPostSurface, printPodiumPostSurface, selectPrintPosts,
   slabPlateMesh, storeySlabMesh } from './tectonics.mjs';
 import { groundBelowDecks, networkPlan, podiumWalkClipper, printableNetworkOutline, thickenDeck } from './network-decks.mjs';
 import { inJourneyArea, journeyAreaRing, journeyEvents, journeyPathLabels, journeyPeople, journeyPointAtDistance, journeyPose, journeySettings, journeySketchLimit, journeySketchPoints, journeysInArea, mapJourneys, residentJourneyArea, siteRoamingRoutes } from './journeys.mjs';
@@ -23,7 +23,7 @@ import { parcelPlacementSvg, physicalDimensions, physicalSettings, physicalStl, 
 import { buildPrintKit } from './print-kit.mjs';
 import { calgaryInstant, calgaryLabel, openSolarWorker, solarPosition, solarSettings } from './solar-study.mjs';
 import {
-  tiers, profiles, destinationUses, parcelUses, landmarks, fillDefaults, landmarkDefaults, generateParcelRules, meters,
+  tiers, profiles, destinationUses, parcelUses, landmarks, fillDefaults, landmarkDefaults, generateParcelRules, meters, atriumPrograms,
   massingSplits, massingSplitKind, minMassingGap, maxMassingGap, minMassingWidth, minMassingHeight, maxRowHousingHeight,
   minPodiumHeadroom, minPodiumPassageWidth, minPodiumGroundHeight, maxPodiumGroundHeight,
   podiumKind, podiumGroundStoreyHeight, podiumTotalHeight, podiumWalkLift, podiumLiftRange, hasPodiumShell,
@@ -111,6 +111,7 @@ const fillFields = {
   roofFlow: ['Roof relief', 0, 100, 5, '%'],
   roofTwist: ['Roof twist', -100, 100, 5, '%'],
   heightVariation: ['Height variation', 0, 100, 5, '%'],
+  atrium: ['Atrium program', atriumPrograms],
   residentialTerraceSide: ['Terrace direction', terraceSides],
   residentialTerraceUse: ['Roof terrace use', terraceUses],
   residentialType: ['Residential type', residentialTypes],
@@ -135,6 +136,7 @@ const massingSections = {
   occupancy: ['Boundary & fill', 'Fit buildings to the parcel edge. Resize, stretch, or turn the courtyard opening within the parcel.'],
   split: ['Subdivision', 'Set the number, spacing, and angle of the cuts. Each connected piece follows the shared parcel roof.'],
   height: ['Height', 'Shape one roof of connected low-poly planes across the parcel. Move the peak and lower the opposite end, adjust the rise and fall with relief, or roll the roof with twist.'],
+  atrium: ['Atriums', 'Add a supported amenity floor inside buildings with room above and below it.'],
   residentialType: ['Residential storeys', 'Add repeated floor slabs to residential massing.'],
   commercialType: ['Commercial storeys', 'Choose a frontage and starting dimensions for commercial massing.'],
   podium: ['Ground & openings', 'Choose a plain base, a lifted podium, or a layered podium with terraces and ground passages.'],
@@ -369,7 +371,7 @@ function bindFields(container, fields, callback, live = true) {
       if (name === 'residentialType') residentialSection = section;
       if (name === 'commercialType') commercialSection = section;
       if (name === 'amenityType') amenitySection = section;
-      if (['occupancy', 'split', 'height', 'podium'].includes(name)) buildingSections.push(section);
+      if (['occupancy', 'split', 'height', 'atrium', 'podium'].includes(name)) buildingSections.push(section);
       if (description) {
         const hint = document.createElement('p');
         hint.className = 'hint';
@@ -1300,8 +1302,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       .map(({ a, b, tier }) => ({ a, b, width: graph.grounds[tier].width }));
     if (!mappedPathCuts.has(id)) mappedPathCuts.set(id, onPath.cutsFor(cell));
     const pathCuts = guides.length ? onPath.cutsFor(cell, guides) : mappedPathCuts.get(id);
-    return generateMassing(cell, { ...config, followGround: true, highestTerrain, pathCuts },
+    const massing = generateMassing(cell, { ...config, followGround: true, highestTerrain, pathCuts },
       (x, z, fallback) => parcelGround(id, x, z, fallback), parcelUses, podiumConnection);
+    return addSkyAtriums(massing, config, cell);
   }
 
   const hasParcelDesign = result => result && Boolean(result.masses.length || result.amenity?.solids.length);
@@ -1346,6 +1349,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('cell-use').value = cellUse(selected);
     const generated = massingCache.get(selected);
     const count = displayed.get(selected)?.length ?? 0;
+    const atria = [...new Set(displayed.get(selected)?.flatMap(form => form.atrium ? [atriumPrograms[form.atrium.program]] : []))];
     const coverage = generated?.availableArea ? Math.round(generated.builtArea / generated.availableArea * 100) : 0;
     const placed = state.placed[selected];
     const park = displayedParks.get(selected);
@@ -1389,6 +1393,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       + (civicLabel && !designingPark && !concept ? ` · ${civicLabel}` + (amenity?.length ? ` · ${amenity.length.toFixed(1)} m basin` : '') : '')
       + (park ? (park.joined ? ' · Connected greenspace' : ' · Landscaped greenspace')
         : count ? ' · ' + count + ' blocks · ' + coverage + '% ground coverage' : '')
+      + (atria.length ? ' · Atriums — ' + atria.join(', ')
+        : count && !['auto', 'none'].includes(draft.atrium) ? ' · Atrium needs more floor area or height' : '')
       + (count && (draft.courtyards === 'cell' || draft.courtyards === 'auto' && draft.podium === 'layered' && !draft.preservePodiumMassing) ? courtSummary : '')
       + (shaped ? ' · ' + (shaped.high - shaped.low).toFixed(1) + ' m ground variation · ' + shaped.entries.length + ' walkway landings' : '')
       + (imported ? ' · ' + (imported.high - imported.low).toFixed(1) + ' m imported ground variation' : '')
@@ -3874,14 +3880,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (exportModel) scene.userData.sourceLayers = layers;
     else view3D.apply({ layers, cut: { axis: 'off', level: 0 }, edits: {}, materials });
     yield;
-    function addSurface({ positions, indices, uv, glazing, renderRole, keepStudyColor, noShadow }, color, flatShading = false, map = null) {
+    function addSurface({ positions, indices, uv, glazing, opacity = .62, renderRole, keepStudyColor, noShadow }, color, flatShading = false, map = null) {
       if (!indices.length) return;
       const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
       if (uv) geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
       geometry.setIndex(indices);
       geometry.computeVertexNormals();
       const material = new THREE.MeshLambertMaterial({ color, map, side: THREE.DoubleSide, flatShading,
-        ...(glazing ? { transparent: true, opacity: .62, depthWrite: false } : {}) });
+        ...(glazing ? { transparent: true, opacity, depthWrite: false } : {}) });
       if (keepStudyColor) material.userData.keepStudyColor = true;
       const mesh = new THREE.Mesh(geometry, material);
       mesh.userData = { studyGeometry: true, studyMaterial: true, glazing, renderRole, noShadow };
@@ -3965,10 +3971,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     };
     const plants = [];
     const surfaceMeshes = new Map();
-    function batchSurface(color, { positions, indices, uv, glazing = false, renderRole = 'detail', flatShading = true, keepStudyColor = false, noShadow = false }, map = null, x = 0, y = 0, z = 0) {
+    function batchSurface(color, { positions, indices, uv, glazing = false, opacity, renderRole = 'detail', flatShading = true, keepStudyColor = false, noShadow = false }, map = null, x = 0, y = 0, z = 0) {
       if (!indices.length) return;
-      const key = color + (map?.uuid ?? '') + '/' + renderRole + '/' + flatShading + '/' + keepStudyColor + '/' + noShadow;
-      if (!surfaceMeshes.has(key)) surfaceMeshes.set(key, { color, map, glazing, renderRole, flatShading, keepStudyColor, noShadow, positions: [], indices: [], uv: map ? [] : undefined });
+      const key = [color, map?.uuid, renderRole, flatShading, keepStudyColor, noShadow, glazing, opacity].join('/');
+      if (!surfaceMeshes.has(key)) surfaceMeshes.set(key, { color, map, glazing, opacity, renderRole, flatShading, keepStudyColor, noShadow, positions: [], indices: [], uv: map ? [] : undefined });
       const buffer = surfaceMeshes.get(key);
       const offset = buffer.positions.length / 3;
       for (let i = 0; i < positions.length; i += 3) buffer.positions.push(positions[i] + x, positions[i + 1] + y, positions[i + 2] + z);
@@ -4025,6 +4031,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         for (const form of forms) {
           for (const { shape } of form.terraceBands ?? [{ shape: form }]) {
             addSoftMass(shape, scene, civicStyle, renderRole, customProgramColor(program), smoothMassing);
+          }
+          if (form.atrium) {
+            addSoftMass({ ...form.atrium.core, color: '#d2dadb' }, scene, null, 'detail');
+            for (const [color, surface] of atriumSurfaces(form.atrium)) batchSurface(color, surface);
           }
           if (form.storeySlabs) {
             const color = storeySlabTone(style.color);
@@ -4776,6 +4786,16 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         for (const item of forms) {
           for (const { shape } of item.terraceBands ?? [{ shape: item }]) solid(shape, 'study');
           if (item.roofSlab) solid(item.roofSlab, 'study');
+          if (item.atrium) {
+            solid(item.atrium.core, 'study');
+            if (!spec.physical) for (const [, surface] of atriumSurfaces(item.atrium)) {
+              if (!surface.glazing) addMesh(surface.positions, surface.indices, 'study');
+            }
+            if (spec.physical) {
+              const columns = printPodiumPostSurface(selectPrintPosts(item.atrium.posts, spec.printScale), spec.printScale);
+              addMesh(columns.positions, columns.indices, 'study');
+            }
+          }
           if (!spec.physical) {
             const { joins, shades, panes } = storeySlabMesh(item, false);
             for (const surface of [joins, shades, panes]) {
@@ -5101,15 +5121,36 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   function massingForPrint(id, settings, outlineOnly = false) {
     const platform = displayed.has(id) ? massingCache.get(id) : undefined;
-    const forms = [...(displayed.get(id) ?? [])];
-    let podiums = [...(platform?.podiums ?? [])];
     const detail = resolvedPrintDetail(settings, id);
+    const withSlabs = !outlineOnly && detail !== 'block';
+    const forms = (displayed.get(id) ?? []).map(form => {
+      if (!withSlabs || !form.atrium || !form.roofSlab) return form;
+      // The roof finish is part of the upper printable body so it cannot extrude through the atrium.
+      const bands = form.terraceBands.slice();
+      const band = bands.at(-1), roof = form.roofSlab;
+      const lift = roof.y - band.shape.y;
+      const adjust = point => ({ ...point, roof: point.roof + lift });
+      bands[bands.length - 1] = { ...band, shape: {
+        ...band.shape, height: roof.height + lift,
+        roofPatches: roof.roofPatches.map(patch => patch.map(ring => ring.map(adjust))),
+      } };
+      return { ...form, terraceBands: bands, roofSlab: undefined };
+    });
+    let podiums = [...(platform?.podiums ?? [])];
     const posts = !outlineOnly && detail !== 'block' ? [...(platform?.posts ?? [])] : [];
     if (platform?.amenity?.solids) forms.push(...platform.amenity.solids.filter(part => !part.surfaceOnly && !['water', 'lanes', 'glass'].includes(part.kind)));
-    const withSlabs = !outlineOnly && detail !== 'block';
     const slabGeometry = withSlabs && platform ? parcelSlabs(platform) : null;
     if (slabGeometry) podiums = [...slabGeometry.podiums];
-    if (withSlabs) forms.push(...forms.flatMap(form => form.roofSlab ?? []), ...(platform?.bridges ?? []));
+    if (withSlabs) {
+      for (const form of forms.slice()) {
+        if (form.roofSlab) forms.push(form.roofSlab);
+        if (form.atrium) {
+          forms.push(form.atrium.core);
+          posts.push(...form.atrium.posts);
+        }
+      }
+      forms.push(...(platform?.bridges ?? []));
+    }
     if (state.placed[id]) {
       const item = placementFor(id, state.placed[id]);
       // Print placed assets as solid envelopes from their registered footprints.
@@ -6315,6 +6356,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     residentialSlabPattern: 'star stars sparkle diagonal staggered terrace two storey housing slabs',
     residentialTerraceSide: 'mid rise terraced building setback orientation north east south west stepped massing',
     residentialTerraceUse: 'roof terrace rooftop landscaping planted garden paved seating deck',
+    atrium: 'sky garden swimming pool spa gym mid building podium elevated amenity floor',
     commercialType: 'commercial program shop retail storefront restaurants cafe bars hospitality hotels lobby office',
     amenityType: 'civic public amenity transit station shelter stops library museum gallery plaza pool swimming splash sprays water play',
     commercialSlabs: 'office retail shops slab projection projecting horizontal floors edge commercial',

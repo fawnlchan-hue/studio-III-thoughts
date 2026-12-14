@@ -223,12 +223,22 @@ export function podiumTotalHeight(values) {
   return ground + (values.podiumTiers - 1) * storey;
 }
 
+export const atriumPrograms = {
+  auto: 'Automatic',
+  none: 'None',
+  garden: 'Open-air garden and recreation',
+  pool: 'Indoor swimming pool',
+  spa: 'Spa',
+  gym: 'Gym',
+};
+
 export const fillDefaults = {
   use: 'residential', split: 'balanced', density: 4,
   occupancy: 100, courtyards: 'auto', courtDepth: 9,
   courtSize: 100, courtStretch: 180, courtTurn: 0,
   turn: 0, seam: minMassingGap, minModuleWidth: 6, seed: 1,
   height: 12, heightVariation: 16, depthProfile: 'crest', roofStyle: 'flowing', roofFlow: 60, roofTwist: 25, roofPeak: 0,
+  atrium: 'auto',
   residentialType: 'general', residentialStorey: defaultSlabStorey,
   commercialType: 'general', commercialSlabs: 'none', commercialSlabPattern: 'none', commercialStorey: defaultSlabStorey,
   amenityType: 'auto',
