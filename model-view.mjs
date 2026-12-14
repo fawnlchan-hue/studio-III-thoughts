@@ -641,15 +641,15 @@ export function createViewport(stage, data, onSelect, {
       const journey = architecture ? await import('./journey-render.mjs') : null;
       const renderImage = journey?.architecturalJourney ?? illustrateView;
       if (!available()) throw new Error('The 3D viewport is unavailable.');
-      const faunaVisible = fauna?.group.visible;
-      const peopleVisible = people?.group.visible;
+      const hiddenActors = [
+        (subject || isolateCast) && fauna?.group,
+        isolateCast && people?.group,
+        ...(architecture?.presentation ? splashActivities.map(effect => effect.visitors) : []),
+      ].filter(actor => actor?.visible);
       const hiddenRiver = showRiver ? [...meshes.values()].filter(({ group, mesh }) => group === 'river' && !mesh.visible) : [];
       try {
-        if (subject) {
-          if (fauna) fauna.group.visible = false;
-          scene.add(subject);
-        }
-        if (isolateCast && people) people.group.visible = false;
+        if (subject) scene.add(subject);
+        for (const actor of hiddenActors) actor.visible = false;
         for (const { mesh } of hiddenRiver) mesh.visible = true;
         return renderImage({ renderer, scene, render: illustration.render, camera: cameraView, sun, ambient, outline: studyOutline,
           width, height, architecture });
@@ -657,9 +657,8 @@ export function createViewport(stage, data, onSelect, {
         if (subject) {
           scene.remove(subject);
           if (architecture) subject.traverse(node => { if (node.isInstancedMesh) node.dispose(); });
-          if (fauna) fauna.group.visible = faunaVisible;
         }
-        if (isolateCast && people) people.group.visible = peopleVisible;
+        for (const actor of hiddenActors) actor.visible = true;
         for (const { mesh } of hiddenRiver) mesh.visible = false;
         repaint();
       }

@@ -127,17 +127,29 @@ function detailMaterial(source, finish) {
   return material;
 }
 
-function applyFinishes(scene, materials, restored) {
+function whiteModelMaterial(source) {
+  const material = new THREE.MeshStandardMaterial({
+    color: '#eeeeee', roughness: 1, side: source.side, flatShading: source.flatShading === true,
+    clippingPlanes: source.clippingPlanes, clipIntersection: source.clipIntersection, clipShadows: source.clipShadows,
+  });
+  material.onBeforeCompile = shader => {
+    // Per-instance colours also tint meshes whose material has vertex colours turned off.
+    shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', '');
+  };
+  return material;
+}
+
+function applyFinishes(scene, materials, restored, whiteModel) {
   scene.traverseVisible(node => {
     if (!node.isMesh || node.material === undefined) return;
     const finish = node.userData.journeyFinish ?? node.userData.renderRole;
     const replace = (source, i) => {
-      if (!source.color || source.isShaderMaterial || source.isMeshBasicMaterial) return source;
-      const role = source.userData.architecturalGlazing ? 'glazing'
+      if (!whiteModel && (!source.color || source.isShaderMaterial || source.isMeshBasicMaterial)) return source;
+      const role = whiteModel ? 'white-model' : source.userData.architecturalGlazing ? 'glazing'
         : finish === 'network' && i > 0 ? 'deckEdge' : finish ?? (source.transparent ? 'glazing' : 'default');
       if (!materials.has(source)) materials.set(source, new Map());
       const variants = materials.get(source);
-      if (!variants.has(role)) variants.set(role, detailMaterial(source, role));
+      if (!variants.has(role)) variants.set(role, whiteModel ? whiteModelMaterial(source) : detailMaterial(source, role));
       return variants.get(role);
     };
     restored.set(node, node.material);
@@ -165,7 +177,7 @@ function depthPreview(renderer, scene, camera, canvas) {
   }
 }
 
-export function architecturalJourney({ renderer, scene, camera, sun, ambient, outline, width, height, architecture }) {
+export function architecturalJourney({ renderer, scene, render, camera, sun, ambient, outline, width, height, architecture }) {
   const canvas = Object.assign(document.createElement('canvas'), { width, height });
   const context = canvas.getContext('2d', { willReadFrequently: true });
   const oldSize = renderer.getSize(new THREE.Vector2());
@@ -176,49 +188,66 @@ export function architecturalJourney({ renderer, scene, camera, sun, ambient, ou
     color: renderer.getClearColor(new THREE.Color()), alpha: renderer.getClearAlpha(), shadows: renderer.shadowMap.enabled,
     shadowUpdate: renderer.shadowMap.needsUpdate, sun: sun.visible, ambient: ambient.visible, outline: outline?.visible,
   };
-  const [warmth, intensity, elevation, bearing, haze] = architecture.presentation
-    ? ['#fff0d7', 3.4, .75, -1.12, null] : sceneLight[architecture.staging] ?? sceneLight.stroll;
-  const target = architecture.target;
+  const { presentation, whiteModel, target } = architecture;
+  const [warmth, intensity, elevation, bearing, haze] = presentation
+    ? ['#ffffff', 2.85, .75, -1.12, null] : sceneLight[architecture.staging] ?? sceneLight.stroll;
   const front = camera.position.clone().sub(target).setY(0).normalize();
   front.applyAxisAngle(new THREE.Vector3(0, 1, 0), bearing);
   const key = new THREE.DirectionalLight(warmth, intensity * .64);
-  const radius = architecture.presentation ? Math.max(26, architecture.halfWidth, architecture.halfHeight) : 26;
+  const radius = presentation ? Math.max(26, architecture.halfWidth, architecture.halfHeight) : 26;
   const reach = radius * 36 / 26;
   key.position.copy(target).addScaledVector(front, reach).add(new THREE.Vector3(0, elevation * reach, 0));
   key.target.position.copy(target);
   key.castShadow = true;
-  key.shadow.mapSize.setScalar(architecture.presentation ? 2048 : 1536);
+  key.shadow.mapSize.setScalar(presentation ? 2048 : 1536);
   const halfHeight = radius * 25 / 26;
   Object.assign(key.shadow.camera, { left: -radius, right: radius, top: halfHeight, bottom: -halfHeight, near: .8, far: radius * 5 });
   key.shadow.camera.updateProjectionMatrix();
   key.shadow.bias = -.00024;
   key.shadow.normalBias = .039;
   key.shadow.radius = 3.2;
-  const bounce = new THREE.HemisphereLight('#e2e9e6', '#c2b39a', architecture.presentation ? .92 : 1.64);
-  const fill = new THREE.DirectionalLight('#d5e6f4', architecture.staging === 'podium-shops' ? 1.05 : .57);
+  const bounce = presentation ? new THREE.HemisphereLight('#ffffff', '#a0a0a0', .95)
+    : new THREE.HemisphereLight('#e2e9e6', '#c2b39a', 1.64);
+  const fill = new THREE.DirectionalLight(presentation ? '#ffffff' : '#d5e6f4', architecture.staging === 'podium-shops' ? 1.05 : .57);
   fill.position.copy(camera.position).add(new THREE.Vector3(0, 4, 0));
   fill.target.position.copy(target);
   const originals = new Map(), materials = new Map();
+  const hiddenGuides = [];
   let depth;
   try {
     if (outline) outline.visible = false;
     sun.visible = ambient.visible = false;
     scene.add(key, key.target, bounce, fill, fill.target);
-    scene.background = scene.environment = studioSky();
-    scene.environmentIntensity = architecture.presentation ? .38 : .52;
-    scene.fog = architecture.presentation ? null : new THREE.FogExp2(haze, architecture.staging === 'river-selfie' ? .008 : .013);
-    applyFinishes(scene, materials, originals);
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = architecture.presentation ? 1.0 : 1.1;
+    if (presentation) {
+      scene.fog = null;
+      if (whiteModel) {
+        scene.background = new THREE.Color('#f5f5f5');
+        scene.environment = null;
+        scene.traverseVisible(node => {
+          if (!node.isLine) return;
+          hiddenGuides.push(node);
+          node.visible = false;
+        });
+      }
+    } else {
+      scene.background = scene.environment = studioSky();
+      scene.environmentIntensity = .52;
+      scene.fog = new THREE.FogExp2(haze, architecture.staging === 'river-selfie' ? .008 : .013);
+    }
+    if (!presentation || whiteModel) applyFinishes(scene, materials, originals, whiteModel);
+    renderer.toneMapping = presentation ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = presentation ? 1 : 1.1;
     renderer.shadowMap.enabled = renderer.shadowMap.needsUpdate = true;
     renderer.setPixelRatio(1);
     renderer.setSize(width, height, false);
-    renderer.render(scene, camera);
+    if (presentation && !whiteModel) render(camera, false); // Use the live 3D palette.
+    else renderer.render(scene, camera);
     context.drawImage(renderer.domElement, 0, 0);
-    depth = depthPreview(renderer, scene, camera, canvas);
+    if (!presentation) depth = depthPreview(renderer, scene, camera, canvas);
   } finally {
     scene.remove(key, key.target, bounce, fill, fill.target);
     key.shadow.dispose();
+    for (const guide of hiddenGuides) guide.visible = true;
     for (const [node, material] of originals) node.material = material;
     for (const variants of materials.values()) for (const material of variants.values()) material.dispose();
     scene.background = state.background;
@@ -237,12 +266,11 @@ export function architecturalJourney({ renderer, scene, camera, sun, ambient, ou
     sun.visible = state.sun;
     if (outline) outline.visible = state.outline;
   }
-  finishFrame(canvas, context, depth, camera, architecture.storyboard,
-    architecture.presentation ? camera.position.distanceTo(target) - 30 : 0);
+  if (depth) finishFrame(canvas, context, depth, camera, architecture.storyboard);
   return canvas;
 }
 
-function finishFrame(canvas, context, depth, camera, storyboard, depthOrigin) {
+function finishFrame(canvas, context, depth, camera, storyboard) {
   const { width, height } = canvas;
   const blur = Object.assign(document.createElement('canvas'), { width, height });
   const soft = blur.getContext('2d', { willReadFrequently: true });
@@ -263,7 +291,7 @@ function finishFrame(canvas, context, depth, camera, storyboard, depthOrigin) {
       const fraction = (depth.pixels[d] + depth.pixels[d+1] / 256 + depth.pixels[d+2] / 65536) / 256;
       const distance = camera.isOrthographicCamera ? camera.near + fraction * (camera.far - camera.near)
         : camera.near * camera.far / (camera.far - fraction * (camera.far - camera.near));
-      const haze = Math.min(1, Math.max(0, (distance - depthOrigin - 14) / 94));
+      const haze = Math.min(1, Math.max(0, (distance - 14) / 94));
       const defocus = .32 + .19 * haze;
       const px = (x / width - .5) * 2;
       const shade = 1 - .017 * (px * px + py * py);

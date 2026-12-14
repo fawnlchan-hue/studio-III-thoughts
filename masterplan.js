@@ -4577,45 +4577,74 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
   }
 
-  let renderUrl, renderBlob, renderName, renderRequest = 0;
+  let renderUrl, renderBlob, renderJob, renderRequest = 0;
   const preview = $('render-preview');
-  async function showRender(title, name, draw) {
+  const renderFinish = $('render-finish');
+  const renderImage = $('render-image');
+  const renderDownload = $('render-download');
+  const renderStatus = $('render-status');
+
+  function clearRenderImage() {
+    if (renderUrl) URL.revokeObjectURL(renderUrl);
+    renderImage.removeAttribute('src');
+    renderImage.hidden = renderDownload.hidden = true;
+    renderUrl = renderBlob = undefined;
+  }
+
+  function showRender(title, name, draw, { presentation = false } = {}) {
     if (preview.open) return;
-    const request = ++renderRequest;
-    renderName = name;
+    renderJob = { name, draw };
     $('render-preview-title').textContent = title;
-    $('render-image').alt = title + ' of West Village';
-    $('render-status').textContent = 'Rendering the current view…';
-    $('render-image').hidden = $('render-download').hidden = true;
+    renderImage.alt = title + ' of West Village';
+    $('render-finish-control').hidden = !presentation;
+    renderFinish.value = 'model-colours';
     preview.showModal();
+    void renderPreview();
+  }
+
+  async function renderPreview() {
+    if (!preview.open || !renderJob) return;
+    const request = ++renderRequest;
+    const current = () => preview.open && request === renderRequest;
+    const { draw } = renderJob;
+    const finish = renderFinish.value;
+    clearRenderImage();
+    renderFinish.disabled = true;
+    renderStatus.textContent = 'Rendering the current view…';
     try {
       await yieldToBrowser();
-      const canvas = await draw();
+      if (!current()) return;
+      const canvas = await draw(finish);
+      if (!current()) return;
       const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-      if (!preview.open || request !== renderRequest) return;
+      if (!current()) return;
       if (!png) throw new Error('Image unavailable');
       renderBlob = png;
       renderUrl = URL.createObjectURL(png);
-      $('render-image').src = renderUrl;
-      $('render-image').hidden = $('render-download').hidden = false;
-      $('render-status').textContent = '';
+      renderImage.src = renderUrl;
+      renderImage.hidden = renderDownload.hidden = false;
+      renderStatus.textContent = '';
     } catch (error) {
       console.error(error);
-      if (preview.open && request === renderRequest) $('render-status').textContent = 'The view could not be rendered. Close this preview and try again.';
+      if (current()) renderStatus.textContent = 'The view could not be rendered. Close this preview and try again.';
+    } finally {
+      if (current()) renderFinish.disabled = false;
     }
   }
   $('quick-render').addEventListener('click', () => {
     if (view !== '3d' || !currentGroup || !view3D?.available()) return;
-    void showRender('Quick Render', 'west-village-quick-render.png', () => view3D.illustration());
+    showRender('Quick Render', 'west-village-quick-render.png', () => view3D.illustration());
   });
-  $('render-download').addEventListener('click', () => {
-    if (renderBlob) download(renderBlob, 'image/png', renderName);
+  renderFinish.addEventListener('change', () => void renderPreview());
+  renderDownload.addEventListener('click', () => {
+    if (!renderBlob) return;
+    const name = renderFinish.value === 'white-model' ? renderJob.name.replace(/\.png$/, '-white-model.png') : renderJob.name;
+    download(renderBlob, 'image/png', name);
   });
   preview.addEventListener('close', () => {
     renderRequest++;
-    if (renderUrl) URL.revokeObjectURL(renderUrl);
-    $('render-image').removeAttribute('src');
-    renderUrl = renderBlob = undefined;
+    clearRenderImage();
+    renderJob = undefined;
   });
 
   function renderCapturedView(camera, name = '') {
@@ -4626,29 +4655,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const suffix = name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
     const title = name ? 'Presentation render · ' + name : 'Presentation render';
     const file = 'west-village-presentation-render' + (suffix ? '-' + suffix : '') + '.png';
-    void showRender(title, file, async () => {
+    showRender(title, file, async finish => {
       const [{ presentationFrame }, viewport] = await Promise.all([import('./presentation-render.mjs'), prepareRenderViewport()]);
       if (!viewport) throw new Error('The current 3D scene is unavailable.');
-      const paths = walkingPathsInCells();
-      const [, , routes] = roamingApproaches(false);
-      const patios = [];
-      for (const id of displayed.keys()) for (const terrace of massingCache.get(id).terraces) {
-        const deck = { polygon: terrace.rings[0], holes: terrace.rings.slice(1) };
-        for (const table of terrace.features ?? []) {
-          if (table.kind !== 'patioTable') continue;
-          const angle = table.turn + Math.PI / 4;
-          for (const side of [-1, 1]) {
-            const x = table.x + Math.cos(angle) * side * 1.45;
-            const z = table.z + Math.sin(angle) * side * 1.45;
-            if (insideFootprint(x, z, deck) &&
-                !terrace.beds.some(([polygon, ...holes]) => insideFootprint(x, z, { polygon, holes }))) {
-              patios.push({ x, z, y: terrace.y + .025, angle: Math.atan2(table.z - z, table.x - x) });
-            }
-          }
-        }
-      }
-      return viewport.illustration(presentationFrame(camera, viewport.bounds, paths.concat(routes), patios));
-    });
+      return viewport.illustration(presentationFrame(camera, viewport.bounds, finish));
+    }, { presentation: true });
   }
 
   function drawingSnapshot(spec) {

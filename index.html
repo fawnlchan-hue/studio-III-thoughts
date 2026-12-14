@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mega Fawna's Studio III | West Village</title>
-<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=journey-map-lock"><link rel="stylesheet" href="./brand.css?v=white-blue">
+<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=presentation-finish"><link rel="stylesheet" href="./brand.css?v=white-blue">
 </head>
 <body>
 <header class="masthead">
@@ -532,7 +532,16 @@
   </header>
   <p id="render-status" role="status"></p>
   <img id="render-image" alt="Illustrated render of the active West Village 3D view" hidden>
-  <footer><button id="render-download" class="primary" hidden>Download PNG</button></footer>
+  <footer>
+    <div id="render-finish-control" hidden>
+      <label for="render-finish">Finish</label>
+      <select id="render-finish">
+        <option value="model-colours">Model colours</option>
+        <option value="white-model">White model</option>
+      </select>
+    </div>
+    <button id="render-download" class="primary" hidden>Download PNG</button>
+  </footer>
 </dialog>
 </body>
 </html>
