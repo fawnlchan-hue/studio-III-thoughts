@@ -27,7 +27,17 @@ export const journeyPeople = {
     ] },
 };
 
-export const journeyPathLabels = { high: 'High convergence', moderate: 'Moderate convergence', low: 'Low convergence' };
+export const journeyPathLabels = { high: 'High convergence', moderate: 'Moderate convergence', low: 'Low convergence', access: 'Parcel approach' };
+export const residentJourneyArea = 'resident-parcels';
+const residentCommunity = { at: .94, seconds: 8, staging: 'community-visit', activity: 'Arriving at the community centre',
+  description: 'He follows the public approach to the community centre for older residents.' };
+
+export function journeyEvents(person, areaId) {
+  const events = journeyPeople[person].moments;
+  if (person !== 'elder' || areaId !== residentJourneyArea) return events;
+  return [...events.slice(0, 2), { ...events[2], at: .78, activity: 'Walking through the community grounds',
+    description: 'He walks through the grounds of the community centre for older residents.' }, residentCommunity];
+}
 
 export function journeySettings(value) {
   const areas = [];
@@ -35,7 +45,15 @@ export function journeySettings(value) {
     const ring = journeyAreaRing(area?.ring);
     const name = typeof area?.name === 'string' ? area.name.trim().slice(0, 64) : '';
     if (!ring || !name || typeof area.id !== 'string' || areas.some(item => item.id === area.id)) continue;
-    areas.push({ id: area.id, name, ring });
+    const stops = {};
+    for (const id of Object.keys(journeyPeople)) {
+      const entries = journeyEvents(id, area.id).flatMap(({ staging }) => {
+        const parcel = area.stops?.[id]?.[staging];
+        return typeof parcel === 'string' && parcel && parcel.length <= 256 ? [[staging, parcel]] : [];
+      });
+      if (entries.length) stops[id] = Object.fromEntries(entries);
+    }
+    areas.push({ id: area.id, name, ring, ...(Object.keys(stops).length && { stops }) });
   }
   return {
     person: Object.hasOwn(journeyPeople, value?.person) ? value.person : 'family',
@@ -362,6 +380,11 @@ function localTrace({ nodes, components }, profile) {
   const first = farFrom(chosen.center, candidates);
   let second = farFrom(nodes[first], candidates);
   if (planarDistance(nodes[first], nodes[second]) < .25) second = farFrom(nodes[first], chosen.ids);
+  const baseline = shortestWalk(nodes, profile, resistance, first, second);
+  return baseline && { baseline, connected: chosen.ids, resistance };
+}
+
+function shortestWalk(nodes, profile, resistance, first, second) {
   const cost = new Float64Array(nodes.length).fill(Infinity), previous = new Int32Array(nodes.length).fill(-1), queue = new Frontier();
   cost[first] = 0;
   queue.push({ i: first, cost: 0 });
@@ -370,7 +393,7 @@ function localTrace({ nodes, components }, profile) {
     if (distance > cost[i]) continue;
     if (i === second) {
       const points = [];
-      for (let at = i; at !== -1; at = previous[at]) points.push(nodes[at]);
+      for (let at = i; at !== -1; at = previous[at]) points.push(at);
       return points.reverse();
     }
     for (const [end, edge] of nodes[i].edges) {
@@ -385,15 +408,59 @@ function localTrace({ nodes, components }, profile) {
   return null;
 }
 
-function studyTrace(points, profile) {
+function walkThroughParcels(local, trace, profile, stops, locate, destinationWalk) {
+  const { nodes } = local;
+  const { baseline, connected, resistance } = trace;
+  const distanceAt = [0];
+  for (let i = 1; i < baseline.length; i++) {
+    const a = nodes[baseline[i - 1]], b = nodes[baseline[i]];
+    distanceAt.push(distanceAt[i - 1] + Math.hypot(planarDistance(a, b), b.y - a.y));
+  }
+  const total = distanceAt.at(-1), events = [], unreached = [], points = [];
+  let from = baseline[0];
+  for (const [index, event] of profile.moments.entries()) {
+    const parcel = stops?.[event.staging];
+    const lower = ((profile.moments[index - 1]?.at ?? 0) + event.at) / 2;
+    const upper = ((profile.moments[index + 1]?.at ?? 1) + event.at) / 2;
+    const at = distanceAt.findIndex(distance => distance >= event.at * total);
+    const candidates = parcel ? connected : baseline.filter((_, i) => distanceAt[i] >= lower * total && distanceAt[i] <= upper * total);
+    const stop = locate?.(event.staging, parcel, nodes[baseline[at]], candidates.map(id => nodes[id]));
+    if (parcel && !stop) {
+      unreached.push(event.staging);
+      continue;
+    }
+    const to = stop ? candidates[stop.entry] : baseline[at];
+    const leg = destinationWalk && !points.length ? [to] : shortestWalk(nodes, profile, resistance, from, to);
+    points.push(...leg.slice(points.length ? 1 : 0).map(id => nodes[id]));
+    if (stop) points.push(...stop.approach);
+    events.push({ ...event, parcel: stop?.parcel, pointIndex: points.length - 1, order: index + 1,
+      seconds: destinationWalk && event.staging === 'garden-walk' ? 0 : event.seconds || 8 });
+    from = to;
+    if (stop && !(destinationWalk && index === profile.moments.length - 1)) {
+      from = stop.exit === undefined ? to : candidates[stop.exit];
+      points.push(...(stop.departure ?? stop.approach).slice(0, -1).reverse(), nodes[from]);
+    }
+  }
+  if (!destinationWalk || points.length < 2) points.push(...shortestWalk(nodes, profile, resistance, from, baseline.at(-1)).slice(1).map(id => nodes[id]));
+  return { points, events, unreached };
+}
+
+function studyTrace(points, profile, placedEvents, unreached = []) {
   if (!points || points.length < 2) return null;
-  const segments = points.slice(1).map((b, i) => {
-    const a = points[i];
-    return { a, b, length: Math.hypot(planarDistance(a, b), b.y - a.y) };
-  }).filter(segment => segment.length > .001);
-  const distance = segments.reduce((sum, segment) => sum + segment.length, 0);
+  let distance = 0;
+  const distanceAt = [0], segments = [];
+  for (let i = 1; i < points.length; i++) {
+    const b = points[i];
+    const a = points[i - 1];
+    const length = Math.hypot(planarDistance(a, b), b.y - a.y);
+    if (length > .001) {
+      segments.push({ a, b, length });
+      distance += length;
+    }
+    distanceAt.push(distance);
+  }
   if (distance < .25) return null;
-  const events = profile.moments;
+  const events = placedEvents ?? profile.moments;
   const moments = [], timeline = [], pathDistances = { high: 0, moderate: 0, low: 0 };
   let walked = 0, walkSeconds = 0, dwell = 0, nearGround = 0, surveyed = 0, next = 0;
   for (const { a, b, length } of segments) {
@@ -413,35 +480,41 @@ function studyTrace(points, profile) {
       if (a.tier !== b.tier && from < .5 && to > .5) walkTo(.5, a.tier);
       walkTo(to, tierAt((from + to) / 2));
     }
-    if (Object.hasOwn(pathDistances, a.tier) && Object.hasOwn(pathDistances, b.tier)) {
-      pathDistances[a.tier] += length / 2;
-      pathDistances[b.tier] += length / 2;
-    }
+    if (Object.hasOwn(pathDistances, a.tier)) pathDistances[a.tier] += length / 2;
+    if (Object.hasOwn(pathDistances, b.tier)) pathDistances[b.tier] += length / 2;
     const offset = groundOffset(a, b);
     if (offset !== null) {
       surveyed += length;
       if (offset <= 1) nearGround += length;
     }
-    while (events[next] && distance * events[next].at <= walked + length) {
-      const { at, ...moment } = events[next++];
-      const fraction = Math.max(0, Math.min(1, (distance * at - walked) / length));
-      const point = interpolate(a, b, fraction);
-      moments.push({ ...moment, point, angle });
+    while (events[next]) {
+      const { at, pointIndex, ...moment } = events[next];
+      const anchor = points[pointIndex];
+      const stopDistance = anchor ? distanceAt[pointIndex] : distance * at;
+      if (stopDistance > walked + length + 1e-7) break;
+      next++;
+      const fraction = Math.max(0, Math.min(1, (stopDistance - walked) / length));
+      const point = anchor ?? interpolate(a, b, fraction);
+      const facing = point.heading ?? angle;
       if (moment.seconds > 0) {
         advance(fraction);
         const start = walkSeconds + dwell;
         dwell += moment.seconds;
-        timeline.push({ start, end: walkSeconds + dwell, a: point, b: point, angle, tier: tierAt(fraction),
-          distance: walked + length * fraction, length: 0, moment: moment.activity });
+        timeline.push({ start, end: walkSeconds + dwell, a: point, b: point, angle: facing, tier: tierAt(fraction),
+          distance: walked + length * fraction, length: 0, moment: moment.activity, staging: moment.staging, parcel: moment.parcel });
+        moments.push({ ...moment, point, angle: facing, start });
+      } else {
+        advance(fraction);
+        moments.push({ ...moment, point, angle, start: walkSeconds + dwell });
       }
     }
     advance(1);
     walked += length;
   }
-  return { points, moments, distance, pathDistances, nearGround, surveyed, walkSeconds, dwell, timeline, duration: walkSeconds + dwell };
+  return { points, moments, unreached, distance, pathDistances, nearGround, surveyed, walkSeconds, dwell, timeline, duration: walkSeconds + dwell };
 }
 
-export function journeyPose({ timeline, duration }, time) {
+export function journeyPose({ timeline, duration, moments = [] }, time) {
   const seconds = Math.max(0, Math.min(time, duration));
   let low = 0, high = timeline.length - 1;
   while (low < high) {
@@ -449,10 +522,13 @@ export function journeyPose({ timeline, duration }, time) {
     if (timeline[middle].end <= seconds) low = middle + 1;
     else high = middle;
   }
-  const { start, end, a, b, angle, tier, distance, length, moment } = timeline[low];
+  const { start, end, a, b, angle, tier, distance, length, moment, staging, parcel } = timeline[low];
   const fraction = (seconds - start) / (end - start);
+  const pass = !moment && moments.find(item => !item.seconds && item.parcel && Math.abs(seconds - item.start) <= 2.5);
   return { ...interpolate(a, b, fraction), angle, tier, distance: distance + length * fraction,
-    walking: length > 0 && seconds < duration, moment };
+    walking: length > 0 && seconds < duration, moment: moment ?? pass?.activity, staging: staging ?? pass?.staging,
+    parcel: parcel ?? pass?.parcel, eventTime: seconds - start,
+    setting: moment ? a.setting : undefined, water: moment ? a.water : undefined };
 }
 
 export function journeyPointAtDistance({ timeline }, distance) {
@@ -467,7 +543,14 @@ export function journeyPointAtDistance({ timeline }, distance) {
   return interpolate(a, b, fraction);
 }
 
-export function journeysInArea(network, ring) {
+export function journeysInArea(network, ring, { stops, locate, areaId } = {}) {
   const local = localGraph(network, ring);
-  return Object.fromEntries(Object.entries(journeyPeople).map(([id, profile]) => [id, studyTrace(localTrace(local, profile), profile)]));
+  return Object.fromEntries(Object.entries(journeyPeople).map(([id, style]) => {
+    const profile = { ...style, moments: journeyEvents(id, areaId) };
+    const trace = localTrace(local, profile);
+    if (!trace) return [id, null];
+    if (!locate) return [id, studyTrace(trace.baseline.map(index => local.nodes[index]), profile)];
+    const { points, events, unreached } = walkThroughParcels(local, trace, profile, stops?.[id], locate, id === 'elder' && areaId === residentJourneyArea);
+    return [id, studyTrace(points, profile, events, unreached)];
+  }));
 }

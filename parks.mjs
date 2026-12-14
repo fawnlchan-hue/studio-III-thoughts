@@ -1,14 +1,14 @@
 import * as THREE from 'three';
 import Clipper from './vendor/clipper.mjs';
-import { landscapeSurface, reliefContours } from './park-landscape.mjs';
+import { landscapeSurface, organicLoop, reliefContours } from './park-landscape.mjs';
 
 export const parkPalette = {
   grass: '#9ca97b', planting: '#71865d', tree: '#526d51', relief: '#677d55',
   paving: '#d4d1c4', frame: '#e2dfd4', court: '#c6bdab', step: '#b6b3a7', bench: '#8c694b', table: '#8c694b',
-  parkGround: '#93aa78', planterWall: '#bdb7a5', planterSoil: '#5e6650',
+  parkGround: '#93aa78', planterWall: '#bdb7a5', planterSoil: '#5e6650', pond: '#56949a', pondBank: '#a7a97b', shrub: '#71865d',
 };
 export const parkLabels = { relief: 'Landform contour', planting: 'Manicured planting', tree: 'Tree',
-  paving: 'Terraced walk', frame: 'Concrete edging', court: 'Seating court', step: 'Stair tread', bench: 'Bench', table: 'Table' };
+  paving: 'Terraced walk', frame: 'Concrete edging', court: 'Seating court', step: 'Stair tread', bench: 'Bench', table: 'Table', shrub: 'Shoreline planting' };
 export const parkDefaults = { parkDensity: 60 };
 const units = 1000;
 const planRing = ring => ring.map(([x, z]) => ({ X: Math.round(x * units), Y: Math.round(z * units) }));
@@ -175,10 +175,45 @@ export function generatePark(cell, config, seed, terrain, context, group = lands
   const walkPlan = sides.length ? planRing([...sides.map(pair => pair[0]), ...sides.map(pair => pair[1]).reverse()]) : [];
   const walks = walkPlan.length ? intersect(cell.paths, [walkPlan]) : [];
   const pavements = walks.flatMap(ringsOf), courts = [];
+  let journeyEvent, pond;
+  if (config.journeyLandscape === 'pond') {
+    pond = parkPond(cell, points, pavements, elevation, context);
+    if (pond) {
+      journeyEvent = pond.stop;
+      const opening = [planRing(pond.bank)];
+      addFinish('pondBank', difference(opening, [planRing(pond.water)]));
+      addFinish('pond', [{ outer: planRing(pond.water), holes: [] }]);
+      structures.push({ ...landscapeSurface([pond.bank, pond.water], (x, z) => Math.max(pond.level - .035, elevation(x, z) + .06),
+        'pondBank', 1), renderRole: 'planting' });
+      structures.push({ ...landscapeSurface([pond.water], () => pond.level, 'pond', 1), renderRole: 'water' });
+      for (const [x, z] of pond.bank.filter(() => random() < .28)) {
+        features.push({ kind: 'shrub', x, z, radius: .28 + random() * .38, turn: random() * Math.PI });
+      }
+    }
+  } else if (config.journeyLandscape === 'reading') {
+    const seat = points.slice(2, -2).flatMap((point, i) => {
+      const [nx, nz] = across(points, i + 2);
+      return [-1, 1].map(side => {
+        const heading = Math.atan2(-nz * side, -nx * side);
+        const x = point.x + nx * side * (point.width / 2 + 1.35);
+        const z = point.z + nz * side * (point.width / 2 + 1.35);
+        return { x, z, heading, clear: circle(x, z, 2.05).every(p => cell.inCell(...p)) };
+      });
+    }).filter(point => point.clear).sort((a, b) => Math.hypot(a.x - cell.center.x, a.z - cell.center.z)
+      - Math.hypot(b.x - cell.center.x, b.z - cell.center.z))[0];
+    if (seat) {
+      const { x, z, heading } = seat;
+      courts.push(...difference([planRing(organicLoop(x, z, 2.05, 1.15, heading))], pavements));
+      features.push({ kind: 'bench', x, z, radius: .81, turn: heading + Math.PI / 2 });
+      journeyEvent = { x, z, y: elevation(x, z), heading, setting: 'reading-bench' };
+    }
+  }
   for (let i = 2; i < points.length - 2; i += 6) {
     const point = points[i], normal = across(points, i), side = i % 4 ? -1 : 1;
     const x = point.x + normal[0] * (point.width / 2 + .65) * side;
     const z = point.z + normal[1] * (point.width / 2 + .65) * side;
+    if (pond && Math.hypot(x - pond.x, z - pond.z) < pond.radius + 3.5) continue;
+    if (journeyEvent && !pond && Math.hypot(x - journeyEvent.x, z - journeyEvent.z) < 3.9) continue;
     const reach = cell.area > 500 ? 2.55 : 1.9;
     const inset = intersect(cell.paths, [planRing(circle(x, z, reach))]);
     if (!inset.some(part => areaOf(part) >= 5)) continue;
@@ -189,7 +224,8 @@ export function generatePark(cell, config, seed, terrain, context, group = lands
     if (reach > 2) addFurniture({ kind: 'table', x: x + normal[0] * .46 * side + normal[1] * 1.1,
       z: z + normal[1] * .46 * side - normal[0] * 1.1, radius: .57, turn: group.axis.turn });
   }
-  const planted = difference(intersect(cell.paths, offset(group.boundary, -.38)).flatMap(ringsOf), [...pavements, ...courts.flatMap(ringsOf)]);
+  const planted = difference(intersect(cell.paths, offset(group.boundary, -.38)).flatMap(ringsOf),
+    [...pavements, ...courts.flatMap(ringsOf), ...(pond ? [planRing(pond.bank)] : [])]);
   const edging = [], beds = [];
   for (const part of planted) {
     if (areaOf(part) < 6) continue;
@@ -251,7 +287,7 @@ export function generatePark(cell, config, seed, terrain, context, group = lands
   cover.renderRole = 'parkGround';
   cover.noShadow = true;
   structures.push(cover);
-  const planters = retainingPlanters(cell, context, elevation, pavements, seed);
+  const planters = pond ? { structures: [], features: [], finishes: [] } : retainingPlanters(cell, context, elevation, pavements, seed);
   structures.push(...planters.structures);
   features.push(...planters.features);
   finishes.push(...planters.finishes);
@@ -273,7 +309,7 @@ export function generatePark(cell, config, seed, terrain, context, group = lands
     trees.push({ kind:'tree', x,z,radius,turn:angle });
   }
   features.push(...trees);
-  return { id: cell.id, cell, group: group.key, joined: group.count > 1, surface: terrain.surface,
+  return { id: cell.id, cell, group: group.key, joined: group.count > 1, surface: terrain.surface, journeyEvent,
     contours: reliefContours(terrain, elevation), elevation, features, finishes, structures, steps,
     walk: walk.filter(point => cell.inCell(point.x, point.z)) };
 
@@ -283,6 +319,29 @@ export function generatePark(cell, config, seed, terrain, context, group = lands
   function addFurniture(item) {
     if (parkFeatureRing(item).every(point => contains(courts.flatMap(ringsOf), point))) features.push(item);
   }
+}
+
+function parkPond(cell, walk, pavements, elevation, context) {
+  const options = [];
+  for (const [i, point] of walk.entries()) {
+    if (i < 2 || i >= walk.length - 2) continue;
+    const [nx, nz] = across(walk, i);
+    for (const radius of [5.6, 4.1]) for (const side of [-1, 1]) {
+      const heading = Math.atan2(nz * side, nx * side), turn = heading + Math.PI / 2;
+      const shore = point.width / 2 + .45, reach = shore + radius + .9;
+      const x = point.x + nx * side * reach, z = point.z + nz * side * reach;
+      const bank = organicLoop(x, z, radius + .85, 1.32, turn, .23);
+      if (!bank.every(p => cell.inCell(...p)) || intersect([planRing(bank)], pavements).length) continue;
+      const water = organicLoop(x, z, radius, 1.29, turn, .23);
+      const heights = [[x, z], ...water].map(p => elevation(...p));
+      const level = Math.max(...heights) + .07, relief = level - Math.min(...heights);
+      const sx = point.x + nx * side * shore, sz = point.z + nz * side * shore, sy = elevation(sx, sz) + .08;
+      if (context.decksAt(x, z).some(deck => deck.y > level && deck.bottom < level + 2.1)) continue;
+      options.push({ x, z, radius, bank, water, level, score: relief * 12 + Math.hypot(x - cell.center.x, z - cell.center.z) - radius,
+        stop: { x: sx, y: sy, z: sz, heading, setting: 'park-pond', water: { reach: reach - shore, rise: level - sy, radius } } });
+    }
+  }
+  return options.sort((a, b) => a.score - b.score)[0];
 }
 
 function retainingPlanters(cell, context, elevation, walk, seed) {
@@ -406,6 +465,8 @@ export function addParkObjects(parent, parks) {
     if (kind === 'tree') {
       plant('trunk', '#625344', x, grade + radius * .72, z, .19, radius * 1.44, .19);
       plant('foliage', parkPalette.tree, x, grade + radius * 1.95, z, radius * 1.82, radius * 2.14, radius * 1.66);
+    } else if (kind === 'shrub') {
+      plant('foliage', parkPalette.planting, x, grade + radius * .40, z, radius * 1.9, radius * .94, radius * 1.52, turn);
     } else if (kind === 'bench') {
       plant('timber', parkPalette.frame, x, grade + .20, z, radius * 1.42, .40, .31, turn);
       plant('timber', parkPalette.bench, x, grade + .45, z, radius * 2, .10, .48, turn);

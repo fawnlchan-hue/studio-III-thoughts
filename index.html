@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mega Fawna's Studio III | West Village</title>
-<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=journey-playback"><link rel="stylesheet" href="./brand.css?v=white-blue">
+<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=journey-events"><link rel="stylesheet" href="./brand.css?v=white-blue">
 </head>
 <body>
 <header class="masthead">
@@ -36,6 +36,7 @@
       <button id="journey-back" type="button">Back to masterplan</button>
       <div id="journey-people" class="views" role="group" aria-label="Journey profile"></div>
       <label class="check"><input type="checkbox" id="journey-compare"> Compare all three</label>
+      <button id="journey-resident-route" type="button" hidden>Older resident’s community walk</button>
       <details id="journeys-panel" class="journey-edit">
         <summary>Focus area</summary>
         <div class="journey-edit-body">
@@ -72,6 +73,14 @@
       <section id="journey-presentation" hidden aria-labelledby="journey-moments-heading">
         <header class="journey-presentation-header">
           <h3 id="journey-moments-heading">Perspective moments</h3>
+          <details id="journey-stops" class="journey-edit">
+            <summary>Event parcels</summary>
+            <div class="journey-edit-body">
+              <label for="journey-event">Event</label><select id="journey-event"></select>
+              <label for="journey-event-parcel">Parcel</label><select id="journey-event-parcel" aria-describedby="journey-event-status"></select>
+              <p id="journey-event-status" role="status"></p>
+            </div>
+          </details>
           <button id="journey-follow" type="button">Follow in 3D</button>
         </header>
         <div id="journey-moments"></div>
@@ -85,6 +94,7 @@
           <div class="journey-playback-controls">
             <button id="journey-play" type="button">Play</button>
             <button id="journey-restart" type="button">Restart</button>
+            <label>Jump to event <select id="journey-event-seek"><option value="">Choose an event</option></select></label>
             <label>Speed <select id="journey-speed"><option value="1">1×</option><option value="2">2×</option><option value="4" selected>4×</option><option value="8">8×</option></select></label>
           </div>
         </div>

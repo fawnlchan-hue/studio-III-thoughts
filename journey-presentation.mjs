@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { inJourneyArea, journeyPathLabels, journeyPeople } from './journeys.mjs';
 import { organicLoop } from './park-landscape.mjs';
-import { familyJourneyScene, journeyFigure, olderJourneyScene, visitorJourneyScene } from './people.mjs';
+import { communityEntrance, familyJourneyScene, journeyEventFigure, journeyFigure, olderJourneyScene, visitorJourneyScene } from './people.mjs';
 
 const ns = 'http://www.w3.org/2000/svg';
 const vector = ({ x, y, z }) => new THREE.Vector3(x, y, z);
@@ -22,12 +22,13 @@ export function focusPlanBounds(ring) {
   return [x - radius, z - radius, 2 * radius, 2 * radius];
 }
 
-export const routeColors = { high: '#303c9c', moderate: '#596ee0', low: '#359bd8' };
+export const routeColors = { high: '#303c9c', moderate: '#596ee0', low: '#359bd8', access: '#82617c' };
 const mappedRoutes = new WeakMap();
 
 export function journeyLegend(routes, selected) {
   return [
-    ...Object.entries(journeyPathLabels).map(([tier, label]) => ({ label, color: routeColors[tier], type: 'tier' })),
+    ...Object.entries(journeyPathLabels).filter(([tier]) => tier !== 'access' || routes.some(([, route]) => route.moments.some(moment => moment.parcel)))
+      .map(([tier, label]) => ({ label, color: routeColors[tier], type: 'tier' })),
     { label: 'Under another network', color: '#303c9c', type: 'under' },
     ...routes.filter(([id]) => id !== selected).map(([id]) => ({ ...journeyPeople[id], type: 'comparison' })),
     ...(routes.length ? [{ label: 'Pause area', color: journeyPeople[selected].color, type: 'pause' }] : []),
@@ -70,7 +71,7 @@ function routeArtwork(route, trace) {
   return paths;
 }
 
-export function areaCirculation(area, routes, selected, highlight, trace) {
+export function areaCirculation(area, routes, selected, highlight, trace, parcelLabel = () => '') {
   const layer = svg('g', { 'data-layer': 'journeys', 'pointer-events': 'none' });
   if (!area) return layer;
   const shape = outline(area.ring), clip = svg('clipPath', { id: 'journey-focus-clip' });
@@ -127,10 +128,15 @@ export function areaCirculation(area, routes, selected, highlight, trace) {
       const size = symbolUnit * 1.55;
       if (!moment.seconds && highlight === i) shown.append(svg('circle', { cx: x, cy: z, r: size, fill: '#fff',
         stroke: journeyPeople[id].color, 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke' }));
-      shown.append(svg('text', { x: x - Math.sin(moment.angle) * size * 1.5, y: z + Math.cos(moment.angle) * size * 1.5,
-        fill: journeyPeople[id].color, stroke: '#fff', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke',
-        'paint-order': 'stroke', 'text-anchor': 'middle', 'dominant-baseline': 'central', 'font-family': 'system-ui',
-        'font-weight': 750, 'font-size': size, 'data-journey-moment-pin': i }, String(i + 1)));
+      const pin = svg('g', { 'data-journey-moment-pin': i, 'data-event': moment.staging,
+        ...(moment.parcel && { 'data-parcel': moment.parcel }) });
+      const label = parcelLabel(moment.parcel);
+      pin.append(svg('title', {}, [moment.activity, label].filter(Boolean).join(' · ')),
+        svg('circle', { cx: x, cy: z, r: size * .72, fill: '#fff', stroke: journeyPeople[id].color,
+          'stroke-width': 1.4, 'vector-effect': 'non-scaling-stroke' }),
+        svg('text', { x, y: z, fill: journeyPeople[id].color, 'text-anchor': 'middle', 'dominant-baseline': 'central',
+          'font-family': 'system-ui', 'font-weight': 750, 'font-size': size }, String(moment.order ?? i + 1)));
+      shown.append(pin);
     }
   }
   return layer;
@@ -181,14 +187,14 @@ export function riverViewpoint(point, ring, triangles, water, ground) {
 
 function stagedPerspective(moment, person, environment, width, height) {
   const { staging } = moment;
-  const { point, angle } = (staging === 'river-selfie' && environment?.riverView?.(moment.point)) || moment;
+  const { point, angle } = (!moment.parcel && staging === 'river-selfie' && environment?.riverView?.(moment.point)) || moment;
   const composition = compositions[staging];
   const ground = environment?.ground ?? (() => undefined);
   const anchor = vector(point), heading = new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle));
   const side = new THREE.Vector3(-heading.z, 0, heading.x);
   const onStage = (x, z) => anchor.clone().addScaledVector(heading, x).addScaledVector(side, z);
   let fieldScale = 1;
-  if (composition.footprint && environment) {
+  if (!moment.parcel && composition.footprint && environment) {
     // Keep the camera and temporary cast clear of buildings and overhead paths.
     let choice;
     const offsets = [0, 4, -4, 8, -8, 12, -12, 17, -17, 22, -22, 28, -28];
@@ -230,9 +236,11 @@ function stagedPerspective(moment, person, environment, width, height) {
     const at = onStage(x, z), height = ground(at.x, at.z, anchor.y);
     return Number.isFinite(height) && Math.abs(height - anchor.y) < .9 ? height - anchor.y : 0;
   };
-  const subject = person === 'elder' ? olderJourneyScene(staging, fieldScale)
+  const stagedEvent = moment.parcel && journeyEventFigure(person, staging, { ...point, parcel: moment.parcel });
+  stagedEvent?.step?.(point.water ? 3.1 : 1.8);
+  const subject = stagedEvent?.group ?? (moment.parcel ? journeyFigure(person) : person === 'elder' ? olderJourneyScene(staging, fieldScale)
     : person === 'family' ? familyJourneyScene(staging, staging === 'playground' ? () => 0 : level)
-      : visitorJourneyScene(staging, staging === 'podium-shops' ? () => .06 : level, fieldScale);
+      : visitorJourneyScene(staging, staging === 'podium-shops' ? () => .06 : level, fieldScale));
   subject.position.copy(anchor);
   subject.rotation.y = -angle;
   return { camera, subject, architecture: { staging, target, storyboard: person !== 'elder' } };
@@ -255,7 +263,10 @@ export async function perspectiveMoment(prepareViewport, moment, person, environ
   const figure = journeyFigure(person);
   figure.position.copy(target);
   figure.rotation.y = -angle;
-  return viewport.illustration({ cameraView: camera, width, height, subject: figure, architecture: { target } });
+  const subject = new THREE.Group();
+  subject.add(figure);
+  if (point.door) subject.add(communityEntrance(point.door));
+  return viewport.illustration({ cameraView: camera, width, height, subject, architecture: { target } });
 }
 
 function fitText(ctx, text, width) {
@@ -339,18 +350,21 @@ export async function journeyBoard(plan, area, person, routes, frames) {
   ctx.beginPath(); ctx.moveTo(987, 56); ctx.lineTo(987, 1025); ctx.stroke();
   ctx.fillStyle = '#624d66'; ctx.font = '600 29px system-ui';
   ctx.fillText('Perspective moments', right, 78);
-  const imageX = 1324, imageW = 512, imageH = 288;
+  const row = Math.min(306, 928 / frames.length), imageH = Math.min(288, row - 14), imageW = imageH * 16 / 9;
+  const imageX = 1580 - imageW / 2;
   for (const [i, { image, moment }] of frames.entries()) {
-    const y = 111 + 306 * i;
+    const y = 111 + row * i, base = y + (frames.length > 3 ? 45 : 89);
     ctx.drawImage(image, imageX, y, imageW, imageH);
     ctx.fillStyle = profile.color;
-    ctx.beginPath(); ctx.arc(right + 16, y + 89, 16, 0, 2 * Math.PI); ctx.fill();
+    ctx.beginPath(); ctx.arc(right + 16, base, 16, 0, 2 * Math.PI); ctx.fill();
     ctx.fillStyle = '#fff'; ctx.font = '600 19px system-ui'; ctx.textAlign = 'center';
-    ctx.fillText(String(i + 1), right + 16, y + 96); ctx.textAlign = 'left';
+    ctx.fillText(String(moment.order ?? i + 1), right + 16, base + 7); ctx.textAlign = 'left';
     ctx.fillStyle = '#30252c'; ctx.font = '600 28px system-ui';
-    const after = wrappedText(ctx, moment.activity, 235, right, y + 136, 32);
+    const after = wrappedText(ctx, moment.activity, Math.min(290, imageX - right - 20), right, base + 47, 32);
     ctx.font = '20px system-ui'; ctx.fillStyle = '#645565';
-    wrappedText(ctx, moment.description ?? (moment.seconds ? moment.seconds + ' s pause' : 'Walking moment'), 235, right, after + 34, 24);
+    if (moment.parcelLabel) ctx.fillText(moment.parcelLabel, right, after + 30);
+    wrappedText(ctx, moment.description ?? (moment.seconds ? moment.seconds + ' s pause' : 'Walking moment'),
+      235, right, after + (moment.parcelLabel ? 57 : 34), 24);
   }
   return canvas;
 }
