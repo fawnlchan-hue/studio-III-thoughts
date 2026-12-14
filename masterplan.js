@@ -254,6 +254,7 @@ const sceneLayers = [
   ['show-fauna', 'fauna', 'Fauna'], ['show-people', 'people', 'People & bikes'],
 ];
 const activityLayers = new Set(['people', 'fauna']);
+const objLayers = new Set(['terrain', 'river', 'context', 'network', 'generated', 'routes']);
 const readSceneLayers = source => Object.fromEntries(sceneLayers.map(([, key]) => [key, source?.[key] !== false]));
 
 function blankStudy(parcelRevision) {
@@ -904,7 +905,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   let sheets;
   let sheetsLoading;
   let drawingTab = 'studio';
-  let diagramSheetArea, diagramAreaDraft, selectingDiagramArea = false;
+  let diagramSheetArea, diagramAreaDraft, selectingDiagramArea = false, exportingAreaObj = false;
   let physicalCache, physicalMeasureTimer, physicalDraft;
   let sketchingCrop = false;
   let studioFrame, studioReady = false, designRevision = 0, lastStudioSync = null;
@@ -2450,7 +2451,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     .map(track => track.map(([x, z]) => [x, samplePath(x, z, 0), z])), sample);
   let circlingJourney = false, journeyDraft = null, activeJourneyPause = null;
   let journeyRouteDraft = null, journeyRouteUndo = [], journeySketchMessage = '';
-  let journeyFrames = new WeakMap(), unavailableJourneyRenders = new WeakSet(), journeyRenderRequest = 0, journeySceneJob;
+  let journeyFrames = new WeakMap(), unavailableJourneyRenders = new WeakSet(), journeyRenderRequest = 0, backgroundSceneJob;
   let playback, playbackFrame = 0;
   const journeysActive = () => mode === 'development' && tool === 'journeys';
   const activeJourneyArea = () => state.journeys.areas.find(area => area.id === state.journeys.focus);
@@ -2642,7 +2643,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('journey-moments').hidden = true;
     $('journey-render-status').textContent = 'Preparing the 3D site…';
     try {
-      const viewport = await prepareJourneyViewport();
+      const viewport = await prepareRenderViewport();
       if (session !== playback) return;
       if (!viewport) throw new Error('3D site unavailable');
       session.viewport = viewport;
@@ -2931,7 +2932,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         for (const [i, moment] of route.moments.entries()) {
           await yieldToBrowser();
           if (request !== journeyRenderRequest) return;
-          const image = await perspectiveMoment(prepareJourneyViewport, moment, person, setting);
+          const image = await perspectiveMoment(prepareRenderViewport, moment, person, setting);
           if (request !== journeyRenderRequest) return;
           image.setAttribute('role', 'img');
           image.setAttribute('data-style', 'architectural-render');
@@ -3170,6 +3171,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     diagramAreaDraft = undefined;
     $('select-diagram-area').setAttribute('aria-pressed', active);
     $('clear-diagram-area').disabled = !diagramSheetArea;
+    $('download-area-obj').disabled = active || !diagramSheetArea || exportingAreaObj;
     $('diagram-area-info').textContent = active ? 'Drag a rectangle on the plan.' : diagramSheetArea
       ? `${diagramSheetArea[2].toFixed(1)} × ${diagramSheetArea[3].toFixed(1)} m selected` : 'The current view is used until you select an area.';
     if (mode === 'drawing' && drawingTab === 'diagram') {
@@ -3720,10 +3722,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     if (includePosts && posts.length) yield [podiumPaving, podiumPostSurface(posts)];
     const standardGlass = glazing.filter(pane => !pane.program);
-    if (standardGlass.length) yield [podiumGlass, podiumGlazingSurface(standardGlass, designGround), 'detail'];
-    for (const entry of commercialPodiumSurfaces(glazing.filter(pane => pane.program), designGround)) yield [...entry, 'detail'];
+    if (standardGlass.length) yield [podiumGlass, podiumGlazingSurface(standardGlass, designGround), 'window'];
+    for (const [color, surface] of commercialPodiumSurfaces(glazing.filter(pane => pane.program), designGround))
+      yield [color, surface, facadeDrawingPart(surface)];
     for (const slab of podiums) if (slab.liftedFrontage) {
-      for (const entry of commercialFacadeSurfaces(slab, designGround)) yield [...entry, 'detail'];
+      for (const [color, surface] of commercialFacadeSurfaces(slab, designGround))
+        yield [color, surface, facadeDrawingPart(surface)];
     }
     for (const walk of [passage, passage?.branch].filter(Boolean)) {
       const drape = (x, z) => designGround(x, z, walk.points[0].y) + podiumWalkLift - .075;
@@ -3764,7 +3768,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const revision = modelRevision;
     const group = new THREE.Group();
     pendingScene = group;
-    const isCurrent = () => pendingScene === group && revision === modelRevision && (view === '3d' || background && journeysActive());
+    const isCurrent = () => pendingScene === group && revision === modelRevision &&
+      (view === '3d' || background && (journeysActive() || $('render-preview').open));
     try {
       await yieldToBrowser();
       if (!isCurrent() || !await renderInBatches(buildStudyScene(group), isCurrent) || !isCurrent()) return;
@@ -3790,19 +3795,21 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
   }
 
-  function* buildStudyScene(scene) {
+  function* buildStudyScene(scene, exportModel = false) {
     const splashActivities = scene.userData.splashActivities = [];
     const activity = state.context3D.activity;
     const smoothMassing = state.smoothMassing;
-    const visible = key => state.context3D[key] && (activity || !activityLayers.has(key));
+    const visible = key => exportModel ? objLayers.has(key) : state.context3D[key] && (activity || !activityLayers.has(key));
     const customProgramColor = program => Object.hasOwn(parcelUses, program)
       && state.appearance.programs[program].color.toLowerCase() !== parcelUses[program][1];
-    for (const [id, key] of sceneLayers) {
+    if (!exportModel) for (const [id, key] of sceneLayers) {
       $(id).setAttribute('aria-pressed', visible(key));
       $(id).disabled = !activity && activityLayers.has(key);
     }
-    view3D.showFauna(visible('fauna'));
-    view3D.showPeople(visible('people'));
+    if (!exportModel) {
+      view3D.showFauna(visible('fauna'));
+      view3D.showPeople(visible('people'));
+    }
     if (visible('people')) {
       const key = visible('generated') ? [...displayed.keys()].map(id => id + ':' + massingCache.get(id)?.key).join('|')
         + [...displayedParks.values()].map(park => park.id + ':' + park.key).join('|')
@@ -3814,7 +3821,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
     }
     const materials = {};
-    for (const object of decks.length ? [] : corridorObjects) {
+    for (const object of exportModel || decks.length ? [] : corridorObjects) {
       materials[object.path] = object.parts.map(part => {
         const tier = networkMaterialTiers.get(part.color?.join(','));
         const item = state.appearance.paths[tier];
@@ -3823,11 +3830,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     const showTerrain = visible('terrain'), showCells = visible('parcels');
     const parks = visible('generated') ? [...displayedParks.values()] : [];
-    const shownDecks = visible('network') ? decks.filter(layer => state.appearance.paths[layer.tier].deckVisible) : [];
+    const shownDecks = visible('network') ? decks.filter(layer => exportModel || state.appearance.paths[layer.tier].deckVisible) : [];
     const studyPaths = visible('routes') ? graph.guides.filter(guide => graph.grounds[guide.tier].visible).map(guide => ({
       ...guide, strip: studyPathStrip(guide, graph.grounds[guide.tier]),
     })) : [];
-    if (showCells || parks.length || showTerrain && (parcelGrades.size || shownDecks.length)) {
+    if (!exportModel && (showCells || parks.length || showTerrain && (parcelGrades.size || shownDecks.length))) {
       const parcels = showCells ? [...cells.values()].map(cell => ({
         rings: cell.rings, color: state.appearance.programs[cellUse(cell.id)].color,
       })) : [];
@@ -3851,11 +3858,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const paving = shownDecks.concat(studyPaths.flatMap(({ strip }) => strip ? [{ ...strip, triangles: strip.indices }] : []), stairs.layers);
     const replaceTerrain = paving.length && (showTerrain || showCells || parks.length);
     const trimGround = replaceTerrain ? groundBelowDecks(paving) : null;
-    view3D.apply({
-      layers: { ...Object.fromEntries(Object.keys(groups).map(group => [group, visible(group)])), terrain: !replaceTerrain && (showTerrain || showCells || parks.length > 0),
-        parcels: false, network: !decks.length && visible('network') },
-      cut: { axis: 'off', level: 0 }, edits: {}, materials,
-    });
+    const layers = { ...Object.fromEntries(Object.keys(groups).map(group => [group, visible(group)])),
+      terrain: !replaceTerrain && (showTerrain || showCells || parks.length > 0), parcels: false, network: !decks.length && visible('network') };
+    if (exportModel) scene.userData.sourceLayers = layers;
+    else view3D.apply({ layers, cut: { axis: 'off', level: 0 }, edits: {}, materials });
     yield;
     function addSurface({ positions, indices, uv, glazing, renderRole, keepStudyColor, noShadow }, color, flatShading = false, map = null) {
       if (!indices.length) return;
@@ -3874,10 +3880,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (replaceTerrain) for (const object of terrainObjects) {
       const key = shownDecks.map(layer => layer.tier).join('/') + (studyPaths.length ? '/' + groundNetworkKey : '') + stairs.key;
       const { walls, ...surface } = groundMeshForDecks(object,key,trimGround);
-      const mesh = addSurface({ ...surface, renderRole: 'terrain' }, '#ffffff', true, groundPaint.map);
+      const map = exportModel ? null : groundPaint.map;
+      const mesh = addSurface({ ...surface, renderRole: 'terrain' }, map ? '#ffffff' : terrainColor, true, map);
       if (mesh) {
         mesh.name = object.path;
-        mesh.material.alphaTest = .5;
+        if (map) mesh.material.alphaTest = .5;
         mesh.userData.studyGround = true;
       }
       if (showTerrain) {
@@ -3987,7 +3994,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
     };
     const terraceFurniture = [];
-    if (state.context3D.generated) {
+    if (visible('generated')) {
       if (casinoVisible()) for (const part of casino.parts) {
         const role = part.style === 'garden' ? 'planting' : ['glass', 'lobby'].includes(part.style) ? 'glazing' : 'commercial';
         batchSurface(casinoColors[part.style], { ...part, renderRole: role });
@@ -4041,9 +4048,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         }
         if (civic?.program === 'splash') {
           const elevation = (x, z) => parcelGround(id, x, z, cells.get(id).y);
-          const effect = createSplashActivity(civic, elevation, visible('people'));
-          scene.add(effect.droplets, effect.visitors);
-          splashActivities.push(effect);
+          if (!exportModel) {
+            const effect = createSplashActivity(civic, elevation, visible('people'));
+            scene.add(effect.droplets, effect.visitors);
+            splashActivities.push(effect);
+          }
           terraceFurniture.push({ features: civic.furniture, elevation: (x, z) => elevation(x, z) + .18 });
         }
         yield;
@@ -4058,7 +4067,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
       yield;
     }
-    for (const [id, config] of state.context3D.generated ? Object.entries(state.placed) : []) {
+    for (const [id, config] of visible('generated') ? Object.entries(state.placed) : []) {
       const item = placementFor(id, config);
       const program = cellUse(id), style = state.appearance.programs[program];
       const pivot = new THREE.Group();
@@ -4100,15 +4109,17 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         plaza.userData = { studyGeometry: true, studyMaterial: true };
         scene.add(plaza);
       }
-      const marker = new THREE.Mesh(new THREE.SphereGeometry(1.6, 10, 8), new THREE.MeshLambertMaterial({ color: '#f4d369' }));
-      marker.position.set(item.entrance.x, item.y + 1.5, item.entrance.z);
-      marker.userData = { studyGeometry: true, studyMaterial: true };
-      scene.add(marker);
+      if (!exportModel) {
+        const marker = new THREE.Mesh(new THREE.SphereGeometry(1.6, 10, 8), new THREE.MeshLambertMaterial({ color: '#f4d369' }));
+        marker.position.set(item.entrance.x, item.y + 1.5, item.entrance.z);
+        marker.userData = { studyGeometry: true, studyMaterial: true };
+        scene.add(marker);
+      }
       const target=item.node??item.pathEntry;
-      if (target && state.context3D.routes) addPath({ ...item.entrance, y: item.y }, target, '#f1c77a');
+      if (target && visible('routes') && !exportModel) addPath({ ...item.entrance, y: item.y }, target, '#f1c77a');
       yield;
     }
-    if (state.context3D.generated) addParkObjects(scene, [...displayedParks.values(), ...terraceFurniture]);
+    if (visible('generated')) addParkObjects(scene, [...displayedParks.values(), ...terraceFurniture]);
     if (plants.length) {
       const shrubs = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0),
         new THREE.MeshLambertMaterial({ color: '#506942', flatShading: true }), plants.length);
@@ -4138,13 +4149,15 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       const ground = graph.grounds[tier];
       const style = state.appearance.paths[tier];
       if (strip) addGroundStrip(strip, style);
-      addPath(a, b, style.color, ground);
+      if (!exportModel) addPath(a, b, style.color, ground);
     }
-    for (const connection of state.context3D.routes ? graph.connections.filter(item => !item.automatic && item.valid) : []) {
-      if (graph.grounds[connection.a.tier].visible && graph.grounds[connection.b.tier].visible) addPath(connection.a, connection.b, '#362238');
+    if (!exportModel && visible('routes')) {
+      for (const connection of graph.connections.filter(item => !item.automatic && item.valid)) {
+        if (graph.grounds[connection.a.tier].visible && graph.grounds[connection.b.tier].visible) addPath(connection.a, connection.b, '#362238');
+      }
+      const tested = computeWalk();
+      if (tested?.points) for (let i = 1; i < tested.points.length; i++) addPath(tested.points[i - 1], tested.points[i], '#f4ca5a');
     }
-    const tested = computeWalk();
-    if (state.context3D.routes && tested?.points) for (let i = 1; i < tested.points.length; i++) addPath(tested.points[i - 1], tested.points[i], '#f4ca5a');
 
     function addPath(a, b, color, ground) {
       const points = [];
@@ -4508,10 +4521,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     return view3D;
   }
 
-  async function prepareJourneyViewport() {
+  async function prepareRenderViewport() {
     const revision = modelRevision;
     if (revision === sceneRevision && view3D?.available()) return view3D;
-    if (journeySceneJob?.revision !== revision) {
+    if (backgroundSceneJob?.revision !== revision) {
       const task = (async () => {
         await yieldToBrowser();
         try {
@@ -4520,13 +4533,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           await rebuild3D(true);
           return sceneRevision === revision ? viewport : null;
         } finally {
-          if (journeySceneJob?.revision === revision) journeySceneJob = null;
+          if (backgroundSceneJob?.revision === revision) backgroundSceneJob = null;
           if (!view3D) $('stage').querySelector('canvas')?.remove();
         }
       })();
-      journeySceneJob = { revision, task };
+      backgroundSceneJob = { revision, task };
     }
-    return journeySceneJob.task;
+    return backgroundSceneJob.task;
   }
 
   async function open3D(request) {
@@ -4545,17 +4558,20 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
   }
 
-  let renderUrl, renderBlob, renderRequest = 0;
+  let renderUrl, renderBlob, renderName, renderRequest = 0;
   const preview = $('render-preview');
-  $('quick-render').addEventListener('click', async () => {
-    if (view !== '3d' || !currentGroup || !view3D?.available()) return;
+  async function showRender(title, name, draw) {
+    if (preview.open) return;
     const request = ++renderRequest;
+    renderName = name;
+    $('render-preview-title').textContent = title;
+    $('render-image').alt = title + ' of West Village';
     $('render-status').textContent = 'Rendering the current view…';
     $('render-image').hidden = $('render-download').hidden = true;
     preview.showModal();
     try {
       await yieldToBrowser();
-      const canvas = await view3D.illustration();
+      const canvas = await draw();
       const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
       if (!preview.open || request !== renderRequest) return;
       if (!png) throw new Error('Image unavailable');
@@ -4568,9 +4584,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       console.error(error);
       if (preview.open && request === renderRequest) $('render-status').textContent = 'The view could not be rendered. Close this preview and try again.';
     }
+  }
+  $('quick-render').addEventListener('click', () => {
+    if (view !== '3d' || !currentGroup || !view3D?.available()) return;
+    void showRender('Quick Render', 'west-village-quick-render.png', () => view3D.illustration());
   });
   $('render-download').addEventListener('click', () => {
-    if (renderBlob) download(renderBlob, 'image/png', 'west-village-quick-render.png');
+    if (renderBlob) download(renderBlob, 'image/png', renderName);
   });
   preview.addEventListener('close', () => {
     renderRequest++;
@@ -4578,6 +4598,38 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('render-image').removeAttribute('src');
     renderUrl = renderBlob = undefined;
   });
+
+  function renderCapturedView(camera) {
+    if (!camera || !Array.isArray(camera.target) || camera.target.length !== 3 || !camera.target.every(Number.isFinite) ||
+        ![camera.az, camera.el, camera.halfWidth, camera.halfHeight].every(Number.isFinite) ||
+        camera.halfWidth <= 0 || camera.halfHeight <= 0) return;
+    void showRender('Presentation render', 'west-village-presentation-render.png', async () => {
+      const [{ presentationFrame }, viewport] = await Promise.all([import('./presentation-render.mjs'), prepareRenderViewport()]);
+      if (!viewport) throw new Error('The current 3D scene is unavailable.');
+      const paths = walkingPathsInCells();
+      const [, , routes] = roamingApproaches(false);
+      const patios = [];
+      for (const id of displayed.keys()) for (const terrace of massingCache.get(id).terraces) {
+        const deck = { polygon: terrace.rings[0], holes: terrace.rings.slice(1) };
+        for (const table of terrace.features ?? []) {
+          if (table.kind !== 'patioTable') continue;
+          const angle = table.turn + Math.PI / 4;
+          for (const side of [-1, 1]) {
+            const x = table.x + Math.cos(angle) * side * 1.45;
+            const z = table.z + Math.sin(angle) * side * 1.45;
+            if (insideFootprint(x, z, deck) &&
+                !terrace.beds.some(([polygon, ...holes]) => insideFootprint(x, z, { polygon, holes }))) {
+              patios.push({ x, z, y: terrace.y + .025, angle: Math.atan2(table.z - z, table.x - x) });
+            }
+          }
+        }
+      }
+      return viewport.illustration(presentationFrame(camera, viewport.bounds, paths.concat(routes), patios));
+    });
+  }
+
+  const facadeDrawingPart = surface => surface.glazing || surface.windowFrames ? 'window' : 'detail';
+  const civicWindow = kind => ['glass', 'frame', 'rooflight'].includes(kind) ? 'window' : undefined;
 
   function drawingSnapshot(spec) {
     const result = [];
@@ -4643,12 +4695,26 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (lines.length) result.push({ group, polylines: lines });
     }
     function solid(item, group, part) {
-      const geometry = organicGeometry(item);
-      if (!geometry) return;
-      const points = geometry.attributes.position.array;
-      const positions = points.map((value, index) => value + [item.x, item.y, item.z][index % 3]);
-      addMesh(positions, geometry.index.array, group, part && drawingPart(part));
-      geometry.dispose();
+      if (!Array.isArray(item)) {
+        const geometry = organicGeometry(item);
+        if (!geometry) return;
+        const translation = [item.x, item.y, item.z];
+        const positions = geometry.attributes.position.array.map((value, index) => value + translation[index % 3]);
+        addMesh(positions, geometry.index.array, group, part && drawingPart(part));
+        geometry.dispose();
+        return;
+      }
+      const positions = [], indices = [];
+      for (const shape of item) {
+        const geometry = organicGeometry(shape);
+        if (!geometry) continue;
+        const offset = positions.length / 3;
+        const translation = [shape.x, shape.y, shape.z];
+        geometry.attributes.position.array.forEach((value, index) => positions.push(value + translation[index % 3]));
+        for (const index of geometry.index.array) indices.push(index + offset);
+        geometry.dispose();
+      }
+      if (indices.length) addMesh(positions, indices, group, drawingPart(part));
     }
     const parks = spec.layers.study && !spec.physical ? [...displayedParks.values()] : [];
     const stairs = parkStairCuts(parks), paths = spec.layers.network ? decks : [];
@@ -4687,7 +4753,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       trace([[a.x,a.z],[b.x,b.z]], 'routes', (x,z) => groundLevel(graph.grounds[tier],x,z,sample), false);
     }
     if (spec.layers.landmarks && casinoVisible()) for (const part of casino.parts) {
-      addMesh(part.positions, part.indices, 'landmarks');
+      const window = ['glass', 'lobby', 'mullion'].includes(part.style);
+      addMesh(part.positions, part.indices, 'landmarks', window ? drawingPart('window') : undefined);
     }
     if (spec.layers.study) {
       for (const [id, forms] of displayed) {
@@ -4698,21 +4765,24 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           if (part.groundFollowing && !spec.physical) {
             const { positions, indices } = amenityGroundSurface(id, part);
             addMesh(positions, indices, 'study');
-          } else if (!spec.physical || !part.surfaceOnly && !['water', 'lanes', 'glass'].includes(part.kind)) solid(part, 'study');
+          } else if (!spec.physical || !part.surfaceOnly && !['water', 'lanes', 'glass'].includes(part.kind)) solid(part, 'study', civicWindow(part.kind));
         }
-        if (!spec.physical) for (const { positions, indices } of platform.amenity?.panels ?? []) addMesh(positions, indices, 'study');
+        if (!spec.physical) for (const { positions, indices, kind } of platform.amenity?.panels ?? [])
+          addMesh(positions, indices, 'study', civicWindow(kind) ? drawingPart('window') : undefined);
         for (const item of forms) {
-          for (const { shape } of item.terraceBands ?? [{ shape: item }]) solid(shape, 'study', 'mass');
+          // Keep stepped levels of one building in one projected body.
+          if (spec.componentLinework && item.terraceBands?.length) solid(item.terraceBands.map(({ shape }) => shape), 'study', 'mass');
+          else for (const { shape } of item.terraceBands ?? [{ shape: item }]) solid(shape, 'study', 'mass');
           if (item.roofSlab) solid(item.roofSlab, 'study', 'slab');
           if (!spec.physical) {
             const { joins, shades, panes, columns, screens } = storeySlabMesh(item, false, spec.componentLinework);
             for (const surface of [joins, shades, panes]) {
-              if (surface?.indices.length) addMesh(surface.positions, surface.indices, 'study', drawingPart('detail'));
+              if (surface?.indices.length) addMesh(surface.positions, surface.indices, 'study', drawingPart(facadeDrawingPart(surface)));
             }
             for (const column of columns ?? []) addMesh(column.positions, column.indices, 'study', drawingPart('column'));
             for (const screen of screens ?? []) addMesh(screen.positions, screen.indices, 'study', drawingPart('screen'));
             for (const [, surface] of commercialFacadeSurfaces(item, designGround))
-              addMesh(surface.positions, surface.indices, 'study', drawingPart('detail'));
+              addMesh(surface.positions, surface.indices, 'study', drawingPart(facadeDrawingPart(surface)));
           }
         }
       }
@@ -4758,7 +4828,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           if(!weld.has(key)){weld.set(key,positions.length/3);positions.push(point.x,point.y,point.z);}
           indices.push(weld.get(key));
         }
-        addMesh(positions,indices,'landmarks', spec.componentLinework ? { name: mesh.name } : undefined);
+        const materials = [].concat(mesh.material ?? []);
+        const window = materials.length && materials.every(material => material.userData.architecturalGlazing);
+        addMesh(positions,indices,'landmarks', spec.componentLinework ? { name: mesh.name, ...(window && { part:'window' }) } : undefined);
       });
     }
     return result;
@@ -4796,6 +4868,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       showDrawingTab('studio');
     } else if (event.data?.type === 'mega-fawna:diagram-ready' && drawingTab === 'diagram-sheet') {
       $('studio-status').textContent = '';
+    } else if (event.data?.type === 'mega-fawna:presentation-render' && mode === 'drawing' && drawingTab === 'studio') {
+      renderCapturedView(event.data.camera);
     } else if (event.data?.type === 'mega-fawna:drawing-ready') {
       $('studio-status').textContent = '';
     } else if (event.data?.type === 'mega-fawna:drawing-error') {
@@ -4832,7 +4906,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (!studioFrame) {
         studioFrame = document.createElement('iframe');
         studioFrame.title = 'Mega Fawna Drawing Studio';
-        studioFrame.src = './drawing-studio/index.html?embedded=1&theme=white-blue&v=building-profiles';
+        studioFrame.src = './drawing-studio/index.html?embedded=1&theme=white-blue&v=presentation-render';
         $('studio-stage').append(studioFrame);
         $('studio-status').textContent = 'Opening Drawing Studio…';
       } else syncStudio();
@@ -5600,6 +5674,34 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     saveWorkspace();
   });
   $('diagram-to-sheet').addEventListener('click', () => showDrawingTab('diagram-sheet'));
+  $('download-area-obj').addEventListener('click', async () => {
+    if (!diagramSheetArea || selectingDiagramArea || exportingAreaObj) return;
+    const crop = [...diagramSheetArea];
+    const revision = modelRevision;
+    const button = $('download-area-obj'), status = $('area-obj-status');
+    const study = new THREE.Group();
+    exportingAreaObj = button.disabled = true;
+    status.hidden = false;
+    status.textContent = 'Preparing the 3D model…';
+    try {
+      await yieldToBrowser();
+      const { regionObj } = await import('./region-obj.mjs');
+      if (!await renderInBatches(buildStudyScene(study, true), () => revision === modelRevision) || revision !== modelRevision)
+        throw new Error('The design changed during export. Download the area again to use the latest model.');
+      status.textContent = 'Cropping the geometry and writing the OBJ…';
+      const objects = viewModel.objects.filter(object => study.userData.sourceLayers[object.group]);
+      const obj = await regionObj(crop, objects, study, yieldToBrowser);
+      if (!obj) throw new Error('No 3D geometry intersects the selected area.');
+      download(obj, obj.type, 'west-village-selected-area.obj');
+      status.textContent = 'OBJ ready. Model units are metres.';
+    } catch (error) {
+      status.textContent = error.message || 'The selected model could not be exported.';
+    } finally {
+      disposeStudyScene(study);
+      exportingAreaObj = false;
+      button.disabled = selectingDiagramArea || !diagramSheetArea;
+    }
+  });
   $('open-physical').addEventListener('click', () => showDrawingTab('physical'));
   $('sync-studio').addEventListener('click', () => syncStudio(true));
   $('edit-building').addEventListener('click', () => document.querySelector('[data-mode="building"]').click());

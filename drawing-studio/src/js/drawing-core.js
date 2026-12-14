@@ -80,7 +80,7 @@ function drawingGeometry(mesh, model) {
         glazing: kind === 'glass'
       };
       faces.push(face);
-      if (part && part !== 'detail') {
+      if (buildingProfilePart(part) || thinDrawingPart(part)) {
         if (!partFaces.has(group)) partFaces.set(group, []);
         partFaces.get(group).push(face);
       }

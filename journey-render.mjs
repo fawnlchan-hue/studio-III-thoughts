@@ -176,21 +176,25 @@ export function architecturalJourney({ renderer, scene, camera, sun, ambient, ou
     color: renderer.getClearColor(new THREE.Color()), alpha: renderer.getClearAlpha(), shadows: renderer.shadowMap.enabled,
     shadowUpdate: renderer.shadowMap.needsUpdate, sun: sun.visible, ambient: ambient.visible, outline: outline?.visible,
   };
-  const [warmth, intensity, elevation, bearing, haze] = sceneLight[architecture.staging] ?? sceneLight.stroll;
+  const [warmth, intensity, elevation, bearing, haze] = architecture.presentation
+    ? ['#fff0d7', 3.4, .75, -1.12, null] : sceneLight[architecture.staging] ?? sceneLight.stroll;
   const target = architecture.target;
   const front = camera.position.clone().sub(target).setY(0).normalize();
   front.applyAxisAngle(new THREE.Vector3(0, 1, 0), bearing);
   const key = new THREE.DirectionalLight(warmth, intensity * .64);
-  key.position.copy(target).addScaledVector(front, 36).add(new THREE.Vector3(0, elevation * 36, 0));
+  const radius = architecture.presentation ? Math.max(26, architecture.halfWidth, architecture.halfHeight) : 26;
+  const reach = radius * 36 / 26;
+  key.position.copy(target).addScaledVector(front, reach).add(new THREE.Vector3(0, elevation * reach, 0));
   key.target.position.copy(target);
   key.castShadow = true;
-  key.shadow.mapSize.set(1536, 1536);
-  Object.assign(key.shadow.camera, { left: -26, right: 26, top: 25, bottom: -25, near: .8, far: 130 });
+  key.shadow.mapSize.setScalar(architecture.presentation ? 2048 : 1536);
+  const halfHeight = radius * 25 / 26;
+  Object.assign(key.shadow.camera, { left: -radius, right: radius, top: halfHeight, bottom: -halfHeight, near: .8, far: radius * 5 });
   key.shadow.camera.updateProjectionMatrix();
   key.shadow.bias = -.00024;
   key.shadow.normalBias = .039;
   key.shadow.radius = 3.2;
-  const bounce = new THREE.HemisphereLight('#e2e9e6', '#c2b39a', 1.64);
+  const bounce = new THREE.HemisphereLight('#e2e9e6', '#c2b39a', architecture.presentation ? .92 : 1.64);
   const fill = new THREE.DirectionalLight('#d5e6f4', architecture.staging === 'podium-shops' ? 1.05 : .57);
   fill.position.copy(camera.position).add(new THREE.Vector3(0, 4, 0));
   fill.target.position.copy(target);
@@ -201,11 +205,11 @@ export function architecturalJourney({ renderer, scene, camera, sun, ambient, ou
     sun.visible = ambient.visible = false;
     scene.add(key, key.target, bounce, fill, fill.target);
     scene.background = scene.environment = studioSky();
-    scene.environmentIntensity = .52;
-    scene.fog = new THREE.FogExp2(haze, architecture.staging === 'river-selfie' ? .008 : .013);
+    scene.environmentIntensity = architecture.presentation ? .38 : .52;
+    scene.fog = architecture.presentation ? null : new THREE.FogExp2(haze, architecture.staging === 'river-selfie' ? .008 : .013);
     applyFinishes(scene, materials, originals);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.1;
+    renderer.toneMappingExposure = architecture.presentation ? 1.0 : 1.1;
     renderer.shadowMap.enabled = renderer.shadowMap.needsUpdate = true;
     renderer.setPixelRatio(1);
     renderer.setSize(width, height, false);
@@ -233,11 +237,12 @@ export function architecturalJourney({ renderer, scene, camera, sun, ambient, ou
     sun.visible = state.sun;
     if (outline) outline.visible = state.outline;
   }
-  finishFrame(canvas, context, depth, camera, architecture.storyboard);
+  finishFrame(canvas, context, depth, camera, architecture.storyboard,
+    architecture.presentation ? camera.position.distanceTo(target) - 30 : 0);
   return canvas;
 }
 
-function finishFrame(canvas, context, depth, camera, storyboard) {
+function finishFrame(canvas, context, depth, camera, storyboard, depthOrigin) {
   const { width, height } = canvas;
   const blur = Object.assign(document.createElement('canvas'), { width, height });
   const soft = blur.getContext('2d', { willReadFrequently: true });
@@ -256,8 +261,9 @@ function finishFrame(canvas, context, depth, camera, storyboard) {
       const p = y * width + x, i = p * 4;
       const d = (depthRow + Math.floor(x * depth.width / width)) * 4;
       const fraction = (depth.pixels[d] + depth.pixels[d+1] / 256 + depth.pixels[d+2] / 65536) / 256;
-      const distance = camera.near * camera.far / (camera.far - fraction * (camera.far - camera.near));
-      const haze = Math.min(1, Math.max(0, (distance - 14) / 94));
+      const distance = camera.isOrthographicCamera ? camera.near + fraction * (camera.far - camera.near)
+        : camera.near * camera.far / (camera.far - fraction * (camera.far - camera.near));
+      const haze = Math.min(1, Math.max(0, (distance - depthOrigin - 14) / 94));
       const defocus = .32 + .19 * haze;
       const px = (x / width - .5) * 2;
       const shade = 1 - .017 * (px * px + py * py);

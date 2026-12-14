@@ -471,9 +471,11 @@
       </section>
       <div id="diagram-controls">
       <h2>Presentation plan</h2>
-      <div class="actions"><button id="select-diagram-area" type="button" aria-pressed="false">Select sheet area</button><button id="clear-diagram-area" type="button" disabled>Clear area</button></div>
+      <div class="actions"><button id="select-diagram-area" type="button" aria-pressed="false">Select area</button><button id="clear-diagram-area" type="button" disabled>Clear area</button></div>
       <p id="diagram-area-info" class="hint" aria-live="polite"></p>
       <button id="diagram-to-sheet" type="button" class="primary">Place on Drawing Studio sheet</button>
+      <button id="download-area-obj" type="button" disabled>Download area as OBJ</button>
+      <p id="area-obj-status" class="hint" role="status" hidden></p>
       <div id="drawing-layers"></div>
       <section class="legend-panel program-legend-panel">
         <h2>Parcel programs</h2><ul id="diagram-program-legend" class="program-legend"></ul>
@@ -494,7 +496,7 @@
     const fresh = path => path + '?studio=' + revision;
     const modules = [
       'amenities', 'appearance', 'building-obj', 'cell-massing', 'drawing-sheets', 'fauna', 'journey-presentation', 'journey-render', 'journeys', 'massing-smooth', 'model-view', 'network-decks',
-      'parcel-migration', 'park-landscape', 'parks', 'people', 'physical-model', 'plan-core', 'print-kit', 'print-solids', 'quick-render', 'site-grading', 'solar-study', 'tectonics'
+      'parcel-migration', 'park-landscape', 'parks', 'people', 'physical-model', 'plan-core', 'presentation-render', 'print-kit', 'print-solids', 'quick-render', 'region-obj', 'site-grading', 'solar-study', 'tectonics'
     ];
     const imports = { three: './vendor/three.module.js' };
     for (const name of modules) {

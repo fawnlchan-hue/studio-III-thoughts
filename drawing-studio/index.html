@@ -173,6 +173,7 @@
           <div class="stage-header">
             <div class="stage-title"><h2 id="drawingSheetTitle">Drawing sheet</h2><span id="sheetViewContext"></span></div>
             <div class="stage-actions">
+              <button type="button" id="renderCapturedView" aria-haspopup="dialog" hidden>Presentation render</button>
               <button type="button" id="expandDrawing" aria-haspopup="dialog" disabled>Expand sheet</button>
               <button type="button" class="primary" id="openSheetExport" aria-haspopup="dialog" disabled>Export…</button>
             </div>
@@ -710,10 +711,10 @@
     <script src="src/js/util.js"></script>
     <script src="src/js/contrast.js"></script>
     <script src="src/js/project-file.js"></script>
-    <script src="src/js/drawing-core.js?v=building-profiles"></script>
-    <script src="src/js/drawing-columns.js?v=building-profiles"></script>
-    <script src="src/js/drawing-render.js?v=building-profiles"></script>
-    <script src="src/js/model-import.js?v=component-linework"></script>
+    <script src="src/js/drawing-core.js?v=overlapping-masses"></script>
+    <script src="src/js/drawing-columns.js?v=overlapping-masses"></script>
+    <script src="src/js/drawing-render.js?v=overlapping-masses"></script>
+    <script src="src/js/model-import.js?v=overlapping-masses"></script>
     <script src="src/js/navigate.js"></script>
     <script src="src/vendor/opentype.min.js"></script>
     <script src="src/vendor/label-font.js"></script>
@@ -721,8 +722,8 @@
     <script src="src/js/drawing-psd.js"></script>
     <script src="src/js/workspace.js?v=sheet-settings"></script>
     <script src="src/js/sheet-export-ui.js"></script>
-    <script src="src/js/drawing-ui.js?v=component-linework"></script>
+    <script src="src/js/drawing-ui.js?v=presentation-render"></script>
     <script src="src/js/studio-art.js"></script>
-    <script src="src/js/app.js?v=component-linework"></script>
+    <script src="src/js/app.js?v=presentation-render"></script>
   </body>
 </html>

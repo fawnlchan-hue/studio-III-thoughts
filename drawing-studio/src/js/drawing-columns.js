@@ -103,7 +103,8 @@ function drawingPartMarks({ id, part, component, polygons }, occlusion, width, t
     function strokeMark(run, exterior = false) {
       const a = run[0], b = run.at(-1), dx = b[0] - a[0], dy = b[1] - a[1];
       const illumination = light ? clamp((1 + (dy * light[0] - dx * light[1]) / (Math.hypot(dx, dy) || 1)) / 2, 0, 1) : undefined;
-      return { ...mark, illumination, fine: !exterior, boundary: exterior ? 'silhouette' : '', command: command(run) };
+      const boundary = exterior ? 'silhouette' : part === 'mass' ? 'building' : '';
+      return { ...mark, illumination, fine: !boundary, boundary, command: command(run) };
     }
     function profileMarks(run) {
       if (thin) return [strokeMark(run)];

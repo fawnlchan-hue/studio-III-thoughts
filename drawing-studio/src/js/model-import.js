@@ -100,12 +100,13 @@ const dispose = (o) => {
 
 // Layers whose names suggest glazing go into the "see through" glass buffer.
 const GLASS_LAYER = /glass|glazing|window|curtain|vitrine/i;
-const DRAWING_PARTS = new Set(['column', 'screen', 'slab', 'mass', 'detail']);
+const DRAWING_PARTS = new Set(['column', 'screen', 'slab', 'mass', 'detail', 'window']);
 function drawingPartOf(name) {
   if (typeof name !== 'string' || name === 'Study massing') return '';
   const words = name.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/);
   if (words.some(word => /^(columns?|pillars?|piers?|posts?)$/.test(word))) return 'column';
   if (words.some(word => /^(screens?|louvers?|louvres?)$/.test(word))) return 'screen';
+  if (words.some(word => /^(glass|glazing|windows?|mullions?|curtainwall|vitrines?|rooflights?)$/.test(word))) return 'window';
   if (words.some(word => /^(slabs?|floorplates?)$/.test(word)) || /floor[ _-]plate/i.test(name)) return 'slab';
   if (words.some(word => /^(mass|masses|massing)$/.test(word))) return 'mass';
   return '';

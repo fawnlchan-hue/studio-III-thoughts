@@ -1788,6 +1788,7 @@ const openDrawingWorkspace = (() => {
     if (!plane && settings.view === 'aligned') settings.view = 'axo';
     if (!base && settings.view === 'nav') settings.view = 'axo';
     if (!planDiagram && settings.view === 'diagram') settings.view = 'axo';
+    $('renderCapturedView').hidden = !load.canRenderCurrentCapture();
     $('drawingStorey').value = Number(settings.storey.toFixed(3));
     $('drawingBodies').value = settings.bodies;
     syncCompass();
@@ -2489,8 +2490,12 @@ const openDrawingWorkspace = (() => {
     queueDrawing();
   }
   $('useNavView').onclick = () => setBase(load.captureView?.() ?? viewer.snapshot(), true);
+  $('renderCapturedView').onclick = () => {
+    if (settings.view === 'nav' && base) load.renderCapture?.(base);
+  };
 
   load.setBase = setBase;
+  load.canRenderCurrentCapture = () => settings.view === 'nav' && Boolean(base) && Boolean(load.canRenderCapture?.());
   load.setPlanDiagram = setPlanDiagram;
   load.refresh = queueDrawing;
   load.projectState = projectDrawingState;

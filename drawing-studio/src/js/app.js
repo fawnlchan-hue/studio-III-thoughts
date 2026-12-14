@@ -94,7 +94,7 @@
   }
   const yieldForImport = () => new Promise((resolve) => setTimeout(resolve, 20));
   const embedded = new URLSearchParams(location.search).has('embedded') && window.parent !== window;
-  let siteScope = null, showModelAfterImport = false;
+  let siteScope = null, siteModel = null, showModelAfterImport = false;
 
   // Same-origin handoff from Mega Fawna's Design workspace. Keep the first
   // datum and sheet settings when later revisions update the same model scope.
@@ -179,6 +179,8 @@
         projectId = null;
         projectName = '';
         siteScope = scope;
+        siteModel = model;
+        $('renderCapturedView').hidden = !openDrawingWorkspace.canRenderCurrentCapture();
         window.parent.postMessage({type:'mega-fawna:drawing-ready'}, location.origin);
       } catch (error) {
         say('Could not open the site design: ' + error.message,'error');
@@ -465,6 +467,25 @@
   };
   $('navExtents').onclick = () => viewer.zoomExtents();
   openDrawingWorkspace.captureView = captureView;
+  openDrawingWorkspace.canRenderCapture = () => embedded && Boolean(siteModel) && current === siteModel;
+  openDrawingWorkspace.renderCapture = camera => {
+    if (!openDrawingWorkspace.canRenderCapture()) return;
+    const [datumX, datumZ, datumY] = current.datum;
+    const target = [...camera.target];
+    let { halfWidth, halfHeight } = camera;
+    if (camera.region) {
+      const { left, right, top, bottom } = camera.region;
+      const axes = orbitBasis(camera);
+      const across = (left + right) / 2 - dot(target, axes.right);
+      const vertical = -(top + bottom) / 2 - dot(target, axes.up);
+      for (let axis = 0; axis < 3; axis++) target[axis] += across * axes.right[axis] + vertical * axes.up[axis];
+      halfWidth = (right - left) / 2;
+      halfHeight = (bottom - top) / 2;
+    }
+    window.parent.postMessage({ type: 'mega-fawna:presentation-render',
+      camera: { az: camera.az, el: camera.el, target: [target[0] - datumX, target[1] + datumY, target[2] + datumZ], halfWidth, halfHeight }
+    }, location.origin);
+  };
   areaToggle.onclick = () => {
     const armed = !areaOverlay.hasAttribute('data-armed');
     if (armed) {
