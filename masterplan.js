@@ -277,13 +277,27 @@ function readViewpoints(values) {
     const camera = record?.camera;
     if (!name || !vector(camera?.position) || !vector(camera.target)
       || !Number.isFinite(camera.size) || camera.size <= 0 || !Number.isFinite(camera.zoom) || camera.zoom <= 0) return [];
-    const { position, target, size, zoom, view, frame } = camera;
+    const { position, target, size, zoom, view, frame, aspect } = camera;
     return [{ name, camera: { position, target, size, zoom,
       view: ['axo', 'plan', 'elevation'].includes(view) ? view : 'axo',
       frame: ['project', 'site'].includes(frame) ? frame : 'project',
       projection: camera.projection === 'perspective' ? 'perspective' : 'orthographic',
-      focalLength: cameraFocalLength(camera.focalLength) } }];
+      focalLength: cameraFocalLength(camera.focalLength),
+      aspect: Number.isFinite(aspect) && aspect > 0 ? aspect : undefined } }];
   });
+}
+
+function savedViewFrame(camera) {
+  const [x, y, z] = camera.position.map((value, index) => value - camera.target[index]);
+  const distance = Math.hypot(x, y, z);
+  if (!(distance > 0) || !Number.isFinite(distance)) return null;
+  const aspect = camera.aspect ?? 1.6;
+  const perspectiveDistance = camera.projection === 'perspective' ? distance : undefined;
+  // Match the Masterplan's 35 mm film gauge at the aspect ratio used when saving the camera.
+  const span = perspectiveDistance ? distance * 35 / (camera.focalLength * Math.max(1, aspect)) : camera.size;
+  const halfHeight = span / (2 * camera.zoom);
+  return { target: camera.target, az: Math.atan2(z, x), el: Math.atan2(y, Math.hypot(x, z)),
+    halfHeight, halfWidth: halfHeight * aspect, perspectiveDistance };
 }
 
 function svg(tag, attrs = {}, text) {
@@ -908,7 +922,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   let diagramSheetArea, diagramAreaDraft, selectingDiagramArea = false, exportingAreaObj = false;
   let physicalCache, physicalMeasureTimer, physicalDraft;
   let sketchingCrop = false;
-  let studioFrame, studioReady = false, designRevision = 0, lastStudioSync = null;
+  let studioFrame, studioReady = false, designRevision = 0, lastStudioSync = null, studioViewToOpen = '';
   let restoring = true;
   let restored = {};
   try { restored = JSON.parse(localStorage.getItem(key + '.workspace')) ?? {}; } catch {}
@@ -1043,8 +1057,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   for (const [id, cell] of cells) cellGraphics.set(id, ringPath(cell.rings));
 
-  async function stash() {
-    designRevision++;
+  async function stash({ geometry = true } = {}) {
+    if (geometry) designRevision++;
     saveWorkspace();
     if (!database) {
       $('status').textContent = 'Browser storage unavailable. Download a study to keep edits.';
@@ -4354,6 +4368,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     options(viewChoice, state.viewpoints.map(({ name }, i) => [String(i), name]));
     if (state.viewpoints[index]) viewChoice.selectedIndex = index;
     $('saved-view-library').hidden = !state.viewpoints.length;
+    syncStudioViews();
   }
 
   function setViewportToolsReady(ready) {
@@ -4389,7 +4404,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     updateSavedViews(state.viewpoints.length - 1);
     viewStatus.textContent = 'View saved.';
     input.value = '';
-    void stash();
+    void stash({ geometry: false });
   });
   $('recall-view').addEventListener('click', () => {
     viewStatus.textContent = recallView(viewChoice.selectedIndex) ? '' : 'This viewpoint can no longer be framed.';
@@ -4398,8 +4413,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const entry = state.viewpoints[viewChoice.selectedIndex];
     if (!entry || !view3D?.available() || !applyCameraPosition()) return;
     entry.camera = view3D.cameraState();
+    syncStudioViews();
     viewStatus.textContent = 'Camera updated.';
-    void stash();
+    void stash({ geometry: false });
   });
   $('remove-view').addEventListener('click', () => {
     const index = viewChoice.selectedIndex;
@@ -4408,7 +4424,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     updateSavedViews(Math.min(index, state.viewpoints.length - 1));
     viewStatus.textContent = 'View removed.';
     if (!state.viewpoints.length) $('saved-view-name').focus();
-    void stash();
+    void stash({ geometry: false });
+  });
+  $('draw-saved-view').addEventListener('click', () => {
+    const entry = state.viewpoints[viewChoice.selectedIndex];
+    if (!entry) return;
+    studioViewToOpen = entry.name;
+    drawingTab = 'studio';
+    document.querySelector('[data-mode="drawing"]').click();
   });
 
   function showPresentationView(index) {
@@ -4595,11 +4618,15 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     renderUrl = renderBlob = undefined;
   });
 
-  function renderCapturedView(camera) {
+  function renderCapturedView(camera, name = '') {
     if (!camera || !Array.isArray(camera.target) || camera.target.length !== 3 || !camera.target.every(Number.isFinite) ||
         ![camera.az, camera.el, camera.halfWidth, camera.halfHeight].every(Number.isFinite) ||
+        (camera.perspectiveDistance !== undefined && (!Number.isFinite(camera.perspectiveDistance) || camera.perspectiveDistance <= 0)) ||
         camera.halfWidth <= 0 || camera.halfHeight <= 0) return;
-    void showRender('Presentation render', 'west-village-presentation-render.png', async () => {
+    const suffix = name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
+    const title = name ? 'Presentation render · ' + name : 'Presentation render';
+    const file = 'west-village-presentation-render' + (suffix ? '-' + suffix : '') + '.png';
+    void showRender(title, file, async () => {
       const [{ presentationFrame }, viewport] = await Promise.all([import('./presentation-render.mjs'), prepareRenderViewport()]);
       if (!viewport) throw new Error('The current 3D scene is unavailable.');
       const paths = walkingPathsInCells();
@@ -4794,6 +4821,15 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     return result;
   }
 
+  function syncStudioViews(open = '') {
+    if (!studioFrame || !studioReady) return;
+    const views = state.viewpoints.flatMap(({ name, camera }) => {
+      const frame = savedViewFrame(camera);
+      return frame ? [{ name, frame }] : [];
+    });
+    studioFrame.contentWindow.postMessage({ type: 'mega-fawna:saved-views', views, open }, location.origin);
+  }
+
   function syncStudio(force = false) {
     if (!studioFrame || !studioReady) return;
     const diagramOnly = drawingTab === 'diagram-sheet';
@@ -4801,6 +4837,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     studioFrame.contentWindow.postMessage({ type: 'mega-fawna:plan-diagram', graphic,
       frame: diagramSheetArea ?? frame, open: diagramOnly }, location.origin);
     if (diagramOnly) return;
+    syncStudioViews(studioViewToOpen);
+    studioViewToOpen = '';
     const revision = designRevision;
     if (!force && revision === lastStudioSync) return;
     const scope = 'site';
@@ -4827,9 +4865,15 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     } else if (event.data?.type === 'mega-fawna:diagram-ready' && drawingTab === 'diagram-sheet') {
       $('studio-status').textContent = '';
     } else if (event.data?.type === 'mega-fawna:presentation-render' && mode === 'drawing' && drawingTab === 'studio') {
-      renderCapturedView(event.data.camera);
+      const { camera, name, masterplanView } = event.data;
+      if (typeof masterplanView === 'string') {
+        const entry = state.viewpoints.find(view => view.name === masterplanView);
+        if (entry) renderCapturedView(savedViewFrame(entry.camera), entry.name);
+      } else renderCapturedView(camera, typeof name === 'string' ? name.slice(0, 80) : '');
     } else if (event.data?.type === 'mega-fawna:drawing-ready') {
       $('studio-status').textContent = '';
+    } else if (event.data?.type === 'mega-fawna:custom-drawing-model') {
+      lastStudioSync = null;
     } else if (event.data?.type === 'mega-fawna:drawing-error') {
       $('studio-status').textContent = 'Could not sync the design. Open a model in Drawing Studio or retry.';
       lastStudioSync = null;
@@ -4864,7 +4908,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (!studioFrame) {
         studioFrame = document.createElement('iframe');
         studioFrame.title = 'Mega Fawna Drawing Studio';
-        studioFrame.src = './drawing-studio/index.html?embedded=1&theme=white-blue&v=reference-sheet-pens';
+        studioFrame.src = './drawing-studio/index.html?embedded=1&theme=white-blue&v=saved-camera-views';
         $('studio-stage').append(studioFrame);
         $('studio-status').textContent = 'Opening Drawing Studio…';
       } else syncStudio();

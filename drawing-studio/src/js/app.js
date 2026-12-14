@@ -95,6 +95,16 @@
   const yieldForImport = () => new Promise((resolve) => setTimeout(resolve, 20));
   const embedded = new URLSearchParams(location.search).has('embedded') && window.parent !== window;
   let siteScope = null, siteModel = null, showModelAfterImport = false;
+  let masterplanViews = [], masterplanViewToOpen = '';
+
+  function syncMasterplanViews() {
+    const siteAvailable = openDrawingWorkspace.canRenderCapture();
+    openDrawingWorkspace.setMasterplanViews(siteAvailable ? masterplanViews : []);
+    if (siteAvailable && !busy && masterplanViewToOpen) {
+      openDrawingWorkspace.openMasterplanView(masterplanViewToOpen);
+      masterplanViewToOpen = '';
+    }
+  }
 
   // Same-origin handoff from Mega Fawna's Design workspace. Keep the first
   // datum and sheet settings when later revisions update the same model scope.
@@ -102,6 +112,15 @@
     document.body.classList.add('mega-fawna-embedded');
     window.addEventListener('message', async event => {
       if (event.origin !== location.origin || event.source !== window.parent) return;
+      if (event.data?.type === 'mega-fawna:saved-views') {
+        const { views, open } = event.data;
+        masterplanViews = Array.isArray(views)
+          ? views.filter(view => typeof view?.name === 'string' && validSavedCamera(view.frame))
+          : [];
+        if (open) masterplanViewToOpen = open;
+        syncMasterplanViews();
+        return;
+      }
       if (event.data?.type === 'mega-fawna:plan-diagram') {
         if (event.data.open) {
           if (!current) {
@@ -124,7 +143,7 @@
       const { meshes, scope } = event.data;
       if (!Array.isArray(meshes) || !['project','site'].includes(scope) || busy) return;
       const id = 'mega-fawna:west-village:' + scope;
-      const replacing = siteScope === scope && current;
+      const replacing = siteScope === scope && current === siteModel;
       setImportBusy(true);
       try {
         loadingModel('Preparing West Village drawing geometry…');
@@ -186,6 +205,7 @@
       } finally {
         showModelAfterImport = false;
         setImportBusy(false);
+        syncMasterplanViews();
       }
     });
     window.parent.postMessage({type:'mega-fawna:drawing-online'}, location.origin);
@@ -237,6 +257,10 @@
     const summary = `${source}: ${model.layers.length} layer${model.layers.length === 1 ? '' : 's'}, ${model.triangleCount.toLocaleString()} triangles, ${height} tall · ${unitNote}.`;
     if (model.warnings.length) say(summary, 'warn', model.warnings);
     else say(summary);
+    if (embedded && siteModel && !identity?.startsWith('mega-fawna:west-village:')) {
+      window.parent.postMessage({ type: 'mega-fawna:custom-drawing-model' }, location.origin);
+      syncMasterplanViews();
+    }
   }
 
   openDrawingWorkspace.onApplyLayers = () => {
@@ -466,7 +490,16 @@
   $('navExtents').onclick = () => viewer.zoomExtents();
   openDrawingWorkspace.captureView = captureView;
   openDrawingWorkspace.canRenderCapture = () => embedded && Boolean(siteModel) && current === siteModel;
-  openDrawingWorkspace.renderCapture = camera => {
+  openDrawingWorkspace.masterplanFrame = ({ name, frame }) => {
+    const [datumX, datumZ, datumY] = current.datum;
+    const [x, y, z] = frame.target;
+    return { ...frame, masterplanName: name, target: [x + datumX, y - datumY, z - datumZ] };
+  };
+  openDrawingWorkspace.renderMasterplanView = masterplanView => {
+    if (!openDrawingWorkspace.canRenderCapture()) return;
+    window.parent.postMessage({ type: 'mega-fawna:presentation-render', masterplanView }, location.origin);
+  };
+  openDrawingWorkspace.renderCapture = (camera, name) => {
     if (!openDrawingWorkspace.canRenderCapture()) return;
     const [datumX, datumZ, datumY] = current.datum;
     const target = [...camera.target];
@@ -480,8 +513,9 @@
       halfWidth = (right - left) / 2;
       halfHeight = (bottom - top) / 2;
     }
-    window.parent.postMessage({ type: 'mega-fawna:presentation-render',
-      camera: { az: camera.az, el: camera.el, target: [target[0] - datumX, target[1] + datumY, target[2] + datumZ], halfWidth, halfHeight }
+    window.parent.postMessage({ type: 'mega-fawna:presentation-render', name,
+      camera: { az: camera.az, el: camera.el, target: [target[0] - datumX, target[1] + datumY, target[2] + datumZ],
+        halfWidth, halfHeight, perspectiveDistance: camera.perspectiveDistance }
     }, location.origin);
   };
   areaToggle.onclick = () => {

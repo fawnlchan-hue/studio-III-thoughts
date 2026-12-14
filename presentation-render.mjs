@@ -1,11 +1,14 @@
-import { MathUtils, OrthographicCamera, Group, Vector3 } from 'three';
+import { MathUtils, OrthographicCamera, PerspectiveCamera, Group, Vector3 } from 'three';
 import { walkingJourneyFigure } from './people.mjs';
 
 export function presentationFrame(view, bounds, walks, patios = []) {
-  const { az, el, halfWidth, halfHeight } = view;
+  const { az, el, halfWidth, halfHeight, perspectiveDistance } = view;
   const target = new Vector3().fromArray(view.target);
-  const distance = bounds.getSize(new Vector3()).length() + bounds.getCenter(new Vector3()).distanceTo(target);
-  const camera = new OrthographicCamera(-halfWidth, halfWidth, halfHeight, -halfHeight, .05, distance * 2.05);
+  const siteDepth = bounds.getSize(new Vector3()).length() + bounds.getCenter(new Vector3()).distanceTo(target);
+  const distance = perspectiveDistance ?? siteDepth;
+  const camera = perspectiveDistance
+    ? new PerspectiveCamera(MathUtils.radToDeg(2 * Math.atan(halfHeight / distance)), halfWidth / halfHeight, .05, distance + siteDepth)
+    : new OrthographicCamera(-halfWidth, halfWidth, halfHeight, -halfHeight, .05, distance * 2.05);
   camera.position.copy(target).addScaledVector(new Vector3(
     Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az)
   ), distance);

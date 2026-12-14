@@ -209,7 +209,8 @@ const openDrawingWorkspace = (() => {
 
   const viewList = $('savedViews'), viewName = $('savedViewName'), viewStatus = $('savedViewStatus'),
     viewDialog = $('savedViewDialog'), viewError = $('savedViewError');
-  let selectedViewName = '', viewAction = '';
+  let selectedViewName = '', selectedMasterplanView = false, viewAction = '';
+  let masterplanViews = [];
   const viewsStorageKey = () => storageKey + '-views-' + modelIdentity;
   const activeStorageKey = () => storageKey + '-active-' + modelIdentity;
   const isWestVillage = () => modelIdentity?.startsWith('mega-fawna:west-village:') === true;
@@ -293,6 +294,7 @@ const openDrawingWorkspace = (() => {
       camera.target = camera.target.map((coordinate) => coordinate * ratio);
       camera.halfWidth *= ratio;
       camera.halfHeight *= ratio;
+      if (Number.isFinite(camera.perspectiveDistance)) camera.perspectiveDistance *= ratio;
       if (camera.region) for (const edge of ['left', 'top', 'right', 'bottom']) camera.region[edge] *= ratio;
     }
   }
@@ -317,38 +319,52 @@ const openDrawingWorkspace = (() => {
         .filter(([, color]) => color));
     applyLayers(sourceModel.layers);
   }
-  function refreshSavedViews(selection = '') {
-    viewList.replaceChildren(...savedViews.map(({ name, settings: saved }) => {
+  function refreshSavedViews(selection = '', masterplanSelected = false) {
+    function viewRow(name, description, fromMasterplan) {
       const row = document.createElement('button'), label = document.createElement('strong'), detail = document.createElement('small');
       row.type = 'button';
       row.className = 'saved-view-row';
       row.dataset.name = name;
+      row.toggleAttribute('data-masterplan-view', fromMasterplan);
       label.textContent = name;
-      const projection = saved.view === 'aligned' && saved.sectionProjection === 'perspective'
-        ? 'Perspective cut' : projectionNames[saved.view] || 'Drawing';
-      detail.textContent = `${projection} · ${saved.scale === 'auto' || !saved.scale ? 'Auto fit' : `1:${saved.scale}`}`;
+      detail.textContent = description;
       row.append(label, detail);
       row.onclick = () => {
-        selectSavedView(name);
+        selectSavedView(name, fromMasterplan);
         savedViewMessage('');
       };
       row.ondblclick = openSavedView;
       row.onkeydown = (event) => {
         if (event.key !== 'Enter') return;
         event.preventDefault();
-        selectSavedView(name);
+        selectSavedView(name, fromMasterplan);
         openSavedView();
       };
       return row;
-    }));
-    $('savedViewsEmpty').hidden = Boolean(savedViews.length);
-    $('savedViewCount').textContent = savedViews.length;
-    selectSavedView(selection);
+    }
+    const shared = masterplanViews.map(({ name, frame }) =>
+      viewRow(name, frame.perspectiveDistance ? 'Masterplan · Perspective' : 'Masterplan · Orthographic', true));
+    const drawings = savedViews.map(({ name, settings: saved }) => {
+      const projection = saved.view === 'aligned' && saved.sectionProjection === 'perspective'
+        ? 'Perspective cut' : projectionNames[saved.view] || 'Drawing';
+      const scale = saved.scale === 'auto' || !saved.scale ? 'Auto fit' : `1:${saved.scale}`;
+      return viewRow(name, `${projection} · ${scale}`, false);
+    });
+    viewList.replaceChildren(...shared, ...drawings);
+    $('savedViewsEmpty').hidden = Boolean(shared.length + drawings.length);
+    $('savedViewCount').textContent = shared.length + drawings.length;
+    selectSavedView(selection, masterplanSelected);
   }
-  function selectSavedView(name) {
-    selectedViewName = name;
-    for (const row of viewList.children) row.setAttribute('aria-pressed', String(row.dataset.name === name));
-    for (const id of ['recallView', 'updateView', 'renameView', 'deleteView']) $(id).disabled = !name;
+  function selectSavedView(name, fromMasterplan = false) {
+    const view = (fromMasterplan ? masterplanViews : savedViews).find(item => item.name === name);
+    selectedViewName = view?.name ?? '';
+    selectedMasterplanView = Boolean(view && fromMasterplan);
+    for (const row of viewList.children) row.setAttribute('aria-pressed',
+      String(row.dataset.name === selectedViewName && row.hasAttribute('data-masterplan-view') === selectedMasterplanView));
+    $('recallView').disabled = !view;
+    for (const id of ['updateView', 'renameView', 'deleteView']) $(id).disabled = !view || fromMasterplan;
+    $('renderSavedView').hidden = !load.canRenderCapture?.();
+    $('renderSavedView').disabled = !view || !(fromMasterplan || (view.settings?.view === 'nav' && validSavedCamera(view.base)));
   }
   function savedViewMessage(message) {
     viewStatus.textContent = message;
@@ -365,6 +381,10 @@ const openDrawingWorkspace = (() => {
     }
   }
   function openSavedView() {
+    if (selectedMasterplanView) {
+      openMasterplanView(selectedViewName);
+      return;
+    }
     const snapshot = savedViews.find(({ name }) => name === selectedViewName);
     if (!snapshot) return;
     stopPlacing();
@@ -377,7 +397,23 @@ const openDrawingWorkspace = (() => {
     queueDrawing();
     savedViewMessage(`Opened “${snapshot.name}”.`);
   }
+  function openMasterplanView(name) {
+    const view = masterplanViews.find(item => item.name === name);
+    if (!view) return;
+    selectSavedView(view.name, true);
+    load.onOpenSavedView?.();
+    setBase(load.masterplanFrame(view), true);
+    savedViewMessage(`Opened “${name}”.`);
+  }
   $('recallView').onclick = openSavedView;
+  $('renderSavedView').onclick = () => {
+    if (selectedMasterplanView) {
+      load.renderMasterplanView?.(selectedViewName);
+      return;
+    }
+    const view = savedViews.find(item => item.name === selectedViewName);
+    if (view?.settings.view === 'nav' && validSavedCamera(view.base)) load.renderCapture?.(view.base, view.name);
+  };
   for (const [button, action, title, confirm] of [
     ['newView', 'create', 'Save drawing view', 'Save view'], ['renameView', 'rename', 'Rename drawing view', 'Rename view'],
     ['updateView', 'update', 'Update drawing view', 'Update view'], ['deleteView', 'delete', 'Delete drawing view', 'Delete view']
@@ -423,7 +459,7 @@ const openDrawingWorkspace = (() => {
     const verb = { create: 'Saved', rename: 'Renamed', update: 'Updated', delete: 'Deleted' }[viewAction];
     viewDialog.close();
     persistViews(next, deleted ? '' : name, `${verb} “${name}”.`);
-    (deleted ? $('newView') : [...viewList.children].find((row) => row.dataset.name === name))?.focus();
+    (deleted ? $('newView') : [...viewList.children].find((row) => row.dataset.name === name && !row.hasAttribute('data-masterplan-view')))?.focus();
   };
 
   // Storeys are measured from the project's original ground datum.
@@ -1352,7 +1388,7 @@ const openDrawingWorkspace = (() => {
             ? next.optics
               ? `${currentPlane()?.axis === 'horizontal' ? 'Plan' : 'Section'} perspective · ${section.lens} mm`
               : currentPlane()?.axis === 'vertical' ? 'Section' : 'Plan section'
-            : projectionNames[settings.view];
+            : settings.view === 'nav' && base?.masterplanName ? base.masterplanName : projectionNames[settings.view];
       $('sheetViewContext').textContent = `${viewLabel} · 1:${denominator}`;
       sheet.setAttribute('aria-label', `${viewLabel} drawing sheet, scale 1 to ${denominator}`);
       // Keep SVG coordinates tied to the exact physical paper size. Only raster buffers round to pixels.
@@ -2490,10 +2526,15 @@ const openDrawingWorkspace = (() => {
   }
   $('useNavView').onclick = () => setBase(load.captureView?.() ?? viewer.snapshot(), true);
   $('renderCapturedView').onclick = () => {
-    if (settings.view === 'nav' && base) load.renderCapture?.(base);
+    if (settings.view === 'nav' && base) load.renderCapture?.(base, base.masterplanName);
   };
 
   load.setBase = setBase;
+  load.setMasterplanViews = views => {
+    masterplanViews = views;
+    refreshSavedViews(selectedViewName, selectedMasterplanView);
+  };
+  load.openMasterplanView = openMasterplanView;
   load.canRenderCurrentCapture = () => settings.view === 'nav' && Boolean(base) && Boolean(load.canRenderCapture?.());
   load.setPlanDiagram = setPlanDiagram;
   load.refresh = queueDrawing;

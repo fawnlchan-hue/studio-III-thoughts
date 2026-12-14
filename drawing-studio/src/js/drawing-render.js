@@ -65,10 +65,10 @@ function fittedDrawingScale(bounds, { width, margin, drawingHeight, pixelsPerMil
 
 // The picture plane sits at the cut, where the magnification is exactly one. Inverse depth
 // stays linear across projected triangles for the hidden-line renderer.
-function sectionLensProjection(cutDepth, focalDistance, centerX, centerY) {
+function sectionLensProjection(cutDepth, focalDistance, centerX, centerY, nearestDepth = cutDepth) {
   return {
     project([x, y, z]) {
-      const behind = Math.max(0, cutDepth - z);
+      const behind = cutDepth - Math.min(z, nearestDepth);
       const factor = focalDistance / (focalDistance + behind);
       return [centerX + (x - centerX) * factor, centerY + (y - centerY) * factor, -behind * factor];
     },
@@ -289,13 +289,18 @@ function renderDrawing(
   const { basis, raw, clips: modelClips, ground, bounds, hasBounds } = drawingProjection(geometry, camera, planes);
   const { right, up, back } = basis;
   const light = pens.mode === 'lighting' ? DRAWING_LIGHT_DIRECTIONS[pens.lightDirection] : null;
-  let midX = (bounds.left + bounds.right) / 2, midY = (bounds.top + bounds.bottom) / 2;
+  const savedCamera = frame?.masterplanName ? frame : null;
+  const fitBounds = savedCamera ? {
+    left: dot(frame.target, right) - frame.halfWidth, right: dot(frame.target, right) + frame.halfWidth,
+    top: -dot(frame.target, up) - frame.halfHeight, bottom: -dot(frame.target, up) + frame.halfHeight
+  } : bounds;
+  let midX = (fitBounds.left + fitBounds.right) / 2, midY = (fitBounds.top + fitBounds.bottom) / 2;
   // Manual scales can stay centred on a captured camera target until the user centres the drawing.
   if (frame && scaleChoice !== 'auto' && !placement.center) {
     midX = dot(frame.target, right);
     midY = -dot(frame.target, up);
   }
-  const fittedDenominator = fittedDrawingScale(bounds, viewport);
+  const fittedDenominator = fittedDrawingScale(fitBounds, viewport);
   const denominator = scaleChoice === 'auto' ? fittedDenominator : Number(scaleChoice),
     scale = (1000 * pixelsPerMillimetre) / denominator,
     originX = width / 2 - midX * scale + placement.x * pixelsPerMillimetre,
@@ -322,11 +327,24 @@ function renderDrawing(
   const clips = modelClips.map(({ x, y, z, level, crop }) => ({
     x: x / scale, y: y / scale, z, level: level + (x * originX + y * originY) / scale, crop
   }));
+  const sheetEdges = [
+    { x: -1, y: 0, z: 0, level: -(savedCamera ? Math.max(margin, originX + fitBounds.left * scale) : margin) },
+    { x: 1, y: 0, z: 0, level: savedCamera ? Math.min(width - margin, originX + fitBounds.right * scale) : width - margin },
+    { x: 0, y: -1, z: 0, level: -(savedCamera ? Math.max(margin, originY + fitBounds.top * scale) : margin) },
+    { x: 0, y: 1, z: 0, level: savedCamera ? Math.min(margin + drawingHeight, originY + fitBounds.bottom * scale) : margin + drawingHeight }
+  ];
   const alignedPlane = clips[sectionView?.planeIndex];
   const cutPlane = alignedPlane?.z > 0.999999 ? alignedPlane : null;
   const cutDepth = cutPlane ? cutPlane.level / cutPlane.z : 0;
   let optics = null, eye = null, perspectiveCameraFallback = false;
-  if (cutPlane && sectionView.lens > 0) {
+  const perspectiveDistance = savedCamera?.perspectiveDistance;
+  if (Number.isFinite(perspectiveDistance) && perspectiveDistance > 0) {
+    const aimDepth = dot(frame.target, back);
+    eye = [midX, midY, aimDepth + perspectiveDistance];
+    const nearestDepth = Math.max(aimDepth, eye[2] - 0.05);
+    clips.push({ x: 0, y: 0, z: 1, level: nearestDepth, crop: true });
+    optics = sectionLensProjection(aimDepth, perspectiveDistance, originX + midX * scale, originY + midY * scale, nearestDepth);
+  } else if (cutPlane && sectionView.lens > 0) {
     const cameraEye = sectionView.useCamera ? capturedSectionEye(sectionView.camera, sectionView.lens, basis, cutDepth) : null;
     perspectiveCameraFallback = sectionView.useCamera === true && !cameraEye;
     // In sheet mode the vanishing point stays anchored to the paper when the drawing is panned.
@@ -349,11 +367,12 @@ function renderDrawing(
     if (!face.glazing || !seeThrough) {
       const color = paint && drawingFaceColor(face, sun, rendering === 'flat');
       const body = face.body || (pens.silhouette ? 1 : 0);
+      const paperPolygon = optics ? polygon.map(optics.project) : polygon;
       rasterDrawingPolygon(
         depth,
         width,
         height,
-        optics ? polygon.map(optics.project) : polygon,
+        savedCamera ? trimDrawingFace(paperPolygon, sheetEdges) : paperPolygon,
         paint?.data,
         color,
         body ? outline : null,
@@ -386,12 +405,6 @@ function renderDrawing(
     tolerance = 0.004,
     minimumInkLength = 0.55 * pixelsPerMillimetre;
   const coordinate = (p) => p[0].toFixed(1) + ' ' + p[1].toFixed(1);
-  const sheetEdges = [
-    { x: -1, y: 0, z: 0, level: -margin },
-    { x: 1, y: 0, z: 0, level: width - margin },
-    { x: 0, y: -1, z: 0, level: -margin },
-    { x: 0, y: 1, z: 0, level: margin + drawingHeight }
-  ];
   const capGroups = contours ? sectionContours(contours, [...clips.filter((plane) => plane !== cutPlane), ...sheetEdges]) : [];
   const cutFills = capGroups.map((loops) => loops.map((loop) => `M${loop.map(sectionCoordinate).join('L')}Z`).join(''));
   const hatchSpacing = sectionView?.hatchSpacing * pixelsPerMillimetre;
@@ -444,7 +457,7 @@ function renderDrawing(
   // Draw section cuts first in the deduplication set so their heavier weight wins.
   for (const [a, b, frontCut] of cutLines)
     strokeVisible(a, b, (stroke, from, to) => {
-      const target = optics && (from[2] + to[2]) / 2 < -1e-7 ? recedingSection : section;
+      const target = cutPlane && optics && (from[2] + to[2]) / 2 < -1e-7 ? recedingSection : section;
       target.push(stroke);
     }, frontCut && Boolean(optics || cutFills.length));
   function strokeModelEdge(a, b, component, detail, { texture = false, bodies, outlineOnly, illumination } = {}) {
@@ -507,7 +520,7 @@ function renderDrawing(
     silhouetteInk: [], componentInk: [], tones: new Map(),
     section: printableDrawingStrokes(cuts, minimumInkLength).map((stroke) => stroke.command)
   });
-  const front = penPaths(section), receding = optics && penPaths(recedingSection);
+  const front = penPaths(section), receding = !savedCamera && optics ? penPaths(recedingSection) : null;
   let far = Infinity,
     near = -Infinity;
   for (const mark of printable) {
@@ -626,10 +639,10 @@ function renderDrawing(
     margin,
     drawingHeight,
     cropped: hasBounds && (
-      originX + bounds.left * scale < margin - 0.1 ||
-      originX + bounds.right * scale > width - margin + 0.1 ||
-      originY + bounds.top * scale < margin - 0.1 ||
-      originY + bounds.bottom * scale > margin + drawingHeight + 0.1
+      originX + fitBounds.left * scale < margin - 0.1 ||
+      originX + fitBounds.right * scale > width - margin + 0.1 ||
+      originY + fitBounds.top * scale < margin - 0.1 ||
+      originY + fitBounds.bottom * scale > margin + drawingHeight + 0.1
     )
   };
 }

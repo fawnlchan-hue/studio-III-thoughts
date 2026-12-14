@@ -278,7 +278,8 @@ export function createViewport(stage, data, onSelect, {
   });
   function cameraState() {
     return { view, frame, size, zoom: camera.zoom, position: camera.position.toArray(), target: controls.target.toArray(),
-      projection: camera.isPerspectiveCamera ? 'perspective' : 'orthographic', focalLength };
+      projection: camera.isPerspectiveCamera ? 'perspective' : 'orthographic', focalLength,
+      aspect: camera.isPerspectiveCamera ? camera.aspect : (camera.right - camera.left) / (camera.top - camera.bottom) };
   }
   controls.addEventListener('change', () => {
     repaint();
