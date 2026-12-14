@@ -2,7 +2,14 @@ import * as THREE from 'three';
 import { parcelUses, tiers } from './plan-core.mjs';
 
 export const pathRoles = { blue:'high',lightBlue:'moderate',white:'low' };
-const originalPathColors = { high:'#6879ad',moderate:'#adbfe4',low:'#fffefa' };
+export const networkMaterials = {
+  high: [.174, .2107, .5225],
+  moderate: [.2684, .321, .762],
+  low: [.5782, .7754, .9661],
+};
+const originalPathColors = Object.fromEntries(Object.entries(networkMaterials)
+  .map(([tier, channels]) => [tier, '#' + new THREE.Color(...channels).getHexString()]));
+const previousPathDefaults = { high:'#6879ad', moderate:'#adbfe4', low:'#fffefa' };
 const deckThickness = { high: .75, moderate: .50, low: .25 };
 export const textures = { solid:'Solid', hatch:'Diagonal hatch', grid:'Crosshatch', dots:'Dots', bands:'Parallel bands', pavers:'Paving joints', grain:'Fine grain' };
 export const makeAppearance = source => ({
@@ -10,7 +17,9 @@ export const makeAppearance = source => ({
   paths:Object.fromEntries(Object.keys(tiers).map(id=>{
     const path = source?.paths?.[id];
     const thickness = Number.isFinite(path?.thickness) ? Math.min(6, Math.max(0, path.thickness)) : deckThickness[id];
-    return [id, { ...style(path,originalPathColors[id]), thickness, deckVisible: path?.deckVisible !== false }];
+    const migrated = typeof path?.color === 'string' && path.color.toLowerCase() === previousPathDefaults[id]
+      ? { ...path, color: originalPathColors[id] } : path;
+    return [id, { ...style(migrated,originalPathColors[id]), thickness, deckVisible: path?.deckVisible !== false }];
   })),
 });
 function style(value, fallback){

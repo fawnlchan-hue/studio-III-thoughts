@@ -8,13 +8,12 @@ export const journeyPeople = {
       { at: .77, seconds: 60, staging: 'playground', activity: 'At the playground', description: 'The older child plays while both parents stay nearby.' },
     ] },
   elder: { label: 'Older resident', convergence: 'Low convergence', color: '#318c78',
-    description: 'An older resident takes a familiar outing at a relaxed pace. He reads the newspaper, feeds ducks by a pond, and walks through a landscaped greenspace.',
+    description: 'An older resident takes a familiar outing at a relaxed pace. He reads the newspaper and feeds ducks by the pond.',
     preference: 'Ground-level paths with low or moderate convergence', speed: .69, slopeCost: 20, groundCost: 1.1,
     tiers: { high: 3.25, moderate: 1.05, low: .76 },
     moments: [
       { at: .19, seconds: 35, staging: 'newspaper', activity: 'Reading the newspaper', description: 'He pauses on a bench to read the newspaper.' },
       { at: .52, seconds: 55, staging: 'duck-pond', activity: 'Feeding ducks by the pond', description: 'Sitting by the water, he offers food to the ducks.' },
-      { at: .81, seconds: 0, staging: 'garden-walk', activity: 'A walk through the greenspace', description: 'He follows a curving path between trees and planted beds.' },
     ] },
   solo: { label: 'Solo visitor', convergence: 'High convergence', color: '#9063c7',
     description: 'A solo visitor asks for directions in a crowd, explores the shops under a lifted podium, and pauses for a selfie by the river.',
@@ -36,8 +35,7 @@ const residentCommunity = { at: .94, seconds: 8, staging: 'community-visit', act
 export function journeyEvents(person, areaId) {
   const events = journeyPeople[person].moments;
   if (person !== 'elder' || areaId !== residentJourneyArea) return events;
-  return [...events.slice(0, 2), { ...events[2], at: .78, activity: 'Walking through the community grounds',
-    description: 'He walks through the grounds of the community centre for older residents.' }, residentCommunity];
+  return [...events, residentCommunity];
 }
 
 export function journeySettings(value) {
@@ -523,7 +521,7 @@ function sketchTrace(local, sketch, profile) {
   return best.points.length > 1 ? best.points.map(id => nodes[id]) : null;
 }
 
-function eventsOnSketch(points, profile, stops, locate, communityWalk) {
+function eventsOnSketch(points, profile, stops, locate) {
   const distanceAt = [0];
   for (let i = 1; i < points.length; i++) distanceAt.push(distanceAt[i - 1]
     + Math.hypot(planarDistance(points[i - 1], points[i]), points[i].y - points[i - 1].y));
@@ -546,7 +544,7 @@ function eventsOnSketch(points, profile, stops, locate, communityWalk) {
     for (const { event, stop, order } of byIndex.get(i) ?? []) {
       if (stop) walk.push(...stop.approach);
       events.push({ ...event, order, parcel: stop?.parcel, pointIndex: walk.length - 1,
-        seconds: communityWalk && event.staging === 'garden-walk' ? 0 : event.seconds || 8 });
+        seconds: event.seconds || 8 });
       if (stop) walk.push(...stop.approach.slice(0, -1).reverse(), point);
     }
   }
@@ -579,11 +577,10 @@ function walkThroughParcels(local, trace, profile, stops, locate, destinationWal
     points.push(...leg.slice(points.length ? 1 : 0).map(id => nodes[id]));
     if (stop) points.push(...stop.approach);
     events.push({ ...event, parcel: stop?.parcel, pointIndex: points.length - 1, order: index + 1,
-      seconds: destinationWalk && event.staging === 'garden-walk' ? 0 : event.seconds || 8 });
+      seconds: event.seconds || 8 });
     from = to;
     if (stop && !(destinationWalk && index === profile.moments.length - 1)) {
-      from = stop.exit === undefined ? to : candidates[stop.exit];
-      points.push(...(stop.departure ?? stop.approach).slice(0, -1).reverse(), nodes[from]);
+      points.push(...stop.approach.slice(0, -1).reverse(), nodes[from]);
     }
   }
   if (!destinationWalk || points.length < 2) points.push(...shortestWalk(nodes, profile, resistance, from, baseline.at(-1)).slice(1).map(id => nodes[id]));
@@ -695,7 +692,7 @@ export function journeysInArea(network, ring, { stops, locate, areaId, paths = {
     const communityWalk = id === 'elder' && areaId === residentJourneyArea;
     if (paths[id]?.length >= 2) {
       const points = sketchTrace(local, paths[id], profile);
-      return [id, points && eventsOnSketch(points, profile, stops?.[id], locate, communityWalk)];
+      return [id, points && eventsOnSketch(points, profile, stops?.[id], locate)];
     }
     const trace = localTrace(local, profile);
     if (!trace) return [id, null];

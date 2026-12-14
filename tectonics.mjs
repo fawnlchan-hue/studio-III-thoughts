@@ -181,13 +181,13 @@ export function slabPlateMesh(plates) {
   return mesh;
 }
 
-export function storeySlabMesh(form, includePlates = true) {
+export function storeySlabMesh(form, includePlates = true, separateColumns = false) {
   const plates = storeySlabPlates(form);
   const mesh = slabPlateMesh(includePlates ? plates : []);
   const spec = storeySlabSpec(form.storeySlabs);
   if (!spec) return mesh;
   if (form.storeySlabs.profile === 'row') Object.assign(mesh, rowHousingShell(form, spec, plates));
-  else if (spec.shell) Object.assign(mesh, storeySlabJoins(form, spec, plates));
+  else if (spec.shell) Object.assign(mesh, storeySlabJoins(form, spec, plates, separateColumns));
   return mesh;
 }
 
@@ -313,7 +313,7 @@ function addRowArch(shell, glass, face, { start, end, underside, baseAt, crownBi
   }
 }
 
-function storeySlabJoins(form, { storey, depth }, slabPlates) {
+function storeySlabJoins(form, { storey, depth }, slabPlates, separateColumns) {
   const { pattern } = form.storeySlabs;
   const staggered = pattern === 'staggered', diagonal = pattern === 'diagonal';
   const plates = new Map(slabPlates.flatMap(({ top, paths }) => {
@@ -324,6 +324,7 @@ function storeySlabJoins(form, { storey, depth }, slabPlates) {
   const firstFloor = plates.has(0) ? 1 : 2;
   const lastFloor = Math.floor((form.height - .14) / storey);
   const joins = { positions: [], indices: [], flatShading: false };
+  const columns = [];
   const shades = { positions: [], indices: [] };
   const placements = new Map();
   const bands = form.terraceBands ?? [{ shape: form, lower: 0, upper: form.height }];
@@ -374,9 +375,12 @@ function storeySlabJoins(form, { storey, depth }, slabPlates) {
           if (centered) longest = [centered];
         }
         for (const [i, star] of longest.entries()) {
-          const offset = joins.positions.length / 3;
-          joins.positions.push(...star.mesh.positions);
-          for (const index of star.mesh.indices) joins.indices.push(offset + index);
+          if (separateColumns) columns.push(star.mesh);
+          else {
+            const offset = joins.positions.length / 3;
+            joins.positions.push(...star.mesh.positions);
+            for (const index of star.mesh.indices) joins.indices.push(offset + index);
+          }
           neighbors.push(star.stations);
           const previous = longest[i - 1];
           if (previous && (floor + side + star.bay * 2) % 3 === 0) {
@@ -402,7 +406,7 @@ function storeySlabJoins(form, { storey, depth }, slabPlates) {
       }
     }
   }
-  return { joins, shades };
+  return { joins, shades, columns };
 }
 
 function alignedSlabEdges(lower, upper, from, to) {

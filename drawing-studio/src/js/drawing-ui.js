@@ -965,11 +965,21 @@ const openDrawingWorkspace = (() => {
         }
       }
     }
+    function columnInk(layer, role) {
+      for (const [paths, receding] of strokes) for (const mark of paths.columns ?? []) {
+        if (mark.role !== role) continue;
+        const line = path(mark.d, mark.width, mark.stroke, mark.inkKey, receding);
+        line.dataset.column = mark.column;
+        if (mark.color) line.dataset.contrastColor = mark.color;
+        layer.append(line);
+      }
+    }
     const layers = [colorLayer, textureLayer];
     tonedInk(textureLayer, 'texture');
     const order = widths.map((_, i) => i).sort((a, b) => widths[a] - widths[b]);
     const penKey = (i) => `pen-${pens.mode === 'rhino' ? 0 : i}`;
-    const firstInk = ink.findIndex((mark, i) => mark || perspective?.ink[i] || frame.toned.has(penKey(i)) || perspective?.toned.has(penKey(i)));
+    const firstInk = ink.findIndex((mark, i) => mark || perspective?.ink[i] || frame.toned.has(penKey(i)) || perspective?.toned.has(penKey(i))
+      || strokes.some(([paths]) => paths.columns?.some(column => column.role === `pen-${i}`)));
     for (const i of order) {
       const width = widths[i],
         stroke = colors[i];
@@ -984,7 +994,8 @@ const openDrawingWorkspace = (() => {
         layer.append(path(paths.ink[i], width, stroke, penKey(i), receding));
       }
       tonedInk(layer, penKey(i));
-      if (identified && i === firstInk) layer.firstElementChild.id = 'drawingLinework';
+      columnInk(layer, `pen-${i}`);
+      if (identified && i === firstInk && layer.firstElementChild) layer.firstElementChild.id = 'drawingLinework';
       layers.push(layer);
       if (i === heaviest && perspective?.section)
         layer.append(path(perspective.section, width, stroke, penKey(i), true));
@@ -999,6 +1010,7 @@ const openDrawingWorkspace = (() => {
       for (const [paths, receding] of strokes)
         if (paths[field]) layer.append(path(paths[field], width, color, key, receding));
       tonedInk(layer, key);
+      columnInk(layer, key);
       if (layer.hasChildNodes()) layers.push(layer);
     }
     if (cutFills?.length) {

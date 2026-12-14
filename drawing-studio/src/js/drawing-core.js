@@ -26,6 +26,7 @@ function drawingGeometry(mesh, model) {
     points = [],
     faces = [],
     edges = new Map(),
+    columnFaces = new Map(),
     lines = [],
     indices = new Map();
   const bodies = new Map();
@@ -74,6 +75,11 @@ function drawingGeometry(mesh, model) {
         glazing: kind === 'glass'
       };
       faces.push(face);
+      if (groups[group].column) {
+        if (!columnFaces.has(group)) columnFaces.set(group, []);
+        columnFaces.get(group).push(face);
+        continue;
+      }
       for (const [start, end] of [
         [a, b],
         [b, c],
@@ -87,10 +93,29 @@ function drawingGeometry(mesh, model) {
   }
   const groupAtLine = groupAt('lines');
   for (let i = groups[first].lines; i < mesh.lines.length; i += 20) {
+    const group = groupAtLine(i);
     const a = vertex(mesh.lines, i),
       b = vertex(mesh.lines, i + 10);
-    if (a !== b)
-      lines.push({ a, b, component: parts[groupAtLine(i)], texture: mesh.textureStrokes?.has(i) });
+    if (a !== b && !columnFaces.has(group))
+      lines.push({ a, b, component: parts[group], texture: mesh.textureStrokes?.has(i) });
+  }
+  let columnId = 0;
+  for (const group of columnFaces.values()) {
+    const neighbors = new Map();
+    for (const face of group) for (const vertex of face.vertices) {
+      if (!neighbors.has(vertex)) neighbors.set(vertex, []);
+      neighbors.get(vertex).push(face);
+    }
+    for (const face of group) {
+      if (face.column) continue;
+      const id = ++columnId, connected = [face];
+      face.column = id;
+      for (const item of connected) for (const vertex of item.vertices) for (const next of neighbors.get(vertex)) {
+        if (next.column) continue;
+        next.column = id;
+        connected.push(next);
+      }
+    }
   }
   return { points, faces, edges: [...edges.values()], lines, model };
 }
@@ -266,16 +291,10 @@ function drawingBoundary(owner, width, height, from, to, bodies) {
 
 // Trace only boundaries between visible colours. Shared edges use the same grid, and tracing
 // with the filled side on the right gives any holes the opposite winding from the outline.
-function traceDrawingFills(pixels, width, height, resolution) {
+function drawingPixelRegions(colors, width, height) {
   const stride = width + 1,
     steps = [1, stride, -1, -stride],
-    colors = new Int32Array(width * height),
     boundaries = new Map();
-  for (let i = 0; i < colors.length; i++) {
-    const offset = i * 4;
-    if (pixels[offset + 3])
-      colors[i] = 1 + ((pixels[offset] << 16) | (pixels[offset + 1] << 8) | pixels[offset + 2]);
-  }
   for (let y = 0, i = 0; y < height; y++) {
     for (let x = 0; x < width; x++, i++) {
       const color = colors[i];
@@ -294,21 +313,19 @@ function traceDrawingFills(pixels, width, height, resolution) {
       if (left) edges.add((corner + stride) * 4 + 3);
     }
   }
-  const position = (point) =>
-    `${(point % stride) / resolution} ${Math.floor(point / stride) / resolution}`;
   return [...boundaries].map(([color, edges]) => {
-    const paths = [];
+    const loops = [];
     for (const start of edges) {
       const origin = Math.floor(start / 4);
       let point = origin,
         edge = start,
         previousDirection = -1;
-      const corners = ['M' + position(origin)];
+      const corners = [origin];
       do {
         edges.delete(edge);
         const direction = edge % 4;
         if (previousDirection >= 0 && direction !== previousDirection)
-          corners.push('L' + position(point));
+          corners.push(point);
         point += steps[direction];
         previousDirection = direction;
         if (point === origin) break;
@@ -321,8 +338,23 @@ function traceDrawingFills(pixels, width, height, resolution) {
             ? straight
             : point * 4 + ((direction + 3) % 4);
       } while (edges.has(edge));
-      paths.push(corners.join('') + 'Z');
+      loops.push(corners);
     }
+    return { color, loops };
+  });
+}
+
+function traceDrawingFills(pixels, width, height, resolution) {
+  const colors = new Int32Array(width * height);
+  for (let i = 0; i < colors.length; i++) {
+    const offset = i * 4;
+    if (pixels[offset + 3])
+      colors[i] = 1 + ((pixels[offset] << 16) | (pixels[offset + 1] << 8) | pixels[offset + 2]);
+  }
+  const stride = width + 1;
+  return drawingPixelRegions(colors, width, height).map(({ color, loops }) => {
+    const paths = loops.map(loop => 'M' + loop.map(point =>
+      `${(point % stride) / resolution} ${Math.floor(point / stride) / resolution}`).join('L') + 'Z');
     return { fill: '#' + (color - 1).toString(16).padStart(6, '0'), d: paths.join('') };
   });
 }

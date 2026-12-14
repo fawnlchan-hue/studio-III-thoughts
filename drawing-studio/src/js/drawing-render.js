@@ -340,12 +340,15 @@ function renderDrawing(
   }
   const treatment = sectionView?.cutTreatment ?? 'none';
   const contours = cutPlane && treatment !== 'none' ? new Map() : null;
+  const columnSurfaces = new Map();
+  const columnInk = pens.silhouettes || pens.silhouette || pens.creases || pens.openEdges || pens.componentOutlines;
   for (const face of geometry.faces) {
     const triangle = face.vertices.map((index) => projected[index]);
     if (contours && face.cutGroup != null && (!face.glazing || !seeThrough))
       collectSectionContour(triangle, cutPlane, contours, face.cutGroup);
     const polygon = trimDrawingFace(triangle, clips);
     if (polygon.length < 3) continue;
+    const surface = optics ? polygon.map(optics.project) : polygon;
     if (!face.glazing || !seeThrough) {
       const color = paint && drawingFaceColor(face, sun, rendering === 'flat');
       const body = face.body || (pens.silhouette ? 1 : 0);
@@ -353,13 +356,19 @@ function renderDrawing(
         depth,
         width,
         height,
-        optics ? polygon.map(optics.project) : polygon,
+        surface,
         paint?.data,
         color,
         body ? outline : null,
         body,
         occlusion
       );
+    }
+    if (face.column) {
+      if (!columnInk) continue;
+      if (!columnSurfaces.has(face.column)) columnSurfaces.set(face.column, { id: face.column, component: face.component, polygons: [] });
+      columnSurfaces.get(face.column).polygons.push(surface);
+      continue;
     }
     for (const plane of clips) {
       if (
@@ -498,13 +507,17 @@ function renderDrawing(
     for (const { a, b, component, texture } of geometry.lines)
       strokeModelEdge(a, b, component, 1, { texture });
   const printable = printableDrawingStrokes(marks, minimumInkLength);
+  for (const surface of columnSurfaces.values()) {
+    surface.polygons = surface.polygons.map(polygon => trimDrawingFace(polygon, sheetEdges)).filter(polygon => polygon.length >= 3);
+    if (surface.polygons.length) printable.push(...drawingColumnMarks(surface, occlusion, width, tolerance, optics, light, coordinate));
+  }
   const palette = drawingPenPalette(pens, geometry.model),
     { ranked, layerIndices } = palette,
     count = ranked.length;
   const penPaths = (cuts) => ({
     ink: Array.from({ length: count }, () => []),
     texture: Array.from({ length: count }, () => []),
-    silhouetteInk: [], componentInk: [], tones: new Map(),
+    silhouetteInk: [], componentInk: [], tones: new Map(), columns: [],
     section: printableDrawingStrokes(cuts, minimumInkLength).map((stroke) => stroke.command)
   });
   const front = penPaths(section), receding = optics && penPaths(recedingSection);
@@ -531,10 +544,15 @@ function renderDrawing(
     const width = detail ? clamp(detail.width * (1.24 - 0.15 * direction), DRAWING_PEN_LIMITS.min, DRAWING_PEN_LIMITS.max)
       : palette.widths[i];
     const color = detail?.color ?? palette.colors[i];
+    const stroke = drawingTonedInk(color, pens.paper, tone / 9);
+    const inkKey = detail ? role : `pen-${i}`;
+    if (mark.column) {
+      paths.columns.push({ column: mark.column, role, width, stroke, color, inkKey, d: mark.command });
+      return;
+    }
     const key = role + '/' + width + '/' + color + '/' + tone;
     if (!paths.tones.has(key)) paths.tones.set(key, {
-      role, width, stroke: drawingTonedInk(color, pens.paper, tone / 9), color,
-      inkKey: detail ? role : `pen-${i}`, commands: []
+      role, width, stroke, color, inkKey, commands: []
     });
     paths.tones.get(key).commands.push(mark.command);
   }
@@ -557,6 +575,13 @@ function renderDrawing(
           ];
     if (mark.texture) {
       texture[index].push(mark.command);
+      continue;
+    }
+    if (mark.column) {
+      const role = pens.silhouette ? 'silhouette' : pens.componentOutlines ? 'componentOutlines' : `pen-${index}`;
+      const detail = pens.detailPens[role];
+      paths.columns.push({ column: mark.column, role, d: mark.command, width: detail?.width ?? palette.widths[index],
+        stroke: detail?.color ?? palette.colors[index], inkKey: detail ? role : `pen-${pens.mode === 'rhino' ? 0 : index}` });
       continue;
     }
     // Promote each stroke once. When both options apply, the overall silhouette owns the stroke.
@@ -582,7 +607,7 @@ function renderDrawing(
     ctx.putImageData(paint, 0, 0);
     wash = image.toDataURL('image/png');
   }
-  function joinPaths({ ink, texture, silhouetteInk, componentInk, tones, section }) {
+  function joinPaths({ ink, texture, silhouetteInk, componentInk, tones, section, columns }) {
     const toned = new Map();
     for (const { role, width, stroke, color, inkKey, commands } of tones.values()) {
       if (!toned.has(role)) toned.set(role, []);
@@ -593,6 +618,7 @@ function renderDrawing(
       texture: texture.map((paths) => paths.join('')),
       silhouetteInk: silhouetteInk.join(''),
       componentInk: componentInk.join(''),
+      columns,
       toned,
       section: section.join('')
     };

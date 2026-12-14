@@ -33,6 +33,7 @@
 #journey-focus-status:empty { display:none; }
 #map:is([data-journey-circle], [data-journey-sketch]) { cursor:crosshair; }
 #map:is([data-journey-circle], [data-journey-sketch]) [data-cell]:hover { cursor:crosshair; filter:none; }
+#map[data-drawing="journeys"]:not([data-journey-circle], [data-journey-sketch]) { cursor:default; touch-action:pan-y; }
 #map:is([data-drawing="masterplan"], [data-drawing="journeys"], [data-drawing="presentation"]) { background:#fff; }
 #map[data-drawing="masterplan"] [data-edge] { cursor:pointer; }
 .journey-layout main { padding-top:12px; }
