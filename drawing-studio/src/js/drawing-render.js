@@ -235,6 +235,40 @@ function drawingTonedInk(ink, paper, amount) {
     Math.round((channel + (ground[i] - channel) * amount) * 255).toString(16).padStart(2, '0')).join('');
 }
 
+function printableDrawingStrokes(strokes, minimumLength) {
+  const ends = new Map();
+  for (const stroke of strokes) for (const point of [stroke.start, stroke.end]) {
+    if (!ends.has(point)) ends.set(point, []);
+    ends.get(point).push(stroke);
+  }
+  const visited = new Set(), keep = new Set();
+  function trace(start, first) {
+    const chain = [];
+    let point = start, next = first;
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    while (next && !visited.has(next)) {
+      visited.add(next);
+      chain.push(next);
+      const { from, to } = next;
+      left = Math.min(left, from[0], to[0]);
+      right = Math.max(right, from[0], to[0]);
+      top = Math.min(top, from[1], to[1]);
+      bottom = Math.max(bottom, from[1], to[1]);
+      point = next.start === point ? next.end : next.start;
+      const branches = ends.get(point);
+      next = branches.length === 2 ? branches[branches[0] === next ? 1 : 0] : null;
+    }
+    if (Math.hypot(right - left, bottom - top) >= minimumLength) for (const stroke of chain) keep.add(stroke);
+  }
+  // Trace through degree-two vertices so small facets still make a continuous curve.
+  // A short strand ending at a joint remains separate and can be dropped.
+  for (const [point, branches] of ends) if (branches.length !== 2) {
+    for (const stroke of branches) if (!visited.has(stroke)) trace(point, stroke);
+  }
+  for (const stroke of strokes) if (!visited.has(stroke)) trace(stroke.start, stroke);
+  return strokes.filter(stroke => keep.has(stroke));
+}
+
 // Project, crop and render the drawing on a physical sheet.
 function renderDrawing(
   geometry,
@@ -348,7 +382,9 @@ function renderDrawing(
     section = [],
     recedingSection = [],
     seen = new Set(),
-    tolerance = Math.max(0.035, 0.85 / scale);
+    // Exact-position depth tests only need clearance for numerical noise at coincident faces.
+    tolerance = 0.004,
+    minimumInkLength = 0.55 * pixelsPerMillimetre;
   const coordinate = (p) => p[0].toFixed(1) + ' ' + p[1].toFixed(1);
   const sheetEdges = [
     { x: -1, y: 0, z: 0, level: -margin },
@@ -364,7 +400,7 @@ function renderDrawing(
     cutHatch = sectionHatch(capGroups, hatchSpacing, [originX, originY], true);
     if (treatment === 'crosshatch') cutHatch += sectionHatch(capGroups, hatchSpacing, [originX, originY], false);
   }
-  function strokeVisible(startPoint, endPoint, collect, { minimumLength = 0.35, frontCut = false } = {}) {
+  function strokeVisible(startPoint, endPoint, collect, frontCut = false) {
     const paperLine = clipDrawingLine(
       optics ? optics.project(startPoint) : startPoint,
       optics ? optics.project(endPoint) : endPoint,
@@ -373,7 +409,7 @@ function renderDrawing(
     if (!paperLine) return;
     const [a, b] = paperLine;
     const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    if (length <= minimumLength) return;
+    if (length <= 1e-7) return;
     const steps = Math.ceil(length);
     let start = null;
     for (let i = 0; i <= steps; i++) {
@@ -391,7 +427,13 @@ function renderDrawing(
             from = coordinate(first),
             to = coordinate(last),
             key = from < to ? from + '/' + to : to + '/' + from;
-          if (from !== to && !seen.has(key) && collect('M' + from + 'L' + to, first, last) !== false) {
+          if (from !== to && !seen.has(key) && collect({
+            command: 'M' + from + 'L' + to,
+            from: first,
+            to: last,
+            start: from + '/' + first[2].toFixed(2),
+            end: to + '/' + last[2].toFixed(2)
+          }, first, last) !== false) {
             seen.add(key);
           }
         }
@@ -401,21 +443,21 @@ function renderDrawing(
   }
   // Draw section cuts first in the deduplication set so their heavier weight wins.
   for (const [a, b, frontCut] of cutLines)
-    strokeVisible(a, b, (command, from, to) => {
+    strokeVisible(a, b, (stroke, from, to) => {
       const target = optics && (from[2] + to[2]) / 2 < -1e-7 ? recedingSection : section;
-      target.push(command);
-    }, { frontCut: frontCut && Boolean(optics || cutFills.length) });
-  function strokeModelEdge(a, b, component, detail, { texture = false, bodies, outlineOnly, minimumLength, illumination } = {}) {
+      target.push(stroke);
+    }, frontCut && Boolean(optics || cutFills.length));
+  function strokeModelEdge(a, b, component, detail, { texture = false, bodies, outlineOnly, illumination } = {}) {
     const clipped = clipDrawingLine(projected[a], projected[b], clips);
     if (clipped)
-      strokeVisible(clipped[0], clipped[1], (command, from, to) => {
+      strokeVisible(clipped[0], clipped[1], (stroke, from, to) => {
         const boundary = bodies?.length
           ? drawingBoundary(outline.owner, width, height, from, to, bodies)
           : '';
         if (outlineOnly && !(boundary && pens.componentOutlines) && !(boundary === 'silhouette' && pens.silhouette))
           return false;
         marks.push({
-          command,
+          ...stroke,
           depth: (from[2] + to[2]) / 2,
           component,
           detail,
@@ -423,7 +465,7 @@ function renderDrawing(
           boundary,
           illumination
         });
-      }, { minimumLength });
+      });
   }
   const creaseLimit = Math.cos((pens.creaseAngle * Math.PI) / 180);
   for (const { start, end, faces } of geometry.edges) {
@@ -454,19 +496,21 @@ function renderDrawing(
   }
   if (pens.curves)
     for (const { a, b, component, texture } of geometry.lines)
-      strokeModelEdge(a, b, component, 1, { texture, minimumLength: 0 });
+      strokeModelEdge(a, b, component, 1, { texture });
+  const printable = printableDrawingStrokes(marks, minimumInkLength);
   const palette = drawingPenPalette(pens, geometry.model),
     { ranked, layerIndices } = palette,
     count = ranked.length;
   const penPaths = (cuts) => ({
     ink: Array.from({ length: count }, () => []),
     texture: Array.from({ length: count }, () => []),
-    silhouetteInk: [], componentInk: [], tones: new Map(), section: cuts
+    silhouetteInk: [], componentInk: [], tones: new Map(),
+    section: printableDrawingStrokes(cuts, minimumInkLength).map((stroke) => stroke.command)
   });
   const front = penPaths(section), receding = optics && penPaths(recedingSection);
   let far = Infinity,
     near = -Infinity;
-  for (const mark of marks) {
+  for (const mark of printable) {
     far = Math.min(far, mark.depth);
     near = Math.max(near, mark.depth);
   }
@@ -495,7 +539,7 @@ function renderDrawing(
     paths.tones.get(key).commands.push(mark.command);
   }
   // Base the intervals on visible strokes so a clip or a cropped sheet still uses the pen range.
-  for (const mark of marks) {
+  for (const mark of printable) {
     const paths = receding && mark.depth < -1e-7 ? receding : front;
     const position = near - far > 1e-6 ? clamp((near - mark.depth) / (near - far), 0, 1) : 0;
     if (light) {
@@ -562,7 +606,7 @@ function renderDrawing(
     pens,
     palette,
     heaviest: ranked[0],
-    populated: marks.length > 0 || section.length > 0 || recedingSection.length > 0 || cutFills.length > 0 || Boolean(groundLine),
+    populated: printable.length > 0 || front.section.length > 0 || receding?.section.length > 0 || cutFills.length > 0 || Boolean(groundLine),
     basis,
     scale,
     originX,

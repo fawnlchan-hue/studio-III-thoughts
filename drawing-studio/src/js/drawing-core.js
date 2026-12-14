@@ -57,6 +57,8 @@ function drawingGeometry(mesh, model) {
     const data = mesh[kind];
     const groupAtOffset = groupAt(kind);
     for (let i = groups[first][kind]; i < data.length; i += 30) {
+      const normal = data.slice(i + 3, i + 6);
+      if (!normal.some(Boolean)) continue;
       const a = vertex(data, i),
         b = vertex(data, i + 10),
         c = vertex(data, i + 20);
@@ -64,7 +66,7 @@ function drawingGeometry(mesh, model) {
       const group = groupAtOffset(i);
       const face = {
         vertices: [a, b, c],
-        normal: data.slice(i + 3, i + 6),
+        normal,
         color: data.slice(i + 6, i + 9),
         component: parts[group],
         body: bodyIds[group],
