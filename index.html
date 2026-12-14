@@ -4,7 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mega Fawna's Studio III | West Village</title>
 <link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=presentation-finish"><link rel="stylesheet" href="./brand.css?v=white-blue">
-<link rel="stylesheet" href="./project-presentation.css?v=1">
+<link rel="stylesheet" href="./project-presentation.css?v=2">
 </head>
 <body>
 <header class="masthead">
@@ -497,11 +497,13 @@
   <header class="project-deck-controls">
     <h2>Project presentation</h2>
     <label class="project-deck-jump"><span class="visually-hidden">Go to slide</span><select data-deck-jump></select></label>
+    <button type="button" data-deck-live aria-pressed="false" aria-controls="project-live-journeys">Live Journeys</button>
     <button type="button" data-deck-print>Print / Save PDF</button>
     <form method="dialog"><button type="submit">Close</button></form>
   </header>
   <div data-deck-slides class="project-deck-slides" tabindex="-1"></div>
-  <footer class="project-deck-controls">
+  <section id="project-live-journeys" aria-label="Live Journeys" hidden></section>
+  <footer class="project-deck-controls" data-deck-navigation>
     <button type="button" data-deck-previous>Previous</button>
     <output data-deck-count aria-live="polite"></output>
     <button type="button" data-deck-next>Next</button>

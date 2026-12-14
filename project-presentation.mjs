@@ -48,33 +48,6 @@ const atriumSection = `<svg viewBox="0 0 650 400" role="img" aria-label="Concept
   </g>
 </svg>`;
 
-const drawingPrinciples = `<svg viewBox="0 0 650 390" role="img" aria-label="Sample elevation linework with a light roof edge, stronger left silhouette, faint background building, and thin façade components">
-  <g fill="#fbfaf5" stroke="#cbd0d5" stroke-width="1.6">
-    <path d="M348 119h65V94h82V72h117v245H348Z"/><path d="M470 118h142m-141 31h141m-124 32h124m-124 32h124m-124 30h124"/>
-  </g>
-  <path d="M79 158H425V145h61v172H89V174H79Z" fill="#fdfbf7"/>
-  <path d="M69 318H623" stroke="#b1bac1" stroke-width="1.5"/>
-  <path d="M80 155H426V142h60v175H89V173H80Z" fill="none" stroke="#2a4260" stroke-width="1.7" stroke-linejoin="round"/>
-  <path d="M80 155v18h9v144h397" fill="none" stroke="#254159" stroke-width="4.6" stroke-linejoin="round"/>
-  <path d="M90 173h396" fill="none" stroke="#3f5b72" stroke-width="2.8"/>
-  <path d="M90 203h396v8H90Zm0 47h396v8H90Z" fill="none" stroke="#56738b" stroke-width="1.35"/>
-  <g fill="none" stroke="#bec9d3" stroke-width="1.15">
-    <path d="M127 182h77v19h-77zm124 0h77v19h-77zm125 0h76v19h-76zM126 217h78v29h-78zm124 0h79v29h-79zm125 0h78v29h-78zM126 267h78v44h-78zm124 0h79v44h-79zm125 0h78v44h-78z"/>
-    <path d="M166 182v19m124-19v19m125-19v19M166 218v27m124-27v27m125-27v27M166 268v42m124-42v42m125-42v42"/>
-  </g>
-  <g fill="#fdfbf7" stroke="#56738b" stroke-width="1.15">
-    <path d="M206 211H246Q223 227 246 250H206Q229 226 206 211Z"/>
-    <path d="M330 211H369Q346 227 369 250H330Q353 226 330 211Z"/>
-    <path d="M206 258H246Q223 284 246 317H206Q229 289 206 258Z"/>
-    <path d="M330 258H369Q346 284 369 317H330Q353 289 330 258Z"/>
-  </g>
-  <path d="M524 38l-48 26m0 0 8-18m-8 18 21 2" fill="none" stroke="#987b63" stroke-width="1.8"/>
-  <g fill="#263f53" font-size="16" font-weight="700">
-    <text x="518" y="28">Light from right</text>
-    <text x="116" y="354">Shadow edge</text><text x="361" y="354">Thin interior linework</text>
-  </g>
-</svg>`;
-
 const fabrication = `<svg viewBox="0 0 640 310" role="img" aria-label="Schematic showing numbered contour layers stacking beneath a separately printed massing">
   <g transform="translate(25 0)" fill="none" stroke="#806447" stroke-width="1.8">
     <path d="M20 251Q70 218 162 220Q232 221 283 245Q228 278 145 280Q72 283 20 251Z" fill="#f2e7d3"/>
@@ -93,18 +66,30 @@ const fabrication = `<svg viewBox="0 0 640 310" role="img" aria-label="Schematic
   <g fill="#263f53" font-size="18" font-weight="700"><text x="58" y="94">Labelled relief layers</text><text x="422" y="47">Printed massing</text></g>
 </svg>`;
 
+function exhibit(file, description, caption) {
+  const source = new URL('./data/presentation/' + file + '.webp', import.meta.url).href;
+  const image = `<img src="${source}" alt="${description}">`;
+  const artwork = file.startsWith('reference-') ? `<a href="${source}" target="_blank" rel="noopener" title="Open drawing at full size">${image}</a>` : image;
+  return `<figure class="project-exhibit">${artwork}<figcaption>${caption}</figcaption></figure>`;
+}
+
 const slides = [
   { title: 'West Village', className: 'project-cover', text: `
     <div class="project-cover-text"><p>Studio III</p><h2>West Village</h2><p>Ground connections across Calgary’s West Village</p></div>
     <figure data-figure="cover"></figure>` },
   { title: 'One study across the app', text: `
     <h2>One study across the app</h2>
+    <div class="project-slide-columns">
+    ${exhibit('masterplan-app', 'Masterplan showing the plan, network and parcel design controls', 'Masterplan workspace')}
     <dl class="project-workflow">
       <dt>Masterplan</dt><dd>Set site-wide rules and refine individual parcels. Trace networks, compare connections and walk the routes with animated characters.</dd>
       <dt>Building Design</dt><dd>Place an imported model on its parcel or across a site. Study its footprint, entry and relationship to paths and podiums.</dd>
       <dt>Drawing</dt><dd>Take the same geometry into scaled drawings, saved camera renders and physical model exports.</dd>
     </dl>
-    <p class="project-slide-summary">Save the study as a JSON file to carry its design settings, routes, viewpoints and imported building models between browsers.</p>` },
+    </div>` },
+  { title: 'The West Village 3D model', text: `
+    <h2>The West Village 3D model</h2>
+    ${exhibit('model-overview', 'Aerial view of the West Village 3D model with buildings, terrain and layered paths', '3D Masterplan capture showing the relationship between buildings, decks and the river edge')}` },
   { title: 'Three levels of convergence', className: 'project-network-slide', text: `
     <h2>Three levels of convergence</h2>
     <div class="project-slide-columns">
@@ -136,14 +121,23 @@ const slides = [
         <p>The original roof height stays in place. Eligible buildings can have their atrium at different floor levels.</p>
       </div>
     </div>` },
+  { title: 'Podiums and atriums in the model', text: `
+    <h2>Podiums and atriums in the model</h2>
+    <div class="project-exhibit-pair">
+      ${exhibit('model-131', 'Parcel 131 modeled with stepped podiums and landscaped terraces', 'Parcel 131 · Layered podium and landscaped terraces')}
+      ${exhibit('model-137', 'Parcel 137 modeled with podium decks and glazed amenity floors', 'Parcel 137 · Glazed atrium above the podium')}
+    </div>` },
   { title: 'Journeys test everyday routes', text: `
     <h2>Journeys test everyday routes</h2>
-    <div class="project-journey-profiles">
-      <section><h3>Family outing</h3><p>A family follows quieter paths at stroller pace, doubles back for a dropped toy and stops at a playground.</p></section>
-      <section><h3>Older resident</h3><p>A familiar walk links a reading bench, a pond and the neighbourhood community centre.</p></section>
-      <section><h3>Solo visitor</h3><p>The visitor asks for directions in a crowd, browses beneath a podium and reaches the river.</p></section>
-    </div>
-    <p class="project-slide-summary">Sketch a route or use the walkable network. The app animates the characters in 3D and tracks them on the map. The highlighted route changes blue with the network tier as it crosses between decks.</p>` },
+    <div class="project-slide-columns">
+      ${exhibit('journeys-app', 'Older resident tracked on the route map and followed by the 3D playback camera', 'Journeys workspace with a mapped route and 3D playback')}
+      <div class="project-slide-copy">
+        <p><strong>Family outing</strong> follows quieter paths, doubles back for a dropped toy and stops at a playground.</p>
+        <p><strong>Older resident</strong> links a reading bench, a pond and the community centre.</p>
+        <p><strong>Solo visitor</strong> asks for directions, browses beneath a podium and reaches the river.</p>
+        <button type="button" class="primary" data-deck-open-journeys>Open live Journeys</button>
+      </div>
+    </div>` },
   { title: 'The older resident’s community walk', text: `
     <h2>The older resident’s community walk</h2>
     <div class="project-slide-columns">
@@ -157,12 +151,30 @@ const slides = [
   { title: 'Lineweight conveys light and depth', text: `
     <h2>Lineweight conveys light and depth</h2>
     <div class="project-slide-columns">
-      <figure>${drawingPrinciples}<figcaption>Elevation linework diagram based on the supplied orthographic drawings and column example</figcaption></figure>
+      ${exhibit('drawing-app', 'Drawing Studio showing a sheet preview and its view and paper controls', 'Drawing Studio sheet preview')}
       <div class="project-slide-copy">
         <p>In the front elevation precedent, light comes from the right. The lit roof edge is thin. The underside and the shadow-side silhouette carry more weight.</p>
         <p>Give overlapping buildings their own visible perimeter. Keep mass outlines finer than the overall silhouette, with faint windows and lighter buildings in the distance.</p>
         <p>At 1:1000, keep slabs rectangular in elevation. Draw columns and screens as thin, connected profiles. Use up to four continuous lines for a column.</p>
       </div>
+    </div>` },
+  { title: 'Design drawings · Plan and front elevation', text: `
+    <h2>Plan and front elevation</h2>
+    <div class="project-exhibit-pair">
+      ${exhibit('reference-plan', 'Original plan showing the wall outline, furnishing, occupation and shadows', 'Supplied plan · Cut walls and cast shadows establish depth')}
+      ${exhibit('reference-front', 'Original front elevation from the design reference set', 'Supplied front elevation · Directional lineweight and lighter background')}
+    </div>` },
+  { title: 'Design drawings · Left and right elevations', text: `
+    <h2>Left and right elevations</h2>
+    <div class="project-exhibit-pair">
+      ${exhibit('reference-left', 'Original left elevation from the design reference set', 'Supplied left elevation')}
+      ${exhibit('reference-right', 'Original right elevation from the design reference set', 'Supplied right elevation')}
+    </div>` },
+  { title: 'Design drawings · Back elevation and column', text: `
+    <h2>Back elevation and column study</h2>
+    <div class="project-exhibit-pair project-elevation-column">
+      ${exhibit('reference-back', 'Original back elevation from the design reference set', 'Supplied back elevation')}
+      ${exhibit('reference-column', 'The connected curves in the supplied column drawing', 'Supplied SVG column detail with strokes enlarged for viewing')}
     </div>` },
   { title: 'Drawings, renders and physical models', text: `
     <h2>Drawings, renders and physical models</h2>
@@ -187,24 +199,44 @@ function fillLegend(list, items) {
 }
 
 let activeCleanup;
-export async function showProjectPresentation(dialog, getStudy) {
+export async function showProjectPresentation(dialog, getStudy, mountJourneys) {
   if (dialog.open) return;
   activeCleanup?.();
   const field = selector => dialog.querySelector(selector);
   const previous = field('[data-deck-previous]'), next = field('[data-deck-next]');
   const jump = field('[data-deck-jump]'), print = field('[data-deck-print]');
+  const live = field('[data-deck-live]'), livePanel = field('#project-live-journeys');
+  const navigation = field('[data-deck-navigation]');
   const count = field('[data-deck-count]'), stage = field('[data-deck-slides]');
   const loading = Object.assign(document.createElement('p'), { className: 'project-deck-message', textContent: 'Preparing the presentation…' });
   stage.replaceChildren(loading);
   dialog.showModal();
   const listeners = new AbortController();
   const signal = listeners.signal;
-  activeCleanup = () => listeners.abort();
-  dialog.addEventListener('close', () => {
+  let unmountJourneys;
+  function showJourneys(active) {
+    if (active === Boolean(unmountJourneys)) return;
+    if (active) {
+      livePanel.hidden = false;
+      unmountJourneys = mountJourneys(livePanel);
+    } else {
+      unmountJourneys();
+      unmountJourneys = undefined;
+      livePanel.hidden = true;
+    }
+    stage.hidden = navigation.hidden = jump.disabled = active;
+    live.setAttribute('aria-pressed', String(active));
+    live.textContent = active ? 'Back to slides' : 'Live Journeys';
+    dialog.scrollTop = 0;
+    (active ? live : stage).focus({ preventScroll: true });
+  }
+  activeCleanup = () => {
+    if (unmountJourneys) showJourneys(false);
     listeners.abort();
     stage.replaceChildren();
-  }, { once: true, signal });
-  previous.disabled = next.disabled = jump.disabled = print.disabled = true;
+  };
+  dialog.addEventListener('close', activeCleanup, { once: true, signal });
+  previous.disabled = next.disabled = jump.disabled = print.disabled = live.disabled = true;
   jump.replaceChildren();
   count.value = '';
   await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
@@ -230,6 +262,8 @@ export async function showProjectPresentation(dialog, getStudy) {
     return page;
   });
   stage.replaceChildren(...pages);
+  stage.querySelector('[data-deck-open-journeys]').addEventListener('click', () => showJourneys(true), { signal });
+  live.addEventListener('click', () => showJourneys(!unmountJourneys), { signal });
   let current = 0;
   function show(index) {
     current = Math.min(pages.length - 1, Math.max(index, 0));
@@ -240,7 +274,7 @@ export async function showProjectPresentation(dialog, getStudy) {
     next.disabled = current === pages.length - 1;
     stage.scrollTop = 0;
   }
-  jump.disabled = print.disabled = false;
+  jump.disabled = print.disabled = live.disabled = false;
   jump.addEventListener('change', () => show(Number(jump.value)), { signal });
   previous.addEventListener('click', () => show(current - 1), { signal });
   next.addEventListener('click', () => show(current + 1), { signal });
@@ -249,7 +283,7 @@ export async function showProjectPresentation(dialog, getStudy) {
     if (dialog.open) window.print();
   }, { signal });
   dialog.addEventListener('keydown', event => {
-    if (event.target === jump || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (unmountJourneys || event.target === jump || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === 'ArrowRight' || event.key === 'PageDown') show(current + 1);
     else if (event.key === 'ArrowLeft' || event.key === 'PageUp') show(current - 1);
     else return;

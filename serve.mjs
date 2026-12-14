@@ -69,7 +69,8 @@ const server = createServer(async (request, response) => {
   const pathname = new URL(request.url, 'http://localhost').pathname;
   const drawingFile = /^\/drawing-studio\/(?:[\w.-]+\/)*[\w.-]+$/.test(pathname)
     && pathname.slice(1).split('/').every(part => part !== '.' && part !== '..') ? pathname.slice(1) : false;
-  const file = Object.hasOwn(files, pathname) ? files[pathname] : drawingFile;
+  const presentationFile = /^\/data\/presentation\/[a-z0-9-]+\.webp$/.test(pathname) && pathname.slice(1);
+  const file = Object.hasOwn(files, pathname) ? files[pathname] : drawingFile || presentationFile;
   if (!file) {
     response.writeHead(404).end();
     return;

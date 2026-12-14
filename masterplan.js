@@ -2474,7 +2474,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   let journeyRouteDraft = null, journeyRouteUndo = [], journeySketchMessage = '';
   let journeyFrames = new WeakMap(), unavailableJourneyRenders = new WeakSet(), journeyRenderRequest = 0, backgroundSceneJob;
   let playback, playbackFrame = 0;
-  const journeysActive = () => mode === 'development' && tool === 'journeys';
+  let projectJourneyHost;
+  const journeysActive = () => Boolean(projectJourneyHost) || mode === 'development' && tool === 'journeys';
   const activeJourneyArea = () => state.journeys.areas.find(area => area.id === state.journeys.focus);
   const drawingJourneyArea = () => circlingJourney || Boolean(journeyDraft);
   const drawingJourneyRoute = () => journeyRouteDraft !== null;
@@ -2855,6 +2856,37 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (!active && stage.parentNode === $('journey-map-slot')) $('view-notice').after(stage);
   }
 
+  function mountProjectJourneys(host) {
+    const page = $('journey-page'), home = page.parentNode, nextSection = page.nextSibling;
+    const previousFrame = frame, planWasHidden = $('plan-stage').hidden;
+    const focusControls = $('journeys-panel'), focusWasHidden = focusControls.hidden;
+    projectJourneyHost = host;
+    host.append(page);
+    focusControls.hidden = false;
+    if (!activeJourneyArea() && state.journeys.areas.some(area => area.id === residentJourneyArea)) {
+      state.journeys.focus = residentJourneyArea;
+    }
+    layoutJourneys();
+    $('plan-stage').hidden = false;
+    updateJourneys();
+    if (activeJourneyArea()) frameJourneyArea();
+    else draw();
+    return () => {
+      if (playback) endJourneyPlayback();
+      projectJourneyHost = null;
+      home.insertBefore(page, nextSection);
+      focusControls.hidden = focusWasHidden;
+      layoutJourneys();
+      updateJourneyPresentation();
+      if (!journeysActive()) {
+        frame = previousFrame;
+        updateFrame();
+        $('plan-stage').hidden = planWasHidden;
+      }
+      draw();
+    };
+  }
+
   function updateJourneyPresentation() {
     const request = ++journeyRenderRequest;
     const active = journeysActive();
@@ -3199,7 +3231,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }));
     function figure(kind, box, description) {
       const drawing = svg('svg', { viewBox: box.join(' '), role: 'img', 'aria-label': description });
-      drawing.append(svg('rect', { x: box[0], y: box[1], width: box[2], height: box[3], fill: '#faf8f1' }));
+      drawing.append(svg('rect', { x: box[0], y: box[1], width: box[2], height: box[3], fill: '#fff' }));
       appendPlanRiver(drawing);
       appendPlanParcels(drawing, { programColors: kind !== 'journey' });
       for (const lot of drawing.querySelectorAll('[data-plan-parcel-program]')) {
@@ -3851,7 +3883,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       retiredGeometry.clear();
       currentGroup = group;
       sceneRevision = revision;
-      if (view === '3d') {
+      if (view === '3d' && !journeysActive()) {
         $('stage').hidden = false;
         setViewportToolsReady(true);
         $('plan-stage').hidden = true;
@@ -5799,7 +5831,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     button.disabled = true;
     try {
       const { showProjectPresentation } = await import('./project-presentation.mjs');
-      await showProjectPresentation($('project-presentation'), projectPresentationStudy);
+      await showProjectPresentation($('project-presentation'), projectPresentationStudy, mountProjectJourneys);
     } catch (error) {
       $('status').textContent = 'The project presentation could not load. Open it again to retry.';
       console.error(error);
