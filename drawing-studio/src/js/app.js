@@ -17,7 +17,7 @@
     replaceRhinoModel = $('replaceRhinoModel'),
     projectModelSource = $('projectModelSource');
   let current = null, // the model currently drawn
-    lastFile = null, // remembered so changing the unit setting can re-read it
+    lastFile = null, // a file or a deferred OBJ for the synced Masterplan
     projectId = null,
     projectName = '',
     busy = false,
@@ -52,9 +52,14 @@
     $('skipViewport').href = next === 'nav' ? '#navCanvas' : '#drawingSheet';
     $('modeNav').setAttribute('aria-pressed', String(next === 'nav'));
     $('modeDraw').setAttribute('aria-pressed', String(next === 'draw'));
-    if (next === 'nav') viewer.redraw();
-    else if (snapshot) openDrawingWorkspace.setBase(snapshot, capture);
-    else if (current) openDrawingWorkspace.refresh();
+    if (next === 'nav') {
+      openDrawingWorkspace.suspend();
+      viewer.redraw();
+    } else {
+      if (viewer.ok) viewer.suspend();
+      if (snapshot) openDrawingWorkspace.setBase(snapshot, capture);
+      else if (current) openDrawingWorkspace.refresh();
+    }
   }
 
   // Show a message under the header. 'kind' is '' (info), 'warn' or 'error'; 'lines' are bullet points.
@@ -96,6 +101,41 @@
   const embedded = new URLSearchParams(location.search).has('embedded') && window.parent !== window;
   let siteScope = null, siteModel = null, showModelAfterImport = false;
   let masterplanViews = [], masterplanViewToOpen = '';
+
+  function makeSiteFile(builder) {
+    const encoder = new TextEncoder(), parts = [];
+    const lines = ['# Mega Fawna Studio III · metres, Z up'];
+    let base = 1;
+    function append(line) {
+      lines.push(line);
+      if (lines.length >= 16384) {
+        parts.push(encoder.encode(lines.join('\n') + '\n'));
+        lines.length = 0;
+      }
+    }
+    function vertex(positions, offset) {
+      append(`v ${positions[offset]} ${positions[offset + 1]} ${positions[offset + 2]}`);
+    }
+    for (const object of builder.objects) {
+      append('g ' + object.name);
+      if (object.indices) {
+        for (let i = 0; i < object.positions.length; i += 3) vertex(object.positions, i);
+        for (let i = 0; i < object.indices.length; i += 3)
+          append(`f ${base + object.indices[i]} ${base + object.indices[i + 1]} ${base + object.indices[i + 2]}`);
+        base += object.positions.length / 3;
+      }
+      for (let i = 0; i < object.segs.length; i += 6) {
+        vertex(object.segs, i);
+        vertex(object.segs, i + 3);
+        append(`l ${base} ${base + 1}`);
+        base += 2;
+      }
+    }
+    parts.push(encoder.encode(lines.join('\n')));
+    return new File(parts, 'West-Village.obj', { type: 'text/plain' });
+  }
+
+  const workingModelFile = () => lastFile?.create ? lastFile.create() : lastFile;
 
   function syncMasterplanViews() {
     const siteAvailable = openDrawingWorkspace.canRenderCapture();
@@ -141,7 +181,11 @@
       }
       if (event.data?.type !== 'mega-fawna:design') return;
       const { meshes, scope } = event.data;
-      if (!Array.isArray(meshes) || !['project','site'].includes(scope) || busy) return;
+      if (!Array.isArray(meshes) || !['project','site'].includes(scope)) return;
+      if (busy) {
+        window.parent.postMessage({ type: 'mega-fawna:drawing-error' }, location.origin);
+        return;
+      }
       const id = 'mega-fawna:west-village:' + scope;
       const replacing = siteScope === scope && current === siteModel;
       setImportBusy(true);
@@ -149,50 +193,31 @@
         loadingModel('Preparing West Village drawing geometry…');
         await yieldForImport();
         const builder = new ModelBuilder('West Village');
-        const chunks = ['# Mega Fawna Studio III · metres, Z up'];
-        let base = 1;
         const sourcePoint = ([x, y, z]) => [-x, z, y];
         for (const mesh of meshes) {
           const name = mesh.label || mesh.group;
           const colour = /^#[0-9a-f]{6}$/i.test(mesh.color ?? '') ? rgb(mesh.color) : undefined;
           const layer = builder.layer(name, colour);
           const record = builder.object(layer, name, typeof mesh.objectColor === 'string' ? rgb(mesh.objectColor) : undefined);
-          chunks.push('g ' + name);
           if (mesh.polylines) {
             for (const line of mesh.polylines) for (let i = 1; i < line.length; i++) {
-              const a = sourcePoint(line[i - 1]), b = sourcePoint(line[i]);
-              builder.seg(record, a, b);
-              chunks.push('v ' + a.join(' '), 'v ' + b.join(' '), 'l ' + base + ' ' + (base + 1));
-              base += 2;
+              builder.seg(record, sourcePoint(line[i - 1]), sourcePoint(line[i]));
             }
             continue;
           }
-          const vertices = [];
-          const local = new Map();
-          for (let i = 0; i < mesh.indices.length; i += 3) {
-            const ids = [mesh.indices[i], mesh.indices[i+1], mesh.indices[i+2]];
-            for (const index of ids) {
-              if (local.has(index)) continue;
-              const offset = index * 3;
-              const source = sourcePoint([mesh.positions[offset],mesh.positions[offset+1],mesh.positions[offset+2]]);
-              local.set(index,vertices.length);
-              vertices.push(source);
-            }
-            const face = ids.map(index => local.get(index));
-            builder.tri(record, ...face.map(index => vertices[index]));
-            chunks.push('f ' + face.map(index => base+index).join(' '));
+          const positions = mesh.positions;
+          for (let i = 0; i < positions.length; i += 3) {
+            const y = positions[i + 1];
+            positions[i] *= -1;
+            positions[i + 1] = positions[i + 2];
+            positions[i + 2] = y;
           }
-          // OBJ readers require vertices before their face references.
-          const faceStart = chunks.length - mesh.indices.length / 3;
-          const faces = chunks.splice(faceStart);
-          for (const vertex of vertices) chunks.push('v ' + vertex.join(' '));
-          for (const face of faces) chunks.push(face);
-          base += vertices.length;
+          builder.indexed(record, positions, mesh.indices);
         }
         const model = registerComponents(builder.finish(resolveModelUnits('m'), replacing ? current.datum : undefined));
         show(model, 'West Village design', replacing ? { identity:id, replacement:'Design workspace' }
           : { identity:id, project:{mode:showModelAfterImport ? 'nav' : 'draw'} });
-        lastFile = new File([chunks.join('\n')], 'West-Village.obj', {type:'text/plain'});
+        lastFile = { name: 'West-Village.obj', create: () => makeSiteFile(builder) };
         projectId = null;
         projectName = '';
         siteScope = scope;
@@ -230,7 +255,8 @@
       if (viewer.ok) viewer.setModel(model, false, unitRatio);
     } else if (viewer.ok) {
       for (const id of ['modeNav', 'modeDraw']) $(id).disabled = false;
-      setMode('nav');
+      if (project?.mode === 'draw') $('navStage').hidden = true;
+      else setMode('nav');
       viewer.setModel(model, true);
       if (Number.isInteger(model.initialAxonometric)) viewer.axo(model.initialAxonometric);
       if (project?.navigation) {
@@ -444,7 +470,7 @@
         units: current.units.choice,
         sourceReference: current.sourceReference,
         navigation: viewer.ok ? viewer.projectState() : null
-      }, lastFile);
+      }, workingModelFile());
       const name = (projectName || current.name).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim() || 'Drawing Studio';
       downloadBlob(project, PROJECT_FILE_TYPE, `${name}.fixboi`);
       closeFileMenu(true);
@@ -648,7 +674,7 @@
   };
   // Changing the unit re-reads the last file so the new scale applies.
   unitSelect.onchange = () => {
-    if (lastFile) openFile(lastFile, { unitChoice: unitSelect.value, reinterpret: true });
+    if (lastFile && !busy) openFile(workingModelFile(), { unitChoice: unitSelect.value, reinterpret: true });
   };
 
   // Drag and drop anywhere on the page.

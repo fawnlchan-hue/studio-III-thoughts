@@ -286,6 +286,8 @@ function renderDrawing(
 ) {
   const viewport = drawingViewport(paper, region);
   const { width, height, margin, drawingHeight, pixelsPerMillimetre } = viewport;
+  const { columns, rows, resolution } = drawingRasterGrid(width, height);
+  const rasterPoint = ([x, y, z]) => [x * resolution, y * resolution, z];
   const { basis, raw, clips: modelClips, ground, bounds, hasBounds } = drawingProjection(geometry, camera, planes);
   const { right, up, back } = basis;
   const light = pens.mode === 'lighting' ? DRAWING_LIGHT_DIRECTIONS[pens.lightDirection] : null;
@@ -312,16 +314,16 @@ function renderDrawing(
         : centeredY) +
       placement.y * pixelsPerMillimetre,
     projected = raw.map(([x, y, z]) => [originX + x * scale, originY + y * scale, z]),
-    depth = new Float32Array(width * height).fill(-Infinity),
-    occlusion = { owners: new Uint32Array(width * height), faces: [null] },
-    paint = rendering !== 'linework' ? new ImageData(width, height) : null,
+    depth = new Float32Array(columns * rows).fill(-Infinity),
+    occlusion = { owners: new Uint32Array(columns * rows), faces: [null] },
+    paint = rendering !== 'linework' ? new ImageData(columns, rows) : null,
     sun = unit([-0.4, 1, 0.65]),
     cutLines = [];
   const outline =
     pens.silhouette || pens.componentOutlines
       ? {
-          depth: new Float32Array(width * height).fill(-Infinity),
-          owner: new Uint16Array(width * height)
+          depth: new Float32Array(columns * rows).fill(-Infinity),
+          owner: new Uint16Array(columns * rows)
         }
       : null;
   const clips = modelClips.map(({ x, y, z, level, crop }) => ({
@@ -368,11 +370,12 @@ function renderDrawing(
       const color = paint && drawingFaceColor(face, sun, rendering === 'flat');
       const body = face.body || (pens.silhouette ? 1 : 0);
       const paperPolygon = optics ? polygon.map(optics.project) : polygon;
+      const rasterPolygon = savedCamera ? trimDrawingFace(paperPolygon, sheetEdges) : paperPolygon;
       rasterDrawingPolygon(
         depth,
-        width,
-        height,
-        savedCamera ? trimDrawingFace(paperPolygon, sheetEdges) : paperPolygon,
+        columns,
+        rows,
+        resolution === 1 ? rasterPolygon : rasterPolygon.map(rasterPoint),
         paint?.data,
         color,
         body ? outline : null,
@@ -430,7 +433,8 @@ function renderDrawing(
         x = a[0] + (b[0] - a[0]) * t,
         y = a[1] + (b[1] - a[1]) * t,
         z = a[2] + (b[2] - a[2]) * t,
-        visible = frontCut || !drawingStrokeOccluded(occlusion, width, x, y, z + (optics ? optics.depthTolerance(z, tolerance) : tolerance));
+        visible = frontCut || !drawingStrokeOccluded(occlusion, columns, x * resolution, y * resolution,
+          z + (optics ? optics.depthTolerance(z, tolerance) : tolerance));
       if (visible && start == null) start = Math.max(0, i - 0.5);
       if ((!visible || i === steps) && start != null) {
         const end = visible ? i : i - 0.5;
@@ -465,7 +469,7 @@ function renderDrawing(
     if (clipped)
       strokeVisible(clipped[0], clipped[1], (stroke, from, to) => {
         const boundary = bodies?.length
-          ? drawingBoundary(outline.owner, width, height, from, to, bodies)
+          ? drawingBoundary(outline.owner, columns, rows, rasterPoint(from), rasterPoint(to), bodies)
           : '';
         if (outlineOnly && !(boundary && pens.componentOutlines) && !(boundary === 'silhouette' && pens.silhouette))
           return false;
@@ -589,8 +593,8 @@ function renderDrawing(
   let wash = '';
   if (paint) {
     const image = document.createElement('canvas');
-    image.width = width;
-    image.height = height;
+    image.width = columns;
+    image.height = rows;
     const ctx = image.getContext('2d');
     ctx.putImageData(paint, 0, 0);
     wash = image.toDataURL('image/png');
@@ -626,7 +630,7 @@ function renderDrawing(
     originY,
     midX,
     midY,
-    depth,
+    depthAt: (x, y) => depth[Math.floor(y * resolution) * columns + Math.floor(x * resolution)],
     optics,
     perspectiveCameraFallback,
     wash,

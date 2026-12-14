@@ -923,6 +923,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   let physicalCache, physicalMeasureTimer, physicalDraft;
   let sketchingCrop = false;
   let studioFrame, studioReady = false, designRevision = 0, lastStudioSync = null, studioViewToOpen = '';
+  let studioSyncInFlight = false, studioSyncQueued = false;
   let restoring = true;
   let restored = {};
   try { restored = JSON.parse(localStorage.getItem(key + '.workspace')) ?? {}; } catch {}
@@ -4852,24 +4853,49 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     studioViewToOpen = '';
     const revision = designRevision;
     if (!force && revision === lastStudioSync) return;
+    if (studioSyncInFlight) {
+      studioSyncQueued = true;
+      return;
+    }
     const scope = 'site';
     const layers = { study:true,landmarks:true,parcels:true,network:true,routes:true,terrain:true,context:true };
     $('studio-status').textContent = 'Preparing the current design…';
     const inks = {study:'#80517d',landmarks:'#ba7d51',parcels:'#ad8192',
       network:'#787db2',routes:'#63559e',terrain:'#b2afa2',context:'#aaa4a0'};
-    const meshes = drawingSnapshot({ scope, layers }).map(mesh => ({
-      ...mesh, label: ({study:'Study massing',landmarks:'Landmark models',
-        parcels:'Colored cells',network:'Network decks',routes:'Study routes',terrain:'Terrain and river',context:'Existing buildings'})[mesh.group],
-      color: inks[mesh.group],
-    }));
-    studioFrame.contentWindow.postMessage({type:'mega-fawna:design',scope,meshes}, location.origin);
-    lastStudioSync = revision;
+    const transfers = [];
+    try {
+      const meshes = drawingSnapshot({ scope, layers }).map(mesh => {
+        // Transfer a copy so the live model retains its geometry.
+        const positions = mesh.positions && Float64Array.from(mesh.positions);
+        const indices = mesh.indices && Uint32Array.from(mesh.indices);
+        if (positions) transfers.push(positions.buffer, indices.buffer);
+        return { ...mesh, positions, indices, label: ({study:'Study massing',landmarks:'Landmark models',
+          parcels:'Colored cells',network:'Network decks',routes:'Study routes',terrain:'Terrain and river',context:'Existing buildings'})[mesh.group],
+          color: inks[mesh.group] };
+      });
+      studioFrame.contentWindow.postMessage({type:'mega-fawna:design',scope,meshes}, location.origin, transfers);
+      studioSyncInFlight = true;
+      lastStudioSync = revision;
+    } catch (error) {
+      console.error(error);
+      $('studio-status').textContent = 'Could not prepare the design. Use Sync design to retry.';
+      lastStudioSync = null;
+    }
+  }
+
+  function finishStudioSync() {
+    studioSyncInFlight = false;
+    const queued = studioSyncQueued;
+    studioSyncQueued = false;
+    if (queued && mode === 'drawing' && drawingTab === 'studio') syncStudio(true);
   }
 
   window.addEventListener('message', event => {
     if (event.origin !== location.origin || event.source !== studioFrame?.contentWindow) return;
     if (event.data?.type === 'mega-fawna:drawing-online') {
       studioReady = true;
+      studioSyncInFlight = studioSyncQueued = false;
+      lastStudioSync = null;
       if (mode === 'drawing' && isStudioTab(drawingTab)) syncStudio();
     } else if (event.data?.type === 'mega-fawna:request-design' && drawingTab === 'diagram-sheet') {
       showDrawingTab('studio');
@@ -4883,11 +4909,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       } else renderCapturedView(camera, typeof name === 'string' ? name.slice(0, 80) : '');
     } else if (event.data?.type === 'mega-fawna:drawing-ready') {
       $('studio-status').textContent = '';
+      finishStudioSync();
     } else if (event.data?.type === 'mega-fawna:custom-drawing-model') {
       lastStudioSync = null;
     } else if (event.data?.type === 'mega-fawna:drawing-error') {
       $('studio-status').textContent = 'Could not sync the design. Open a model in Drawing Studio or retry.';
       lastStudioSync = null;
+      finishStudioSync();
     }
   });
 
@@ -4919,7 +4947,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (!studioFrame) {
         studioFrame = document.createElement('iframe');
         studioFrame.title = 'Mega Fawna Drawing Studio';
-        studioFrame.src = './drawing-studio/index.html?embedded=1&theme=white-blue&v=saved-camera-views';
+        studioFrame.src = './drawing-studio/index.html?embedded=1&theme=white-blue&v=compact-site-drawings';
         $('studio-stage').append(studioFrame);
         $('studio-status').textContent = 'Opening Drawing Studio…';
       } else syncStudio();

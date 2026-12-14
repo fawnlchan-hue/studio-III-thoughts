@@ -32,9 +32,13 @@ const viewer = (() => {
     lineOptions = { curves: true, objects: true, open: true, creases: true, silhouettes: true, creaseAngle: 30 },
     edges = [], // every mesh edge with the normals/colours of the faces that share it (see buildEdges)
     edgeBuffer = { id: null, count: 0 },
+    edgeData = new Float32Array(),
     edgeKey = '',
     radius = 10,
     buffers = [],
+    sourceModel = null,
+    needsUpload = false,
+    fitOnUpload = false,
     program = null,
     locations = null;
 
@@ -89,16 +93,44 @@ const viewer = (() => {
     locations[name] = gl.getUniformLocation(program, name);
 
   // --- Model data --------------------------------------------------------------------------------
-  // Upload the visible solid, glass and line buffers (10 floats per vertex: position, normal, colour)
-  // and measure them. Called for a new model and whenever layer visibility changes.
-  function setModel(model, resetView, unitRatio = 1) {
+  function suspend() {
     for (const buffer of buffers) gl.deleteBuffer(buffer.id);
+    if (edgeBuffer.id) gl.deleteBuffer(edgeBuffer.id);
     buffers = [];
-    const mesh = model.assemble(),
+    edges = [];
+    edgeBuffer = { id: null, count: 0 };
+    edgeData = new Float32Array();
+    edgeKey = '';
+    needsUpload = Boolean(sourceModel);
+  }
+
+  function setModel(model, resetView, unitRatio = 1) {
+    sourceModel = model;
+    suspend();
+    if (resetView) {
+      const { lo, hi } = model.bounds;
+      center = lo.map((v, i) => (v + hi[i]) / 2);
+      radius = Math.max(Math.hypot(...hi.map((v, i) => v - lo[i])) / 2, 1);
+      focus = [...center];
+      lastAxo = activeAxo = 5;
+      lastPlan = lastElevation = 0;
+      Object.assign(camera, HOME, { target: [...center], halfHeight: radius * 1.08 / Math.min(1, aspect()) });
+      fitOnUpload = true;
+    } else if (unitRatio !== 1) {
+      focus = focus.map((coordinate) => coordinate * unitRatio);
+      camera.target = camera.target.map((coordinate) => coordinate * unitRatio);
+      camera.halfHeight *= unitRatio;
+    }
+    draw();
+  }
+
+  // Upload and index geometry only when the 3D navigation canvas is visible.
+  function uploadModel(model) {
+    const mesh = model.assemble(undefined, undefined, { forNavigation: true }),
       lo = [Infinity, Infinity, Infinity],
       hi = [-Infinity, -Infinity, -Infinity];
     for (const [key, mode] of [['solid', gl.TRIANGLES], ['glass', gl.TRIANGLES], ['lines', gl.LINES]]) {
-      const data = Float32Array.from(mesh[key]);
+      const data = mesh[key] instanceof Float32Array ? mesh[key] : Float32Array.from(mesh[key]);
       if (!data.length) continue;
       for (let i = 0; i < data.length; i += 10)
         for (let k = 0; k < 3; k++) {
@@ -113,6 +145,14 @@ const viewer = (() => {
     if (!buffers.length) lo.fill(-1), hi.fill(1);
     center = lo.map((v, i) => (v + hi[i]) / 2);
     radius = Math.max(Math.hypot(...hi.map((v, i) => v - lo[i])) / 2, 1);
+    if (model.hasIndexedGeometry) {
+      const assembly = model.assemble(undefined, undefined, { indexed: true });
+      const { points, edges: siteEdges } = indexedDrawingGeometry(assembly, model, 1e6 / radius);
+      edges = { *[Symbol.iterator]() {
+        for (const { start, end, faces } of siteEdges) yield { a: points[start], b: points[end], faces };
+      } };
+      return;
+    }
     const edgeMeshes = buffers.filter(({ key }) => key !== 'lines').flatMap(({ key, data }) => {
       if (!model.studioFloorCount) return [data];
       // Keep the sample's small interior objects shaded in 3D. Drawing views still derive their edges.
@@ -124,21 +164,6 @@ const viewer = (() => {
     });
     edges = buildEdges(edgeMeshes, radius * 1e-6);
     edgeKey = '';
-    if (resetView) {
-      focus = [...center];
-      lastAxo = activeAxo = 5;
-      lastPlan = lastElevation = 0;
-      camera.az = HOME.az;
-      camera.el = HOME.el;
-      zoomExtents();
-    } else {
-      if (unitRatio !== 1) {
-        focus = focus.map((coordinate) => coordinate * unitRatio);
-        camera.target = camera.target.map((coordinate) => coordinate * unitRatio);
-        camera.halfHeight *= unitRatio;
-      }
-      draw();
-    }
   }
 
   // --- Linework -----------------------------------------------------------------------------------
@@ -166,7 +191,7 @@ const viewer = (() => {
           normal = cross(q.map((v, k) => v - p[k]), r.map((v, k) => v - p[k])),
           length = Math.hypot(...normal);
         if (length < 1e-12) continue;
-        const face = { n: normal.map((v) => v / length), colour: [6, 7, 8].map((k) => Math.round(data[i + k] * 50)).join() };
+        const face = { normal: normal.map((v) => v / length), color: [data[i + 6], data[i + 7], data[i + 8]] };
         for (let k = 0; k < 3; k++) {
           const a = corner[k],
             b = corner[(k + 1) % 3],
@@ -185,9 +210,20 @@ const viewer = (() => {
       key = [objects, open, creases, silhouettes, creaseAngle, silhouettes ? back.map((v) => v.toFixed(5)) : ''].join();
     if (key === edgeKey) return;
     edgeKey = key;
-    const out = [],
-      limit = Math.cos((creaseAngle * Math.PI) / 180),
-      push = (edge) => out.push(...edge.a, 0, 1, 0, 0, 0, 0, 1, ...edge.b, 0, 1, 0, 0, 0, 0, 1);
+    let used = 0;
+    const limit = Math.cos((creaseAngle * Math.PI) / 180);
+    const differentColour = (a, b) => a.some((value, channel) => Math.round(value * 50) !== Math.round(b[channel] * 50));
+    function push(edge) {
+      if (used + 20 > edgeData.length) {
+        const larger = new Float32Array(Math.max(32768, edgeData.length * 2));
+        larger.set(edgeData);
+        edgeData = larger;
+      }
+      edgeData.set(edge.a, used);
+      edgeData.set(edge.b, used + 10);
+      edgeData[used + 4] = edgeData[used + 9] = edgeData[used + 14] = edgeData[used + 19] = 1;
+      used += 20;
+    }
     for (const edge of edges) {
       const { faces } = edge;
       let show = false;
@@ -195,19 +231,19 @@ const viewer = (() => {
       else if (faces.length > 2) show = objects;
       else {
         const [f, g] = faces,
-          fold = dot(f.n, g.n);
+          fold = dot(f.normal, g.normal);
         // Winding can differ between meshes, so compare the folds without regard to direction.
         show =
-          (objects && f.colour !== g.colour) ||
+          (objects && differentColour(f.color, g.color)) ||
           (creases && Math.abs(fold) < limit) ||
-          (silhouettes && dot(f.n, back) * dot(g.n, back) < -1e-9);
+          (silhouettes && dot(f.normal, back) * dot(g.normal, back) < -1e-9);
       }
       if (show) push(edge);
     }
     if (!edgeBuffer.id) edgeBuffer.id = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, edgeBuffer.id);
-    gl.bufferData(gl.ARRAY_BUFFER, Float32Array.from(out), gl.DYNAMIC_DRAW);
-    edgeBuffer.count = out.length / 10;
+    gl.bufferData(gl.ARRAY_BUFFER, edgeData.subarray(0, used), gl.DYNAMIC_DRAW);
+    edgeBuffer.count = used / 10;
   }
 
   // Change which linework is shown. Accepts any subset of the lineOptions fields.
@@ -401,6 +437,15 @@ const viewer = (() => {
   function paint() {
     queued = 0;
     if (!canvas.clientWidth) return;
+    if (needsUpload) {
+      uploadModel(sourceModel);
+      needsUpload = false;
+      if (fitOnUpload) {
+        fitOnUpload = false;
+        zoomExtents();
+        return;
+      }
+    }
     resize();
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.clearColor(0.96, 0.97, 0.95, 1);
@@ -519,6 +564,7 @@ const viewer = (() => {
   return {
     ok: true,
     setModel,
+    suspend,
     zoomExtents,
     preset,
     redraw: draw,
@@ -552,6 +598,7 @@ const viewer = (() => {
       lastAxo, lastPlan, lastElevation, activeAxo, lines: lineOptions }),
     restoreProject(state) {
       if (!validSavedCamera(state?.camera)) return;
+      fitOnUpload = false;
       const { target, halfHeight, az, el } = state.camera;
       Object.assign(camera, { target: [...target], halfHeight, az, el: clamp(el, -TOP, TOP) });
       if (validSavedPoint(state.focus)) focus = [...state.focus];

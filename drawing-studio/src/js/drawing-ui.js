@@ -1122,7 +1122,7 @@ const openDrawingWorkspace = (() => {
       drawingBodyMode = bodies;
       const includeStudioFloor = floor === null ? undefined : (level) => level === floor;
       const includeLayer = usesPlotWidths ? (layer) => rhinoPlotWidth(layer) > 0 : undefined;
-      geometry = drawingGeometry(sourceModel.assemble(includeStudioFloor, includeLayer), sourceModel);
+      geometry = drawingGeometry(sourceModel.assemble(includeStudioFloor, includeLayer, { indexed: true }), sourceModel);
       geometryFloor = floor;
       geometryUsesPlotWidths = usesPlotWidths;
     }
@@ -2193,7 +2193,7 @@ const openDrawingWorkspace = (() => {
         (drag.x * 25.4) / DRAWING_PIXELS_PER_INCH,
         (drag.y * 25.4) / DRAWING_PIXELS_PER_INCH
       );
-    else if (loading.hidden) setDrawingOutputAvailable(rendered.populated, true);
+    else if (loading.hidden && rendered) setDrawingOutputAvailable(rendered.populated, true);
     drag = null;
     sheet.dataset.dragging = 'false';
   });
@@ -2206,9 +2206,9 @@ const openDrawingWorkspace = (() => {
       setPerspectivePoint([point.x / width, point.y / height]);
       return;
     }
-    const { basis, width, height, depth, scale, originX, originY, optics } = rendered;
-    if (point.x < 0 || point.y < 0 || point.x >= width || point.y >= height) return;
-    const z = depth[Math.floor(point.y) * width + Math.floor(point.x)],
+    const { basis, width, height, depthAt, scale, originX, originY, optics } = rendered;
+    if (!depthAt || point.x < 0 || point.y < 0 || point.x >= width || point.y >= height) return;
+    const z = depthAt(point.x, point.y),
       normal = normalFor(currentPlane()),
       toward = dot(normal, basis.back);
     if (!Number.isFinite(z) && (optics || Math.abs(toward) > 0.1)) {
@@ -2450,6 +2450,11 @@ const openDrawingWorkspace = (() => {
       applyLayers(model.layers);
       if (!replace) rescaleCapturedView(modelFrameScale(model) / modelFrameScale(sourceModel));
     }
+    if (sourceModel && model !== sourceModel) {
+      rendered = null;
+      sheetArtwork.replaceChildren();
+      floorTiles.replaceChildren();
+    }
     sourceModel = model;
     geometry = null;
     let restored = false;
@@ -2538,6 +2543,16 @@ const openDrawingWorkspace = (() => {
   load.canRenderCurrentCapture = () => settings.view === 'nav' && Boolean(base) && Boolean(load.canRenderCapture?.());
   load.setPlanDiagram = setPlanDiagram;
   load.refresh = queueDrawing;
+  load.suspend = () => {
+    clearTimeout(timer);
+    timer = 0;
+    renderRevision++;
+    geometry = rendered = null;
+    sheetArtwork.replaceChildren();
+    floorTiles.replaceChildren();
+    setDrawingOutputAvailable(false);
+    setDrawingProgress('');
+  };
   load.projectState = projectDrawingState;
   return load;
 })();

@@ -153,6 +153,14 @@ class ModelBuilder {
     this.triangleCount++;
   }
 
+  indexed(object, positions, indices) {
+    object.positions = positions;
+    object.indices = indices;
+    const count = indices.length / 3;
+    this.layers[object.layer].triangles += count;
+    this.triangleCount += count;
+  }
+
   quad(object, a, b, c, d) {
     this.tri(object, a, b, c);
     this.tri(object, a, c, d);
@@ -176,68 +184,99 @@ class ModelBuilder {
 
   // Convert to the drawing coordinate system and return the model the workspace consumes.
   finish(units, origin) {
-    let min = [Infinity, Infinity, Infinity],
-      max = [-Infinity, -Infinity, -Infinity];
-    for (const object of this.objects)
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    function include(list, i) {
+      for (let k = 0; k < 3; k++) {
+        min[k] = Math.min(min[k], list[i + k]);
+        max[k] = Math.max(max[k], list[i + k]);
+      }
+    }
+    for (const object of this.objects) {
       for (const list of [object.tris, object.segs])
-        for (let i = 0; i < list.length; i += 3)
-          for (let k = 0; k < 3; k++) {
-            min[k] = Math.min(min[k], list[i + k]);
-            max[k] = Math.max(max[k], list[i + k]);
-          }
+        for (let i = 0; i < list.length; i += 3) include(list, i);
+      if (object.indices) for (const index of object.indices) include(object.positions, index * 3);
+    }
     if (!Number.isFinite(min[0])) throw Error('The file contains no visible geometry that can be drawn.');
     // Revisions keep the first model's datum even when the new bounds move or grow.
     const datum = origin ?? [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, min[2]];
     const toDrawing = (list, i) => [-(list[i] - datum[0]), list[i + 2] - datum[2], list[i + 1] - datum[1]];
     let reach = 0;
-    for (const object of this.objects)
+    const includeReach = (list, i) => { reach = Math.max(reach, Math.hypot(list[i] - datum[0], list[i + 1] - datum[1])); };
+    for (const object of this.objects) {
       for (const list of [object.tris, object.segs])
-        for (let i = 0; i < list.length; i += 3) {
-          const p = toDrawing(list, i);
-          reach = Math.max(reach, Math.hypot(p[0], p[2]));
-        }
+        for (let i = 0; i < list.length; i += 3) includeReach(list, i);
+      if (object.indices) for (const index of object.indices) includeReach(object.positions, index * 3);
+    }
     const builder = this;
     return {
       name: this.name,
       reach: Math.max(reach, 1),
       height: max[2] - min[2],
       datum,
+      bounds: { lo: [-max[0] + datum[0], min[2] - datum[2], min[1] - datum[1]],
+        hi: [-min[0] + datum[0], max[2] - datum[2], max[1] - datum[1]] },
       elevations: [min[2] - datum[2], max[2] - datum[2]],
       units,
+      hasIndexedGeometry: this.objects.some(object => object.indices),
       layers: this.layers.filter((layer) => layer.triangles || layer.segments),
       warnings: this.warnings,
       triangleCount: this.triangleCount,
-      // Build the flat vertex buffers drawingGeometry() reads, honouring layer visibility and colour.
+      // Build the visible geometry, retaining the Masterplan's indices for drawing linework.
       // Each vertex is 10 floats: position (3), normal (3) and colour (4). Triangles go to 'solid'
       // (or 'glass' for glazing layers) and segments to 'lines'. 'groups' records where each Rhino
       // object starts in every buffer.
-      assemble(includeStudioFloor, includeLayer) {
-        const mesh = { solid: [], glass: [], lines: [], groups: [] };
-        const layerColors = builder.layers.map((layer) => layer.overrideColor ? rgb(layer.overrideColor) : layer.color);
-        for (const object of builder.objects) {
+      assemble(includeStudioFloor, includeLayer, { indexed = false, forNavigation = false } = {}) {
+        const objects = builder.objects.filter(object => {
           const layer = builder.layers[object.layer];
-          if (!layer.visible || (includeLayer && !includeLayer(layer))) continue;
+          return layer.visible && (!includeLayer || includeLayer(layer))
+            && (object.studioFloor === undefined || !includeStudioFloor || includeStudioFloor(object.studioFloor));
+        });
+        const mesh = { solid: [], glass: [], lines: [], groups: [], indexed: [] };
+        const offsets = { solid: 0, glass: 0, lines: 0 };
+        if (forNavigation) {
+          const counts = { ...offsets };
+          for (const object of objects) {
+            const key = builder.layers[object.layer].glass ? 'glass' : 'solid';
+            counts[key] += (object.indices?.length ?? object.tris.length / 3) * 10;
+            counts.lines += object.segs.length / 3 * 10;
+          }
+          for (const key of Object.keys(counts)) mesh[key] = new Float32Array(counts[key]);
+        }
+        const layerColors = builder.layers.map((layer) => layer.overrideColor ? rgb(layer.overrideColor) : layer.color);
+        function addVertex(key, point, normal, colour) {
+          const buffer = mesh[key], at = offsets[key];
+          if (forNavigation) {
+            buffer.set(point, at);
+            buffer.set(normal, at + 3);
+            buffer.set(colour, at + 6);
+          } else buffer.push(...point, ...normal, ...colour);
+          offsets[key] += 10;
+        }
+        for (const object of objects) {
+          const layer = builder.layers[object.layer];
           const studio = object.studioFloor !== undefined;
-          if (studio && includeStudioFloor && !includeStudioFloor(object.studioFloor)) continue;
           const colour = [...(object.color ?? layerColors[object.colorLayer ?? object.layer]), 1];
-          const buffer = layer.glass ? mesh.glass : mesh.solid;
-          mesh.groups.push({
-            layer: layer.key,
-            name: object.name,
-            studio,
-            solid: mesh.solid.length,
-            glass: mesh.glass.length,
-            lines: mesh.lines.length
-          });
-          for (let i = 0; i < object.tris.length; i += 9) {
-            const a = toDrawing(object.tris, i),
-              b = toDrawing(object.tris, i + 3),
-              c = toDrawing(object.tris, i + 6),
-              n = unit(cross(sub(b, a), sub(c, a)));
-            for (const p of [a, b, c]) buffer.push(...p, ...n, ...colour);
+          const key = layer.glass ? 'glass' : 'solid';
+          const group = mesh.groups.length;
+          mesh.groups.push({ layer: layer.key, name: object.name, studio, ...offsets });
+          if (indexed && object.indices) {
+            mesh.indexed.push({ group, positions: object.positions, indices: object.indices, colour: colour.slice(0, 3), glazing: layer.glass });
+          } else {
+            const positions = object.positions ?? object.tris;
+            const indices = object.indices;
+            const length = indices?.length ?? positions.length / 3;
+            for (let i = 0; i < length; i += 3) {
+              const a = toDrawing(positions, (indices ? indices[i] : i) * 3),
+                b = toDrawing(positions, (indices ? indices[i + 1] : i + 1) * 3),
+                c = toDrawing(positions, (indices ? indices[i + 2] : i + 2) * 3),
+                n = unit(cross(sub(b, a), sub(c, a)));
+              addVertex(key, a, n, colour);
+              addVertex(key, b, n, colour);
+              addVertex(key, c, n, colour);
+            }
           }
           for (let i = 0; i < object.segs.length; i += 6)
-            for (const at of [i, i + 3]) mesh.lines.push(...toDrawing(object.segs, at), 0, 1, 0, ...colour);
+            for (const at of [i, i + 3]) addVertex('lines', toDrawing(object.segs, at), [0, 1, 0], colour);
         }
         // Outline bodies are numbered per object; fall back to layers when there are too many.
         if (mesh.groups.length > IMPORT_BODY_LIMIT && drawingBodyMode === 'object') drawingBodyMode = 'layer';

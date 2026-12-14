@@ -18,8 +18,112 @@ function drawingOutlineBody({ layer, name }) {
   return '';
 }
 
+function drawingBodyIds(groups) {
+  const bodies = new Map();
+  return groups.map(group => {
+    const body = drawingOutlineBody(group);
+    if (!body) return 0;
+    if (!bodies.has(body)) bodies.set(body, bodies.size + 1);
+    return bodies.get(body);
+  });
+}
+
+// The full Masterplan can have hundreds of thousands of triangles. Keep its adjacency in typed
+// buffers and materialise each face or edge as it is drawn.
+function indexedDrawingGeometry(mesh, model, weldScale = 10000) {
+  const groups = mesh.groups, bodyIds = drawingBodyIds(groups);
+  const maxVertices = mesh.indexed.reduce((count, part) => count + part.positions.length / 3, mesh.lines.length / 10);
+  let vertexTable = new Uint32Array(2 ** Math.ceil(Math.log2(Math.max(2, 2 * maxVertices))));
+  const points = [], lines = [];
+  function weld(x, y, z) {
+    const ix = Math.round(x * weldScale), iy = Math.round(y * weldScale), iz = Math.round(z * weldScale);
+    const mask = vertexTable.length - 1;
+    let slot = (Math.imul(ix, 73856093) ^ Math.imul(iy, 19349663) ^ Math.imul(iz, 83492791)) & mask;
+    while (vertexTable[slot]) {
+      const index = vertexTable[slot] - 1;
+      const p = points[index];
+      if (Math.round(p[0] * weldScale) === ix && Math.round(p[1] * weldScale) === iy && Math.round(p[2] * weldScale) === iz) return index;
+      slot = (slot + 1) & mask;
+    }
+    vertexTable[slot] = points.push([x, y, z]);
+    return points.length - 1;
+  }
+
+  const maxFaces = mesh.indexed.reduce((count, part) => count + part.indices.length / 3, 0);
+  const corners = new Uint32Array(maxFaces * 3);
+  const normals = new Float32Array(maxFaces * 3);
+  const partIds = new Uint32Array(maxFaces);
+  const [datumX, datumZ, datumY] = model.datum;
+  let faceCount = 0;
+  for (let partId = 0; partId < mesh.indexed.length; partId++) {
+    const { positions, indices } = mesh.indexed[partId];
+    const welded = new Uint32Array(positions.length / 3);
+    function siteVertex(index) {
+      const at = index * 3;
+      if (!welded[index]) welded[index] = weld(datumX - positions[at], positions[at + 2] - datumY, positions[at + 1] - datumZ) + 1;
+      return welded[index] - 1;
+    }
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = siteVertex(indices[i]), b = siteVertex(indices[i + 1]), c = siteVertex(indices[i + 2]);
+      if (a === b || b === c || c === a) continue;
+      const u = indices[i] * 3, v = indices[i + 1] * 3, w = indices[i + 2] * 3;
+      const normal = unit(cross(
+        [positions[u] - positions[v], positions[v + 2] - positions[u + 2], positions[v + 1] - positions[u + 1]],
+        [positions[u] - positions[w], positions[w + 2] - positions[u + 2], positions[w + 1] - positions[u + 1]]
+      ));
+      if (!normal.some(Boolean)) continue;
+      corners.set([a, b, c], faceCount * 3);
+      normals.set(normal, faceCount * 3);
+      partIds[faceCount++] = partId;
+    }
+  }
+  let groupAtLine = 0;
+  for (let i = 0; i < mesh.lines.length; i += 20) {
+    while (groups[groupAtLine + 1]?.lines <= i) groupAtLine++;
+    const a = weld(mesh.lines[i], mesh.lines[i + 1], mesh.lines[i + 2]);
+    const b = weld(mesh.lines[i + 10], mesh.lines[i + 11], mesh.lines[i + 12]);
+    if (a !== b) lines.push({ a, b, component: groups[groupAtLine].layer });
+  }
+  vertexTable = null;
+  const order = new Uint32Array(faceCount * 3);
+  const neighbor = slot => slot % 3 === 2 ? slot - 2 : slot + 1;
+  const stride = points.length;
+  function edgeKey(slot) {
+    const a = corners[slot], b = corners[neighbor(slot)];
+    return Math.min(a, b) * stride + Math.max(a, b);
+  }
+  {
+    const keys = new Float64Array(order.length);
+    for (let slot = 0; slot < order.length; slot++) {
+      order[slot] = slot;
+      keys[slot] = edgeKey(slot);
+    }
+    order.sort((a, b) => keys[a] - keys[b]);
+  }
+  const parts = mesh.indexed.map(({ group, colour, glazing }) =>
+    ({ color: colour, component: groups[group].layer, body: bodyIds[group], cutGroup: group, glazing }));
+  function faceAt(index) {
+    const at = index * 3;
+    return { ...parts[partIds[index]], vertices: [corners[at], corners[at + 1], corners[at + 2]],
+      normal: [normals[at], normals[at + 1], normals[at + 2]] };
+  }
+  const faces = { *[Symbol.iterator]() { for (let i = 0; i < faceCount; i++) yield faceAt(i); } };
+  const edges = { *[Symbol.iterator]() {
+    const adjacent = [];
+    for (let i = 0; i < order.length;) {
+      const slot = order[i], key = edgeKey(slot);
+      adjacent.length = 0;
+      do adjacent.push(faceAt(Math.floor(order[i++] / 3)));
+      while (i < order.length && edgeKey(order[i]) === key);
+      yield { start: corners[slot], end: corners[neighbor(slot)], faces: adjacent };
+    }
+  } };
+  return { points, faces, edges, lines, model };
+}
+
 // Weld drawing vertices so silhouettes and creases can be found across adjacent faces.
 function drawingGeometry(mesh, model) {
+  if (mesh.indexed?.length) return indexedDrawingGeometry(mesh, model);
   const groups = mesh.groups,
     first = groups.findIndex((group) => group.layer !== 'Reference'),
     parts = groups.map((group) => drawingComponent(group.layer)),
@@ -28,22 +132,16 @@ function drawingGeometry(mesh, model) {
     edges = new Map(),
     lines = [],
     indices = new Map();
-  const bodies = new Map();
-  const bodyIds = groups.map((group) => {
-    const body = drawingOutlineBody(group);
-    if (!body) return 0;
-    if (!bodies.has(body)) bodies.set(body, bodies.size + 1);
-    return bodies.get(body);
-  });
-  function vertex(data, at) {
-    const point = data.slice(at, at + 3);
-    const key = point.map((x) => Math.round(x * 10000)).join(',');
+  const bodyIds = drawingBodyIds(groups);
+  function weld(x, y, z) {
+    const key = Math.round(x * 10000) + ',' + Math.round(y * 10000) + ',' + Math.round(z * 10000);
     if (!indices.has(key)) {
       indices.set(key, points.length);
-      points.push(point);
+      points.push([x, y, z]);
     }
     return indices.get(key);
   }
+  const vertex = (data, at) => weld(data[at], data[at + 1], data[at + 2]);
   if (first < 0) return { points, faces, edges: [], lines, model };
   function groupAt(kind) {
     // The mesh stores layer boundaries as offsets into vertex buffers, one range per kind.
@@ -52,6 +150,22 @@ function drawingGeometry(mesh, model) {
       while (groups[index + 1]?.[kind] <= offset) index++;
       return index;
     };
+  }
+  function addFace(a, b, c, normal, color, group, glazing) {
+    const face = { vertices: [a, b, c], normal, color, component: parts[group], body: bodyIds[group], cutGroup: group, glazing };
+    faces.push(face);
+    function addEdge(start, end) {
+      const key = Math.min(start, end) * 67108864 + Math.max(start, end);
+      let edge = edges.get(key);
+      if (!edge) {
+        edge = { start, end, faces: [] };
+        edges.set(key, edge);
+      }
+      edge.faces.push(face);
+    }
+    addEdge(a, b);
+    addEdge(b, c);
+    addEdge(c, a);
   }
   for (const kind of ['solid', 'glass']) {
     const data = mesh[kind];
@@ -63,26 +177,7 @@ function drawingGeometry(mesh, model) {
         b = vertex(data, i + 10),
         c = vertex(data, i + 20);
       if (a === b || b === c || c === a) continue;
-      const group = groupAtOffset(i);
-      const face = {
-        vertices: [a, b, c],
-        normal,
-        color: data.slice(i + 6, i + 9),
-        component: parts[group],
-        body: bodyIds[group],
-        cutGroup: group,
-        glazing: kind === 'glass'
-      };
-      faces.push(face);
-      for (const [start, end] of [
-        [a, b],
-        [b, c],
-        [c, a]
-      ]) {
-        const key = Math.min(start, end) + ':' + Math.max(start, end);
-        if (!edges.has(key)) edges.set(key, { start, end, faces: [] });
-        edges.get(key).faces.push(face);
-      }
+      addFace(a, b, c, normal, data.slice(i + 6, i + 9), groupAtOffset(i), kind === 'glass');
     }
   }
   const groupAtLine = groupAt('lines');
@@ -295,7 +390,7 @@ function traceDrawingFills(pixels, width, height, resolution) {
     }
   }
   const position = (point) =>
-    `${(point % stride) / resolution} ${Math.floor(point / stride) / resolution}`;
+    `${Number(((point % stride) / resolution).toFixed(3))} ${Number((Math.floor(point / stride) / resolution).toFixed(3))}`;
   return [...boundaries].map(([color, edges]) => {
     const paths = [];
     for (const start of edges) {
@@ -329,11 +424,15 @@ function traceDrawingFills(pixels, width, height, resolution) {
 
 // Export uses a finer sampling grid than the interactive wash, with the same clipping and depth
 // rules. Its result is a set of editable SVG fills, one compound path per visible colour.
+function drawingRasterGrid(width, height, samples = 1) {
+  // Paper and vector linework keep their dimensions. Only the temporary visibility grid is sampled.
+  const resolution = Math.min(samples, Math.sqrt(3_000_000 / (width * height)), 4096 / Math.max(width, height));
+  return { resolution, columns: Math.max(1, Math.ceil(width * resolution)), rows: Math.max(1, Math.ceil(height * resolution)) };
+}
+
 function drawingExportFills(geometry, projected, seeThrough, clips, sheetEdges, width, height, sun, flat, optics) {
-  const resolution = 2,
-    columns = width * resolution,
-    rows = height * resolution,
-    pixels = new Uint8ClampedArray(columns * rows * 4),
+  const { resolution, columns, rows } = drawingRasterGrid(width, height, 2);
+  const pixels = new Uint8ClampedArray(columns * rows * 4),
     depth = new Float32Array(columns * rows).fill(-Infinity);
   for (const face of geometry.faces) {
     if (face.glazing && seeThrough) continue;
