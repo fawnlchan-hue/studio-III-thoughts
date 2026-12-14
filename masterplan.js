@@ -3694,7 +3694,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     return { positions, indices };
   }
 
-  function* podiumSurfaces({ podiums, terraces, groundBeds, posts, glazing, passage, courtyard, grade }, trimWalk, includePosts = true) {
+  function* podiumSurfaces({ podiums, terraces, groundBeds, posts, glazing, passage, courtyard, grade }, trimWalk) {
     const surfaceAt = (rings, height, kind, spacing) => landscapeSurface(rings.map(ring => ring.map(({ x, z }) => [x, z])), height, kind, spacing);
     for (const bed of groundBeds) {
       yield [podiumGarden, surfaceAt(bed, (x, z) => designGround(x, z, grade ?? 0) + .22, 'podium ground planting', 5)];
@@ -3720,15 +3720,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         yield ['#b6ad9d', walls];
       }
     }
-    if (includePosts && posts.length) yield [podiumPaving, podiumPostSurface(posts)];
+    if (posts.length) yield [podiumPaving, podiumPostSurface(posts)];
     const standardGlass = glazing.filter(pane => !pane.program);
-    if (standardGlass.length) yield [podiumGlass, podiumGlazingSurface(standardGlass, designGround), 'window'];
-    for (const [color, surface] of commercialPodiumSurfaces(glazing.filter(pane => pane.program), designGround))
-      yield [color, surface, facadeDrawingPart(surface)];
-    for (const slab of podiums) if (slab.liftedFrontage) {
-      for (const [color, surface] of commercialFacadeSurfaces(slab, designGround))
-        yield [color, surface, facadeDrawingPart(surface)];
-    }
+    if (standardGlass.length) yield [podiumGlass, podiumGlazingSurface(standardGlass, designGround)];
+    yield* commercialPodiumSurfaces(glazing.filter(pane => pane.program), designGround);
+    for (const slab of podiums) if (slab.liftedFrontage) yield* commercialFacadeSurfaces(slab, designGround);
     for (const walk of [passage, passage?.branch].filter(Boolean)) {
       const drape = (x, z) => designGround(x, z, walk.points[0].y) + podiumWalkLift - .075;
       yield [podiumWalk, trimWalk(walkwayMesh({ ...walk, drape, flare: 0 }, 'podium passage'))];
@@ -4628,23 +4624,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     });
   }
 
-  const facadeDrawingPart = surface => surface.glazing || surface.windowFrames ? 'window' : 'detail';
-  const civicWindow = kind => ['glass', 'frame', 'rooflight'].includes(kind) ? 'window' : undefined;
-
   function drawingSnapshot(spec) {
     const result = [];
-    const drawingPart = part => spec.componentLinework ? { part } : undefined;
     let trimWalk;
     function drawSlabs(platform, group) {
       const { podiums, plates } = parcelSlabs(platform);
-      for (const slab of podiums) solid(slab, group, slab.band ? 'slab' : 'mass');
-      for (const bridge of platform.bridges ?? []) solid(bridge, group, 'mass');
-      if (spec.componentLinework) {
-        for (const plate of plates) {
-          const { positions, indices } = slabPlateMesh([plate]);
-          addMesh(positions, indices, group, drawingPart('slab'));
-        }
-      } else if (plates.length) {
+      for (const slab of podiums) solid(slab, group);
+      for (const bridge of platform.bridges ?? []) solid(bridge, group);
+      if (plates.length) {
         const { positions, indices } = slabPlateMesh(plates);
         addMesh(positions, indices, group);
       }
@@ -4658,21 +4645,15 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         return;
       }
       if (platform.passage) trimWalk ??= trimPodiumWalks(spec.layers.network ? decks : [], spec.layers.network && !decks.length);
-      if (spec.componentLinework) for (const post of platform.posts) {
-        const { positions, indices } = podiumPostSurface([post], true);
-        addMesh(positions, indices, group, drawingPart('column'));
-      }
-      for (const [, surface, part] of podiumSurfaces(platform, trimWalk, !spec.componentLinework)) {
-        addMesh(surface.positions, surface.indices, group, part && drawingPart(part));
-      }
+      for (const [, surface] of podiumSurfaces(platform, trimWalk)) addMesh(surface.positions, surface.indices, group);
     }
     const [x0, z0, width, depth] = frames.project;
     const inProject = points => spec.scope === 'site'
       || (Math.min(...points.map(p => p[0])) <= x0 + width && Math.max(...points.map(p => p[0])) >= x0
        && Math.min(...points.map(p => p[2])) <= z0 + depth && Math.max(...points.map(p => p[2])) >= z0);
-    function addMesh(positions, indices, group, details) {
+    function addMesh(positions, indices, group) {
       if (spec.scope === 'site') {
-        result.push({ positions, indices, group, ...details });
+        result.push({ positions, indices, group });
         return;
       }
       const faces = [];
@@ -4684,7 +4665,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         }
         if (inProject(points)) faces.push(indices[i], indices[i + 1], indices[i + 2]);
       }
-      if (faces.length) result.push({ positions, indices: faces, group, ...details });
+      if (faces.length) result.push({ positions, indices: faces, group });
     }
     function trace(ring, group, height, close = true) {
       const lines = [];
@@ -4694,27 +4675,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
       if (lines.length) result.push({ group, polylines: lines });
     }
-    function solid(item, group, part) {
-      if (!Array.isArray(item)) {
-        const geometry = organicGeometry(item);
-        if (!geometry) return;
-        const translation = [item.x, item.y, item.z];
-        const positions = geometry.attributes.position.array.map((value, index) => value + translation[index % 3]);
-        addMesh(positions, geometry.index.array, group, part && drawingPart(part));
-        geometry.dispose();
-        return;
-      }
-      const positions = [], indices = [];
-      for (const shape of item) {
-        const geometry = organicGeometry(shape);
-        if (!geometry) continue;
-        const offset = positions.length / 3;
-        const translation = [shape.x, shape.y, shape.z];
-        geometry.attributes.position.array.forEach((value, index) => positions.push(value + translation[index % 3]));
-        for (const index of geometry.index.array) indices.push(index + offset);
-        geometry.dispose();
-      }
-      if (indices.length) addMesh(positions, indices, group, drawingPart(part));
+    function solid(item, group) {
+      const geometry = organicGeometry(item);
+      if (!geometry) return;
+      const points = geometry.attributes.position.array;
+      const positions = points.map((value, index) => value + [item.x, item.y, item.z][index % 3]);
+      addMesh(positions, geometry.index.array, group);
+      geometry.dispose();
     }
     const parks = spec.layers.study && !spec.physical ? [...displayedParks.values()] : [];
     const stairs = parkStairCuts(parks), paths = spec.layers.network ? decks : [];
@@ -4753,8 +4720,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       trace([[a.x,a.z],[b.x,b.z]], 'routes', (x,z) => groundLevel(graph.grounds[tier],x,z,sample), false);
     }
     if (spec.layers.landmarks && casinoVisible()) for (const part of casino.parts) {
-      const window = ['glass', 'lobby', 'mullion'].includes(part.style);
-      addMesh(part.positions, part.indices, 'landmarks', window ? drawingPart('window') : undefined);
+      addMesh(part.positions, part.indices, 'landmarks');
     }
     if (spec.layers.study) {
       for (const [id, forms] of displayed) {
@@ -4765,24 +4731,18 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           if (part.groundFollowing && !spec.physical) {
             const { positions, indices } = amenityGroundSurface(id, part);
             addMesh(positions, indices, 'study');
-          } else if (!spec.physical || !part.surfaceOnly && !['water', 'lanes', 'glass'].includes(part.kind)) solid(part, 'study', civicWindow(part.kind));
+          } else if (!spec.physical || !part.surfaceOnly && !['water', 'lanes', 'glass'].includes(part.kind)) solid(part, 'study');
         }
-        if (!spec.physical) for (const { positions, indices, kind } of platform.amenity?.panels ?? [])
-          addMesh(positions, indices, 'study', civicWindow(kind) ? drawingPart('window') : undefined);
+        if (!spec.physical) for (const { positions, indices } of platform.amenity?.panels ?? []) addMesh(positions, indices, 'study');
         for (const item of forms) {
-          // Keep stepped levels of one building in one projected body.
-          if (spec.componentLinework && item.terraceBands?.length) solid(item.terraceBands.map(({ shape }) => shape), 'study', 'mass');
-          else for (const { shape } of item.terraceBands ?? [{ shape: item }]) solid(shape, 'study', 'mass');
-          if (item.roofSlab) solid(item.roofSlab, 'study', 'slab');
+          for (const { shape } of item.terraceBands ?? [{ shape: item }]) solid(shape, 'study');
+          if (item.roofSlab) solid(item.roofSlab, 'study');
           if (!spec.physical) {
-            const { joins, shades, panes, columns, screens } = storeySlabMesh(item, false, spec.componentLinework);
+            const { joins, shades, panes } = storeySlabMesh(item, false);
             for (const surface of [joins, shades, panes]) {
-              if (surface?.indices.length) addMesh(surface.positions, surface.indices, 'study', drawingPart(facadeDrawingPart(surface)));
+              if (surface?.indices.length) addMesh(surface.positions, surface.indices, 'study');
             }
-            for (const column of columns ?? []) addMesh(column.positions, column.indices, 'study', drawingPart('column'));
-            for (const screen of screens ?? []) addMesh(screen.positions, screen.indices, 'study', drawingPart('screen'));
-            for (const [, surface] of commercialFacadeSurfaces(item, designGround))
-              addMesh(surface.positions, surface.indices, 'study', drawingPart(facadeDrawingPart(surface)));
+            for (const [, surface] of commercialFacadeSurfaces(item, designGround)) addMesh(surface.positions, surface.indices, 'study');
           }
         }
       }
@@ -4807,7 +4767,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       for (const slab of item.footings) solid(slab, 'landmarks');
       if (!item.asset) {
         const polygon = item.polygon.map(point => ({...point,roof:item.height}));
-        solid({...item,polygon,holes:[]},'landmarks','mass');
+        solid({...item,polygon,holes:[]},'landmarks');
         continue;
       }
       const root = new THREE.Group();
@@ -4828,9 +4788,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           if(!weld.has(key)){weld.set(key,positions.length/3);positions.push(point.x,point.y,point.z);}
           indices.push(weld.get(key));
         }
-        const materials = [].concat(mesh.material ?? []);
-        const window = materials.length && materials.every(material => material.userData.architecturalGlazing);
-        addMesh(positions,indices,'landmarks', spec.componentLinework ? { name: mesh.name, ...(window && { part:'window' }) } : undefined);
+        addMesh(positions,indices,'landmarks');
       });
     }
     return result;
@@ -4850,7 +4808,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('studio-status').textContent = 'Preparing the current design…';
     const inks = {study:'#80517d',landmarks:'#ba7d51',parcels:'#ad8192',
       network:'#787db2',routes:'#63559e',terrain:'#b2afa2',context:'#aaa4a0'};
-    const meshes = drawingSnapshot({ scope, layers, componentLinework: true }).map(mesh => ({
+    const meshes = drawingSnapshot({ scope, layers }).map(mesh => ({
       ...mesh, label: ({study:'Study massing',landmarks:'Landmark models',
         parcels:'Colored cells',network:'Network decks',routes:'Study routes',terrain:'Terrain and river',context:'Existing buildings'})[mesh.group],
       color: inks[mesh.group],
@@ -4906,7 +4864,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (!studioFrame) {
         studioFrame = document.createElement('iframe');
         studioFrame.title = 'Mega Fawna Drawing Studio';
-        studioFrame.src = './drawing-studio/index.html?embedded=1&theme=white-blue&v=presentation-render';
+        studioFrame.src = './drawing-studio/index.html?embedded=1&theme=white-blue&v=reference-linework';
         $('studio-stage').append(studioFrame);
         $('studio-status').textContent = 'Opening Drawing Studio…';
       } else syncStudio();

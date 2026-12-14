@@ -12,9 +12,6 @@ function drawingComponent(layer) {
 // 'object' one per Rhino object, anything else disables body outlines. Set by the UI.
 let drawingBodyMode = 'layer';
 
-const thinDrawingPart = (part) => part === 'column' || part === 'screen';
-const buildingProfilePart = (part) => part === 'mass' || part === 'slab';
-
 function drawingOutlineBody({ layer, name }) {
   if (drawingBodyMode === 'layer') return layer;
   if (drawingBodyMode === 'object') return name;
@@ -29,7 +26,6 @@ function drawingGeometry(mesh, model) {
     points = [],
     faces = [],
     edges = new Map(),
-    partFaces = new Map(),
     lines = [],
     indices = new Map();
   const bodies = new Map();
@@ -68,7 +64,6 @@ function drawingGeometry(mesh, model) {
         c = vertex(data, i + 20);
       if (a === b || b === c || c === a) continue;
       const group = groupAtOffset(i);
-      const part = groups[group].part || (groups[group].column ? 'column' : '');
       const face = {
         vertices: [a, b, c],
         normal,
@@ -76,15 +71,9 @@ function drawingGeometry(mesh, model) {
         component: parts[group],
         body: bodyIds[group],
         cutGroup: group,
-        part,
         glazing: kind === 'glass'
       };
       faces.push(face);
-      if (buildingProfilePart(part) || thinDrawingPart(part)) {
-        if (!partFaces.has(group)) partFaces.set(group, []);
-        partFaces.get(group).push(face);
-      }
-      if (thinDrawingPart(part)) continue;
       for (const [start, end] of [
         [a, b],
         [b, c],
@@ -98,35 +87,10 @@ function drawingGeometry(mesh, model) {
   }
   const groupAtLine = groupAt('lines');
   for (let i = groups[first].lines; i < mesh.lines.length; i += 20) {
-    const group = groupAtLine(i);
     const a = vertex(mesh.lines, i),
       b = vertex(mesh.lines, i + 10);
-    const part = groups[group].part || (groups[group].column ? 'column' : '');
-    if (a !== b && !(thinDrawingPart(part) && partFaces.has(group)))
-      lines.push({ a, b, component: parts[group], part, texture: mesh.textureStrokes?.has(i) });
-  }
-  let partId = 0;
-  for (const group of partFaces.values()) {
-    if (group[0].part !== 'column') {
-      partId++;
-      for (const face of group) face.partId = partId;
-      continue;
-    }
-    const neighbors = new Map();
-    for (const face of group) for (const vertex of face.vertices) {
-      if (!neighbors.has(vertex)) neighbors.set(vertex, []);
-      neighbors.get(vertex).push(face);
-    }
-    for (const face of group) {
-      if (face.partId) continue;
-      const id = ++partId, connected = [face];
-      face.partId = id;
-      for (const item of connected) for (const vertex of item.vertices) for (const next of neighbors.get(vertex)) {
-        if (next.partId) continue;
-        next.partId = id;
-        connected.push(next);
-      }
-    }
+    if (a !== b)
+      lines.push({ a, b, component: parts[groupAtLine(i)], texture: mesh.textureStrokes?.has(i) });
   }
   return { points, faces, edges: [...edges.values()], lines, model };
 }
@@ -165,7 +129,7 @@ function clipDrawingLine(start, end, planes) {
 }
 
 // The depth buffer hides linework behind the geometry while the strokes remain vector paths.
-function rasterDrawingFace(depth, width, height, a, b, c, pixels, color, outline, body, occlusion, profile) {
+function rasterDrawingFace(depth, width, height, a, b, c, pixels, color, outline, body, occlusion) {
   const bx = b[0] - a[0],
     by = b[1] - a[1],
     cx = c[0] - a[0],
@@ -188,7 +152,6 @@ function rasterDrawingFace(depth, width, height, a, b, c, pixels, color, outline
       if (u < 0 || v < 0 || u + v > 1) continue;
       const z = a[2] + u * dzB + v * dzC,
         i = y * width + x;
-      if (profile) profile[i] = 1;
       // Keep the closest principal body independently. Site furniture and trim still occlude
       // lines in the main depth buffer but cannot punch little holes in the building silhouette.
       if (outline && z > outline.depth[i]) {
@@ -234,7 +197,7 @@ function drawingFaceColor(face, sun, flat) {
   return face.color.map((channel) => (0.49 + 0.51 * channel * shade) * 255);
 }
 
-function rasterDrawingPolygon(depth, width, height, polygon, pixels, color, outline, body, occlusion, profile) {
+function rasterDrawingPolygon(depth, width, height, polygon, pixels, color, outline, body, occlusion) {
   for (let i = 1; i + 1 < polygon.length; i++)
     rasterDrawingFace(
       depth,
@@ -247,8 +210,7 @@ function rasterDrawingPolygon(depth, width, height, polygon, pixels, color, outl
       color,
       outline,
       body,
-      occlusion,
-      profile
+      occlusion
     );
 }
 
@@ -302,45 +264,18 @@ function drawingBoundary(owner, width, height, from, to, bodies) {
   return silhouette >= 2 ? 'silhouette' : component >= 2 ? 'component' : '';
 }
 
-function drawingProfileRuns(from, to, coverage, width) {
-  const dx = to[0] - from[0], dy = to[1] - from[1];
-  const length = Math.hypot(dx, dy);
-  if (!length) return [];
-  const nx = -dy / length, ny = dx / length;
-  const steps = Math.ceil(length);
-  const spans = [];
-  function filled(x, y, side) {
-    // Two samples keep a stroke from changing pens on an individual raster step.
-    const near = Math.floor(y + ny * side * .65) * width + Math.floor(x + nx * side * .65);
-    const far = Math.floor(y + ny * side * 1.25) * width + Math.floor(x + nx * side * 1.25);
-    return Boolean(coverage[near] || coverage[far]);
-  }
-  for (let i = 0; i < steps; i++) {
-    const fraction = (i + .5) / steps;
-    const x = from[0] + dx * fraction, y = from[1] + dy * fraction;
-    const exterior = filled(x, y, -1) !== filled(x, y, 1);
-    if (spans.at(-1)?.exterior === exterior) spans.at(-1).end = i + 1;
-    else spans.push({ start: i, end: i + 1, exterior });
-  }
-  const runs = [];
-  for (const { start, end, exterior } of spans) {
-    const outline = exterior && (spans.length === 1 || (end - start) * length / steps >= 2);
-    if (runs.at(-1)?.exterior === outline) runs.at(-1).end = end;
-    else runs.push({ start, end, exterior: outline });
-  }
-  return runs.map(({ start, end, exterior }) => ({
-    from: drawingMix(from, to, start / steps),
-    to: drawingMix(from, to, end / steps),
-    exterior
-  }));
-}
-
 // Trace only boundaries between visible colours. Shared edges use the same grid, and tracing
 // with the filled side on the right gives any holes the opposite winding from the outline.
-function drawingPixelRegions(colors, width, height) {
+function traceDrawingFills(pixels, width, height, resolution) {
   const stride = width + 1,
     steps = [1, stride, -1, -stride],
+    colors = new Int32Array(width * height),
     boundaries = new Map();
+  for (let i = 0; i < colors.length; i++) {
+    const offset = i * 4;
+    if (pixels[offset + 3])
+      colors[i] = 1 + ((pixels[offset] << 16) | (pixels[offset + 1] << 8) | pixels[offset + 2]);
+  }
   for (let y = 0, i = 0; y < height; y++) {
     for (let x = 0; x < width; x++, i++) {
       const color = colors[i];
@@ -359,19 +294,21 @@ function drawingPixelRegions(colors, width, height) {
       if (left) edges.add((corner + stride) * 4 + 3);
     }
   }
+  const position = (point) =>
+    `${(point % stride) / resolution} ${Math.floor(point / stride) / resolution}`;
   return [...boundaries].map(([color, edges]) => {
-    const loops = [];
+    const paths = [];
     for (const start of edges) {
       const origin = Math.floor(start / 4);
       let point = origin,
         edge = start,
         previousDirection = -1;
-      const corners = [origin];
+      const corners = ['M' + position(origin)];
       do {
         edges.delete(edge);
         const direction = edge % 4;
         if (previousDirection >= 0 && direction !== previousDirection)
-          corners.push(point);
+          corners.push('L' + position(point));
         point += steps[direction];
         previousDirection = direction;
         if (point === origin) break;
@@ -384,23 +321,8 @@ function drawingPixelRegions(colors, width, height) {
             ? straight
             : point * 4 + ((direction + 3) % 4);
       } while (edges.has(edge));
-      loops.push(corners);
+      paths.push(corners.join('') + 'Z');
     }
-    return { color, loops };
-  });
-}
-
-function traceDrawingFills(pixels, width, height, resolution) {
-  const colors = new Int32Array(width * height);
-  for (let i = 0; i < colors.length; i++) {
-    const offset = i * 4;
-    if (pixels[offset + 3])
-      colors[i] = 1 + ((pixels[offset] << 16) | (pixels[offset + 1] << 8) | pixels[offset + 2]);
-  }
-  const stride = width + 1;
-  return drawingPixelRegions(colors, width, height).map(({ color, loops }) => {
-    const paths = loops.map(loop => 'M' + loop.map(point =>
-      `${(point % stride) / resolution} ${Math.floor(point / stride) / resolution}`).join('L') + 'Z');
     return { fill: '#' + (color - 1).toString(16).padStart(6, '0'), d: paths.join('') };
   });
 }

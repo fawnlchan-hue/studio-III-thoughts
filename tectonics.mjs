@@ -127,7 +127,7 @@ export function* commercialPodiumSurfaces(panes, ground) {
         rail(0, 1, high - .33, high - .24, fascia, style.awning);
       }
     }
-    yield [style.trim, { ...trim, windowFrames: true }];
+    yield [style.trim, trim];
     yield [style.fascia, fascia];
   }
 }

@@ -100,17 +100,6 @@ const dispose = (o) => {
 
 // Layers whose names suggest glazing go into the "see through" glass buffer.
 const GLASS_LAYER = /glass|glazing|window|curtain|vitrine/i;
-const DRAWING_PARTS = new Set(['column', 'screen', 'slab', 'mass', 'detail', 'window']);
-function drawingPartOf(name) {
-  if (typeof name !== 'string' || name === 'Study massing') return '';
-  const words = name.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/);
-  if (words.some(word => /^(columns?|pillars?|piers?|posts?)$/.test(word))) return 'column';
-  if (words.some(word => /^(screens?|louvers?|louvres?)$/.test(word))) return 'screen';
-  if (words.some(word => /^(glass|glazing|windows?|mullions?|curtainwall|vitrines?|rooflights?)$/.test(word))) return 'window';
-  if (words.some(word => /^(slabs?|floorplates?)$/.test(word)) || /floor[ _-]plate/i.test(name)) return 'slab';
-  if (words.some(word => /^(mass|masses|massing)$/.test(word))) return 'mass';
-  return '';
-}
 
 // Default pen portion (0 = heaviest pen, 1 = lightest) by layer name, used in "Layers" pen mode.
 function defaultPenPortion(name) {
@@ -152,8 +141,8 @@ class ModelBuilder {
   }
 
   // Start a Rhino object. Geometry is added to the returned record with tri() and seg().
-  object(layer, name, color, part = '') {
-    const record = { layer, name: name || 'Object ' + (this.objects.length + 1), color, part, tris: [], segs: [] };
+  object(layer, name, color) {
+    const record = { layer, name: name || 'Object ' + (this.objects.length + 1), color, tris: [], segs: [] };
     this.objects.push(record);
     return record;
   }
@@ -236,7 +225,6 @@ class ModelBuilder {
             layer: layer.key,
             name: object.name,
             studio,
-            part: object.part || drawingPartOf(object.name) || drawingPartOf(layer.label),
             solid: mesh.solid.length,
             glass: mesh.glass.length,
             lines: mesh.lines.length
@@ -578,28 +566,19 @@ function importObj(text, name, unitChoice = 'auto') {
     builder = new ModelBuilder(name),
     vertices = [];
   let layer = builder.layer('OBJ'),
-    record = builder.object(layer, 'OBJ'),
-    part = '', nextPart = '';
+    record = builder.object(layer, 'OBJ');
   const index = (token) => {
     const i = parseInt(token, 10);
     return i < 0 ? vertices.length + i : i - 1;
   };
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
-    if (line.startsWith('# drawing-studio:')) {
-      const role = line.slice('# drawing-studio:'.length);
-      if (DRAWING_PARTS.has(role)) nextPart = role;
-      continue;
-    }
     if (!line || line[0] === '#') continue;
     const [command, ...rest] = line.split(/\s+/);
     if (command === 'v') vertices.push(rest.slice(0, 3).map((x) => Number(x) * metres));
     else if (command === 'g' || command === 'o' || command === 'usemtl') {
-      const label = rest.join(' ') || 'OBJ';
-      if (command !== 'usemtl') part = nextPart || drawingPartOf(label);
-      nextPart = '';
-      layer = builder.layer(label);
-      record = builder.object(layer, label, undefined, part);
+      layer = builder.layer(rest.join(' ') || 'OBJ');
+      record = builder.object(layer, rest.join(' ') || 'OBJ');
     } else if (command === 'f') {
       const face = rest.map((token) => vertices[index(token.split('/')[0])]);
       if (face.some((p) => !p)) continue;
