@@ -11,6 +11,7 @@ const openDrawingWorkspace = (() => {
     progress = $('drawingProgress'),
     expandButton = $('expandDrawing'),
     storageKey = 'mega-fawna-drawing-studio-v1',
+    westVillagePenRevision = 1,
     svgNS = 'http://www.w3.org/2000/svg',
     layerNS = 'http://www.inkscape.org/namespaces/inkscape',
     clip = document.createElementNS(svgNS, 'clipPath'),
@@ -211,6 +212,7 @@ const openDrawingWorkspace = (() => {
   let selectedViewName = '', viewAction = '';
   const viewsStorageKey = () => storageKey + '-views-' + modelIdentity;
   const activeStorageKey = () => storageKey + '-active-' + modelIdentity;
+  const isWestVillage = () => modelIdentity?.startsWith('mega-fawna:west-village:') === true;
   const titleFields = [$('drawingTitle'), $('drawingNumber'), $('drawingRevision')];
   const modelFrameScale = (model) => model.sourceReference?.frameScale ?? model.units.metresPerUnit;
   let hiddenLayerKeys = new Set(), layerColours = new Map();
@@ -503,7 +505,11 @@ const openDrawingWorkspace = (() => {
   function saveDrawing() {
     try {
       localStorage.setItem(storageKey, JSON.stringify(settings));
-      if (modelIdentity && sourceModel) localStorage.setItem(activeStorageKey(), JSON.stringify(currentSnapshot()));
+      if (modelIdentity && sourceModel) {
+        const working = currentSnapshot();
+        if (isWestVillage()) working.penRevision = westVillagePenRevision;
+        localStorage.setItem(activeStorageKey(), JSON.stringify(working));
+      }
     } catch {
       // Export is independent of local storage.
     }
@@ -2444,6 +2450,12 @@ const openDrawingWorkspace = (() => {
           if (Array.isArray(working?.settings?.planes)) {
             restoreSnapshot(working);
             restored = true;
+          }
+          // Apply the restored pens once to the working sheet, alongside its saved framing.
+          if (isWestVillage() && working?.penRevision !== westVillagePenRevision) {
+            settings.pens = drawingPens();
+            settings.mode = 'linework';
+            settings.bodies = 'layer';
           }
         } catch {
           // A missing or unreadable working sheet starts with the current preferences.
