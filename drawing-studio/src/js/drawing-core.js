@@ -13,6 +13,7 @@ function drawingComponent(layer) {
 let drawingBodyMode = 'layer';
 
 const thinDrawingPart = (part) => part === 'column' || part === 'screen';
+const buildingProfilePart = (part) => part === 'mass' || part === 'slab';
 
 function drawingOutlineBody({ layer, name }) {
   if (drawingBodyMode === 'layer') return layer;
@@ -164,7 +165,7 @@ function clipDrawingLine(start, end, planes) {
 }
 
 // The depth buffer hides linework behind the geometry while the strokes remain vector paths.
-function rasterDrawingFace(depth, width, height, a, b, c, pixels, color, outline, body, occlusion) {
+function rasterDrawingFace(depth, width, height, a, b, c, pixels, color, outline, body, occlusion, profile) {
   const bx = b[0] - a[0],
     by = b[1] - a[1],
     cx = c[0] - a[0],
@@ -187,6 +188,7 @@ function rasterDrawingFace(depth, width, height, a, b, c, pixels, color, outline
       if (u < 0 || v < 0 || u + v > 1) continue;
       const z = a[2] + u * dzB + v * dzC,
         i = y * width + x;
+      if (profile) profile[i] = 1;
       // Keep the closest principal body independently. Site furniture and trim still occlude
       // lines in the main depth buffer but cannot punch little holes in the building silhouette.
       if (outline && z > outline.depth[i]) {
@@ -232,7 +234,7 @@ function drawingFaceColor(face, sun, flat) {
   return face.color.map((channel) => (0.49 + 0.51 * channel * shade) * 255);
 }
 
-function rasterDrawingPolygon(depth, width, height, polygon, pixels, color, outline, body, occlusion) {
+function rasterDrawingPolygon(depth, width, height, polygon, pixels, color, outline, body, occlusion, profile) {
   for (let i = 1; i + 1 < polygon.length; i++)
     rasterDrawingFace(
       depth,
@@ -245,7 +247,8 @@ function rasterDrawingPolygon(depth, width, height, polygon, pixels, color, outl
       color,
       outline,
       body,
-      occlusion
+      occlusion,
+      profile
     );
 }
 
@@ -297,6 +300,39 @@ function drawingBoundary(owner, width, height, from, to, bodies) {
     if (!a || !b) silhouette++;
   }
   return silhouette >= 2 ? 'silhouette' : component >= 2 ? 'component' : '';
+}
+
+function drawingProfileRuns(from, to, coverage, width) {
+  const dx = to[0] - from[0], dy = to[1] - from[1];
+  const length = Math.hypot(dx, dy);
+  if (!length) return [];
+  const nx = -dy / length, ny = dx / length;
+  const steps = Math.ceil(length);
+  const spans = [];
+  function filled(x, y, side) {
+    // Two samples keep a stroke from changing pens on an individual raster step.
+    const near = Math.floor(y + ny * side * .65) * width + Math.floor(x + nx * side * .65);
+    const far = Math.floor(y + ny * side * 1.25) * width + Math.floor(x + nx * side * 1.25);
+    return Boolean(coverage[near] || coverage[far]);
+  }
+  for (let i = 0; i < steps; i++) {
+    const fraction = (i + .5) / steps;
+    const x = from[0] + dx * fraction, y = from[1] + dy * fraction;
+    const exterior = filled(x, y, -1) !== filled(x, y, 1);
+    if (spans.at(-1)?.exterior === exterior) spans.at(-1).end = i + 1;
+    else spans.push({ start: i, end: i + 1, exterior });
+  }
+  const runs = [];
+  for (const { start, end, exterior } of spans) {
+    const outline = exterior && (spans.length === 1 || (end - start) * length / steps >= 2);
+    if (runs.at(-1)?.exterior === outline) runs.at(-1).end = end;
+    else runs.push({ start, end, exterior: outline });
+  }
+  return runs.map(({ start, end, exterior }) => ({
+    from: drawingMix(from, to, start / steps),
+    to: drawingMix(from, to, end / steps),
+    exterior
+  }));
 }
 
 // Trace only boundaries between visible colours. Shared edges use the same grid, and tracing

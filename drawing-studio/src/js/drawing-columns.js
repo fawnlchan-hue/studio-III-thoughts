@@ -92,19 +92,30 @@ function simplifyColumnStroke(points, tolerance) {
     .concat(simplifyColumnStroke(points.slice(index), tolerance));
 }
 
-function drawingPartMarks({ id, part, component, polygons }, occlusion, width, tolerance, optics, light, coordinate, minimumInkLength) {
+function drawingPartMarks({ id, part, component, polygons }, occlusion, width, tolerance, optics, light, coordinate, minimumInkLength, coverage) {
   const thin = thinDrawingPart(part);
   const perimeters = drawingPartPerimeters(polygons, occlusion, width, tolerance, optics, thin);
   const command = (stroke) => 'M' + stroke.map(coordinate).join('L');
   return perimeters.flatMap(({ points, depth, closed }) => {
     const x = points.map(point => point[0]), y = points.map(point => point[1]);
     const w = Math.max(...x) - Math.min(...x), h = Math.max(...y) - Math.min(...y);
-    const mark = { part, partId: id, component, depth, detail: part === 'slab' ? .55 : 0,
-      boundary: part === 'mass' ? 'silhouette' : '' };
-    function strokeMark(run) {
+    const mark = { part, partId: id, component, depth, detail: 0 };
+    function strokeMark(run, exterior = false) {
       const a = run[0], b = run.at(-1), dx = b[0] - a[0], dy = b[1] - a[1];
       const illumination = light ? clamp((1 + (dy * light[0] - dx * light[1]) / (Math.hypot(dx, dy) || 1)) / 2, 0, 1) : undefined;
-      return { ...mark, illumination, command: command(run) };
+      return { ...mark, illumination, fine: !exterior, boundary: exterior ? 'silhouette' : '', command: command(run) };
+    }
+    function profileMarks(run) {
+      if (thin) return [strokeMark(run)];
+      const spans = [];
+      for (let i = 1; i < run.length; i++) {
+        for (const { from, to, exterior } of drawingProfileRuns(run[i - 1], run[i], coverage, width)) {
+          const last = spans.at(-1);
+          if (last?.exterior === exterior) last.points.push(to);
+          else spans.push({ points: [from, to], exterior });
+        }
+      }
+      return spans.map(({ points, exterior }) => strokeMark(points, exterior));
     }
     if (!closed) {
       if (Math.max(w, h) < minimumInkLength) return [];
@@ -113,7 +124,7 @@ function drawingPartMarks({ id, part, component, polygons }, occlusion, width, t
       return simplified.slice(1).flatMap((point, index) => {
         const previous = simplified[index];
         return Math.hypot(point[0] - previous[0], point[1] - previous[1]) >= minimumInkLength
-          ? [strokeMark([previous, point])] : [];
+          ? profileMarks([previous, point]) : [];
       });
     }
     const corners = new Set();
@@ -137,8 +148,8 @@ function drawingPartMarks({ id, part, component, polygons }, occlusion, width, t
     if (thin && perimeters.length > 1) {
       // A foreground object can split the silhouette. Keep each visible piece closed.
       const loop = outline.flatMap(run => run.slice(0, -1));
-      return [{ ...mark, illumination: light ? 0.5 : undefined, command: command(loop) + 'Z' }];
+      return [{ ...mark, fine: true, illumination: light ? 0.5 : undefined, command: command(loop) + 'Z' }];
     }
-    return outline.map(strokeMark);
+    return outline.flatMap(profileMarks);
   });
 }
