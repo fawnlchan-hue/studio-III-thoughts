@@ -28,6 +28,7 @@ export const journeyPeople = {
 };
 
 export const journeyPathLabels = { high: 'High convergence', moderate: 'Moderate convergence', low: 'Low convergence', access: 'Parcel approach' };
+export const journeySketchLimit = 120;
 export const residentJourneyArea = 'resident-parcels';
 const residentCommunity = { at: .94, seconds: 8, staging: 'community-visit', activity: 'Arriving at the community centre',
   description: 'He follows the public approach to the community centre for older residents.' };
@@ -45,21 +46,35 @@ export function journeySettings(value) {
     const ring = journeyAreaRing(area?.ring);
     const name = typeof area?.name === 'string' ? area.name.trim().slice(0, 64) : '';
     if (!ring || !name || typeof area.id !== 'string' || areas.some(item => item.id === area.id)) continue;
-    const stops = {};
+    const stops = {}, paths = {};
     for (const id of Object.keys(journeyPeople)) {
       const entries = journeyEvents(id, area.id).flatMap(({ staging }) => {
         const parcel = area.stops?.[id]?.[staging];
         return typeof parcel === 'string' && parcel && parcel.length <= 256 ? [[staging, parcel]] : [];
       });
       if (entries.length) stops[id] = Object.fromEntries(entries);
+      const points = journeySketchPoints(area.paths?.[id]);
+      if (points.length >= 2) paths[id] = points;
     }
-    areas.push({ id: area.id, name, ring, ...(Object.keys(stops).length && { stops }) });
+    areas.push({ id: area.id, name, ring, ...(Object.keys(stops).length && { stops }), ...(Object.keys(paths).length && { paths }) });
   }
   return {
     person: Object.hasOwn(journeyPeople, value?.person) ? value.person : 'family',
     compare: value?.compare === true,
     areas, focus: areas.some(area => area.id === value?.focus) ? value.focus : '',
   };
+}
+
+export function journeySketchPoints(input) {
+  if (!Array.isArray(input)) return [];
+  const points = [];
+  for (const item of input.slice(0, journeySketchLimit)) {
+    if (!Number.isFinite(item?.x) || !Number.isFinite(item?.z)) continue;
+    const tier = ['high', 'moderate', 'low'].includes(item.tier) ? item.tier : undefined;
+    const last = points.at(-1);
+    if (!last || last.tier !== tier || planarDistance(last, item) > .35) points.push({ x: item.x, z: item.z, ...(tier && { tier }) });
+  }
+  return points;
 }
 
 export function journeyAreaRing(points) {
@@ -408,6 +423,136 @@ function shortestWalk(nodes, profile, resistance, first, second) {
   return null;
 }
 
+function projectOnSegment(point, a, b) {
+  const dx = b.x - a.x, dz = b.z - a.z;
+  const t = Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.z - a.z) * dz) / (dx * dx + dz * dz || 1)));
+  const projected = interpolate(a, b, t);
+  return { t, point: projected, distance: planarDistance(point, projected) };
+}
+
+function sketchCandidates(nodes, points) {
+  const edges = [];
+  for (const [i, a] of nodes.entries()) for (const [j, edge] of a.edges) {
+    if (i < j && !edge.transfer) edges.push({ i, j, splits: [] });
+  }
+  const candidates = points.map(waypoint => {
+    const nearest = new Map();
+    for (const { i, j, splits } of edges) {
+      const a = nodes[i], b = nodes[j];
+      if (waypoint.tier && waypoint.tier !== a.tier) continue;
+      const projected = projectOnSegment(waypoint, a, b);
+      if (projected.distance > 12) continue;
+      const edgePoint = projected.t < .001 ? i : projected.t > .999 ? j : null;
+      const key = edgePoint ?? [a.tier, Math.round(projected.point.x * 4), Math.round(projected.point.y * 4), Math.round(projected.point.z * 4)].join('/');
+      if ((nearest.get(key)?.distance ?? Infinity) > projected.distance) nearest.set(key, { ...projected, edgePoint, i, splits });
+    }
+    const tiers = {};
+    return [...nearest.values()].sort((a, b) => a.distance - b.distance).flatMap(({ i, splits, point, t, edgePoint, distance }) => {
+      const { tier, groundOffset } = nodes[i];
+      tiers[tier] = (tiers[tier] ?? 0) + 1;
+      if (tiers[tier] > 4) return [];
+      let id = edgePoint ?? splits.find(split => planarDistance(nodes[split.id], point) < .04)?.id;
+      if (id === undefined) {
+        id = nodes.length;
+        nodes.push({ ...point, tier, groundOffset, edges: new Map() });
+        splits.push({ t, id });
+      }
+      return [{ id, distance }];
+    });
+  });
+  for (const { i, j, splits } of edges) if (splits.length) {
+    const ids = [i, ...splits.sort((a, b) => a.t - b.t).map(split => split.id), j];
+    for (let k = 1; k < ids.length; k++) {
+      const a = nodes[ids[k - 1]], b = nodes[ids[k]];
+      const length = Math.hypot(planarDistance(a, b), b.y - a.y);
+      const edge = { length, slope: Math.abs(b.y - a.y) / Math.max(.08, planarDistance(a, b)) };
+      a.edges.set(ids[k], edge);
+      b.edges.set(ids[k - 1], edge);
+    }
+  }
+  return candidates;
+}
+
+function sketchTrace(local, sketch, profile) {
+  // Project to walkable edges. A transfer between decks still uses the site's actual network links.
+  const nodes = local.nodes.map(node => ({ ...node, edges: new Map(node.edges) }));
+  const candidates = sketchCandidates(nodes, sketch);
+  if (candidates.some(group => !group.length)) return null;
+  const resistance = nodes.map(node => walkingResistance(node, profile));
+  let current = new Map(candidates[0].map(({ id, distance }) => [id, { cost: distance * 3 + resistance[id] * .25, points: [id] }]));
+  for (let i = 1; i < sketch.length; i++) {
+    const start = sketch[i - 1], end = sketch[i], goals = new Set(candidates[i].map(point => point.id));
+    const reach = Math.min(34, 13 + planarDistance(start, end) * .18);
+    const offset = nodes.map(node => projectOnSegment(node, start, end).distance);
+    const previous = new Int32Array(nodes.length).fill(-1);
+    const cost = new Float64Array(nodes.length).fill(Infinity), queue = new Frontier();
+    for (const [id, trail] of current) {
+      cost[id] = trail.cost;
+      queue.push({ i: id, cost: trail.cost });
+    }
+    while (queue.items.length && goals.size) {
+      const { i: id, cost: travelled } = queue.take();
+      if (travelled > cost[id]) continue;
+      goals.delete(id);
+      for (const [next, edge] of nodes[id].edges) {
+        if (offset[next] > reach) continue;
+        const weight = 1 + .12 * resistance[next] + .18 * (offset[id] + offset[next]) / 2
+          + profile.slopeCost * edge.slope ** 1.4;
+        const total = travelled + edge.length * weight + (edge.transfer ? 2 : 0);
+        if (total >= cost[next]) continue;
+        cost[next] = total;
+        previous[next] = id;
+        queue.push({ i: next, cost: total });
+      }
+    }
+    const next = new Map();
+    for (const { id, distance } of candidates[i]) {
+      if (!Number.isFinite(cost[id])) continue;
+      const leg = [];
+      let root = id;
+      while (previous[root] !== -1) {
+        leg.push(root);
+        root = previous[root];
+      }
+      next.set(id, { cost: cost[id] + distance * 3, points: current.get(root).points.concat(leg.reverse()) });
+    }
+    if (!next.size) return null;
+    current = next;
+  }
+  const best = [...current.values()].sort((a, b) => a.cost - b.cost)[0];
+  return best.points.length > 1 ? best.points.map(id => nodes[id]) : null;
+}
+
+function eventsOnSketch(points, profile, stops, locate, communityWalk) {
+  const distanceAt = [0];
+  for (let i = 1; i < points.length; i++) distanceAt.push(distanceAt[i - 1]
+    + Math.hypot(planarDistance(points[i - 1], points[i]), points[i].y - points[i - 1].y));
+  const byIndex = new Map(), unreached = [], total = distanceAt.at(-1);
+  for (const [i, event] of profile.moments.entries()) {
+    const goal = total * event.at, parcel = stops?.[event.staging];
+    const ideal = distanceAt.findIndex(distance => distance >= goal);
+    const stop = parcel && locate?.(event.staging, parcel, points[ideal], points, 22);
+    if (parcel && !stop) {
+      unreached.push(event.staging);
+      continue;
+    }
+    const index = stop ? stop.entry : ideal;
+    if (!byIndex.has(index)) byIndex.set(index, []);
+    byIndex.get(index).push({ event, stop, order: i + 1 });
+  }
+  const walk = [], events = [];
+  for (const [i, point] of points.entries()) {
+    walk.push(point);
+    for (const { event, stop, order } of byIndex.get(i) ?? []) {
+      if (stop) walk.push(...stop.approach);
+      events.push({ ...event, order, parcel: stop?.parcel, pointIndex: walk.length - 1,
+        seconds: communityWalk && event.staging === 'garden-walk' ? 0 : event.seconds || 8 });
+      if (stop) walk.push(...stop.approach.slice(0, -1).reverse(), point);
+    }
+  }
+  return studyTrace(walk, profile, events, unreached);
+}
+
 function walkThroughParcels(local, trace, profile, stops, locate, destinationWalk) {
   const { nodes } = local;
   const { baseline, connected, resistance } = trace;
@@ -543,14 +688,19 @@ export function journeyPointAtDistance({ timeline }, distance) {
   return interpolate(a, b, fraction);
 }
 
-export function journeysInArea(network, ring, { stops, locate, areaId } = {}) {
+export function journeysInArea(network, ring, { stops, locate, areaId, paths = {} } = {}) {
   const local = localGraph(network, ring);
   return Object.fromEntries(Object.entries(journeyPeople).map(([id, style]) => {
     const profile = { ...style, moments: journeyEvents(id, areaId) };
+    const communityWalk = id === 'elder' && areaId === residentJourneyArea;
+    if (paths[id]?.length >= 2) {
+      const points = sketchTrace(local, paths[id], profile);
+      return [id, points && eventsOnSketch(points, profile, stops?.[id], locate, communityWalk)];
+    }
     const trace = localTrace(local, profile);
     if (!trace) return [id, null];
     if (!locate) return [id, studyTrace(trace.baseline.map(index => local.nodes[index]), profile)];
-    const { points, events, unreached } = walkThroughParcels(local, trace, profile, stops?.[id], locate, id === 'elder' && areaId === residentJourneyArea);
+    const { points, events, unreached } = walkThroughParcels(local, trace, profile, stops?.[id], locate, communityWalk);
     return [id, studyTrace(points, profile, events, unreached)];
   }));
 }

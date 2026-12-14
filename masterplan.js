@@ -13,7 +13,7 @@ import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gr
 import { commercialFacadeSurfaces, commercialPodiumSurfaces, podiumGlazingSurface, podiumKinds, podiumPostSurface, printPodiumPostSurface, selectPrintPosts,
   slabPlateMesh, storeySlabMesh } from './tectonics.mjs';
 import { groundBelowDecks, networkPlan, podiumWalkClipper, printableNetworkOutline, thickenDeck } from './network-decks.mjs';
-import { inJourneyArea, journeyAreaRing, journeyEvents, journeyPathLabels, journeyPeople, journeyPointAtDistance, journeyPose, journeySettings, journeysInArea, mapJourneys, residentJourneyArea, siteRoamingRoutes } from './journeys.mjs';
+import { inJourneyArea, journeyAreaRing, journeyEvents, journeyPathLabels, journeyPeople, journeyPointAtDistance, journeyPose, journeySettings, journeySketchLimit, journeySketchPoints, journeysInArea, mapJourneys, residentJourneyArea, siteRoamingRoutes } from './journeys.mjs';
 import { areaCirculation, focusPlanBounds, journeyBoard, journeyLegend, perspectiveMoment, riverViewpoint, routeColors } from './journey-presentation.mjs';
 import { studioSky } from './journey-render.mjs';
 import { buildCasinoStudy, casinoColors } from './casino-study.mjs';
@@ -2455,11 +2455,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   const walkingNetwork = () => journeyNetwork ??= mapJourneys(decks, (partition.roamingTracks ?? [])
     .map(track => track.map(([x, z]) => [x, samplePath(x, z, 0), z])), sample);
   let circlingJourney = false, journeyDraft = null, activeJourneyPause = null;
+  let journeyRouteDraft = null, journeyRouteUndo = [], journeySketchMessage = '';
   let journeyFrames = new WeakMap(), unavailableJourneyRenders = new WeakSet(), journeyRenderRequest = 0, journeySceneJob;
   let playback, playbackFrame = 0;
   const journeysActive = () => mode === 'development' && tool === 'journeys';
   const activeJourneyArea = () => state.journeys.areas.find(area => area.id === state.journeys.focus);
   const drawingJourneyArea = () => circlingJourney || Boolean(journeyDraft);
+  const drawingJourneyRoute = () => journeyRouteDraft !== null;
   const shownJourneys = () => Object.entries(journeyRoutes).filter(([person, route]) => route && (state.journeys.compare || person === state.journeys.person));
 
   function parcelJourneyStops(area) {
@@ -2557,7 +2559,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
       return nearest;
     }
-    function locate(staging, assigned, ideal, nodes) {
+    function locate(staging, assigned, ideal, nodes, reach = 40) {
       const needGreen = ['newspaper', 'duck-pond', 'garden-walk', 'playground'].includes(staging);
       const options = [];
       for (const parcel of parcels) {
@@ -2574,7 +2576,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           if (!assigned && fromIdeal > 42) continue;
           for (const [entry, node] of nodes.entries()) {
             const length = meters(node, target);
-            if (length < .03 || length > (feature ? 40 : 25) || Math.abs(node.y - target.y) > .50 + length * .30) continue;
+            if (length < .03 || length > Math.min(reach, feature ? 40 : 25) || Math.abs(node.y - target.y) > .50 + length * .30) continue;
             const frontage = isCommunity && target.setting !== 'community-passage'
               ? 20 + meters(target, cells.get(parcel.id).center) * .6 : 0;
             options.push({ entry, target, parcel, score: length + (assigned ? .03 : .72) * fromIdeal + preference + frontage - (door ? 12 : 0) });
@@ -2585,7 +2587,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       for (const { entry, target, parcel } of options) {
         const path = approach(nodes[entry], target, parcel);
         if (!path) continue;
-        if (staging === 'garden-walk' && assigned === residentStops['garden-walk']) {
+        if (reach === 40 && staging === 'garden-walk' && assigned === residentStops['garden-walk']) {
           const arrival = nodes[entry];
           for (const option of options) {
             if (option.target !== target) continue;
@@ -2611,7 +2613,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
             if (!access) continue;
             const walk = parcel.walkway.slice(Math.min(i, end), Math.max(i, end) + 1);
             if (i > end) walk.reverse();
-            if (walk.every(point => inArea(point) && clear(point.x, point.y, point.z))) {
+            if (walk.every(point => inArea(point) && clear(point.x, point.y, point.z))
+              && [nodes[entry], ...access, ...walk.slice(1), ...landing].reduce((length, point, j, all) =>
+                length + (j ? meters(point, all[j - 1]) : 0), 0) <= reach * 1.6) {
               return { parcel: parcel.id, entry, approach: [...access, ...walk.slice(1).map(point => ({ ...point, tier: 'access', groundOffset: 0 })), ...landing] };
             }
           }
@@ -2621,6 +2625,10 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     journeyParcels = parcels.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
     return locate;
+  }
+
+  function journeyAreaRoutes(area, paths = area.paths) {
+    return journeysInArea(walkingNetwork(), area.ring, { stops: area.stops, locate: parcelJourneyStops(area), areaId: area.id, paths });
   }
 
   function endJourneyPlayback() {
@@ -2637,7 +2645,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   async function startJourneyPlayback(playing = true) {
     const person = state.journeys.person, route = journeyRoutes[person];
-    if (!route || drawingJourneyArea()) return;
+    if (!route || drawingJourneyArea() || drawingJourneyRoute()) return;
     endJourneyPlayback();
     ++journeyRenderRequest;
     const marker = svg('g', { 'data-journey-playhead': person, 'pointer-events': 'none', 'aria-hidden': 'true' });
@@ -2752,7 +2760,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       journeyDesignRevision = modelRevision;
       activeJourneyPause = null;
       if (focus) {
-        journeyRoutes = journeysInArea(walkingNetwork(), focus.ring, { stops: focus.stops, locate: parcelJourneyStops(focus), areaId: focus.id });
+        journeyRoutes = journeyAreaRoutes(focus);
       } else {
         journeyRoutes = {};
         journeyParcels = [];
@@ -2767,8 +2775,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('journey-description').textContent = profile.description;
     $('journey-preference').textContent = profile.preference;
     $('journey-summary').textContent = route
-      ? [Math.round(route.distance) + ' m of walking', (route.walkSeconds / 60).toFixed(1) + ' min walking', route.dwell + ' s pausing'].join(' · ')
-      : focus ? 'No walkable network crosses this focus area.' : '';
+      ? [focus.paths?.[person] && 'Drawn path', Math.round(route.distance) + ' m of walking', (route.walkSeconds / 60).toFixed(1) + ' min walking',
+        route.dwell + ' s pausing', route.unreached?.length && route.unreached.length + (route.unreached.length === 1 ? ' event off route' : ' events off route')]
+        .filter(Boolean).join(' · ')
+      : focus?.paths?.[person] ? 'The drawn path needs a continuous network connection. Edit the path to connect it.'
+        : focus ? 'No walkable network crosses this focus area.' : '';
     const mapped = Object.values(route?.pathDistances ?? {}).reduce((sum, length) => sum + length, 0);
     $('journey-path-use').hidden = !mapped;
     if (mapped) {
@@ -2801,11 +2812,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('journey-frame-area').disabled = !focus;
     $('journey-focus-status').textContent = circlingJourney ? 'Drag a loop around the mapped paths.' : journeyDraft ? 'Name the outlined area to save it.'
       : !focus ? 'Circle part of the network to study.' : '';
-    const selecting = drawingJourneyArea() || !focus;
+    const selecting = drawingJourneyArea() || drawingJourneyRoute() || !focus;
     const route = journeyRoutes[state.journeys.person];
     $('journey-sheet').toggleAttribute('data-selecting', selecting);
     $('journey-fullscreen').disabled = selecting;
     $('journey-board').disabled = selecting || !(journeyFrames.has(route) || unavailableJourneyRenders.has(route));
+    updateJourneySketchControls();
   }
 
   function updateJourneyStops() {
@@ -2821,9 +2833,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     options($('journey-event-parcel'), choices, 'Automatic parcel');
     $('journey-event-parcel').value = assigned ?? '';
     $('journey-event-status').textContent = assigned && !stop
-      ? label(assigned) + ' has no clear walking approach in this focus area. Choose a different parcel or expand the area.'
+      ? area.paths?.[person] ? 'The drawn path has no nearby walking approach to ' + label(assigned) + '. Edit the path to visit this event.'
+        : label(assigned) + ' has no clear walking approach in this focus area. Choose a different parcel or expand the area.'
       : stop?.parcel ? 'Scheduled at ' + label(stop.parcel) + '.'
-        : stop ? 'No nearby parcel has a clear approach. This event is on the network.' : 'A connected walking route is needed to place this event.';
+        : stop ? area.paths?.[person] ? 'This event is scheduled on the drawn path.'
+          : 'No nearby parcel has a clear approach. This event is on the network.' : 'A connected walking route is needed to place this event.';
   }
 
   function layoutJourneys() {
@@ -2853,6 +2867,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     const person = state.journeys.person, profile = journeyPeople[person], route = journeyRoutes[person];
     const routes = shownJourneys();
+    if (drawingJourneyRoute()) return;
     const legendItem = ({ label, color, type }) => {
       const item = document.createElement('li'), swatch = document.createElement('i');
       swatch.style.setProperty('--route-color', color);
@@ -3194,16 +3209,20 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const plan = appendPlanBase(base);
     base.querySelector('[data-layer="guide"]').setAttribute('opacity', '.55');
     base.querySelector('[data-layer="underpasses"]').setAttribute('opacity', '.42');
+    const routes = shownJourneys();
+    const displayedRoutes = drawingJourneyRoute() ? routes.filter(([person]) => person === state.journeys.person) : routes;
     map.append(base, svg('path', { 'data-journey-parcel-outline': '', fill: '#fff', 'fill-opacity': '.38',
       stroke: journeyPeople[state.journeys.person].color, 'stroke-width': '2', 'vector-effect': 'non-scaling-stroke',
       'fill-rule': 'evenodd', 'pointer-events': 'none' }),
-    areaCirculation(focus, shownJourneys(), state.journeys.person, activeJourneyPause, plan.trace, parcel => cells.get(parcel)?.label));
+    areaCirculation(focus, displayedRoutes, state.journeys.person, activeJourneyPause, plan.trace, parcel => cells.get(parcel)?.label));
+    if (drawingJourneyRoute()) map.querySelector('[data-layer="journeys"]')?.setAttribute('opacity', '.3');
     if (focus && playback?.viewport) {
       map.append(playback.marker);
       const pose = journeyPose(playback.route, playback.time);
       updateJourneyMarker(pose, plan.decksAbove(pose.x, pose.y, pose.z).length);
     } else updateJourneyParcelOutline(focus && journeyRoutes[state.journeys.person]?.moments[activeJourneyPause]?.parcel);
     drawJourneyDraft(journeyDraft);
+    drawJourneySketch(journeyRouteDraft);
   }
 
   function updateJourneyParcelOutline(parcel) {
@@ -3221,6 +3240,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   }
 
   function setJourneyCircle(enabled, draft = null) {
+    if (enabled && drawingJourneyRoute()) setJourneySketch(null);
     circlingJourney = enabled;
     journeyDraft = draft;
     $('journey-circle').setAttribute('aria-pressed', String(enabled));
@@ -3233,6 +3253,91 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     updateJourneyFocusControls();
     if (journeysActive()) drawJourneys();
     instruction();
+  }
+
+  function drawJourneySketch(points) {
+    map.querySelector('[data-journey-sketch-draft]')?.remove();
+    if (!points?.length) return;
+    const sketch = svg('g', { 'data-journey-sketch-draft': '', 'pointer-events': 'none' });
+    const color = journeyPeople[state.journeys.person].color;
+    if (points.length > 1) {
+      for (const [stroke, width] of [['#fff', 6], [color, 3.3]]) {
+        sketch.append(svg('polyline', { points: outline(points), stroke, fill: 'none', 'stroke-width': width,
+          'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke' }));
+      }
+    }
+    const units = 1 / (map.getScreenCTM()?.a || 1);
+    for (const [i, point] of points.entries()) {
+      const endpoint = i === 0 || i === points.length - 1;
+      sketch.append(svg('circle', { cx: point.x, cy: point.z, r: units * (endpoint ? 5 : 2),
+        fill: routeColors[point.tier] ?? (endpoint ? color : '#fff'), stroke: '#fff',
+        'stroke-width': endpoint ? 2 : 1, 'vector-effect': 'non-scaling-stroke' }));
+    }
+    map.append(sketch);
+  }
+
+  function updateJourneySketchControls() {
+    const editing = drawingJourneyRoute();
+    const saved = activeJourneyArea()?.paths?.[state.journeys.person];
+    $('journey-sketch').disabled = drawingJourneyArea();
+    $('journey-sketch').textContent = saved ? 'Edit drawn path' : 'Draw path';
+    $('journey-sketch').setAttribute('aria-pressed', String(editing));
+    $('journey-sketch-controls').hidden = !editing;
+    $('journey-sketch-reset').hidden = !saved;
+    $('journey-sketch-undo').disabled = !journeyRouteUndo.length && !journeyRouteDraft?.length;
+    $('journey-sketch-clear').disabled = !journeyRouteDraft?.length;
+    $('journey-sketch-save').disabled = (journeyRouteDraft?.length ?? 0) < 2;
+    $('journey-sketch-status').textContent = editing ? journeySketchMessage ||
+      'Click waypoints or drag along the network. The route follows the walkable surfaces.' : '';
+  }
+
+  function setJourneySketch(points) {
+    journeyRouteDraft = points;
+    journeyRouteUndo = [];
+    journeySketchMessage = '';
+    map.toggleAttribute('data-journey-sketch', drawingJourneyRoute());
+    if (drawingJourneyRoute()) {
+      journeyRenderRequest++;
+      $('journey-sketch-tier').value = '';
+      if (playback) endJourneyPlayback();
+    }
+    updateJourneyFocusControls();
+    if (journeysActive()) drawJourneys();
+    instruction();
+  }
+
+  function saveJourneySketch() {
+    const person = state.journeys.person, points = journeySketchPoints(journeyRouteDraft);
+    if (points.length < 2) return;
+    let area = activeJourneyArea();
+    const newArea = !area;
+    if (newArea) {
+      const margin = 22;
+      const left = Math.min(...points.map(p => p.x)) - margin, right = Math.max(...points.map(p => p.x)) + margin;
+      const top = Math.min(...points.map(p => p.z)) - margin, bottom = Math.max(...points.map(p => p.z)) + margin;
+      area = { id: 'focus:' + crypto.randomUUID(), name: journeyPeople[person].label + ' route',
+        ring: [{ x: left, z: top }, { x: right, z: top }, { x: right, z: bottom }, { x: left, z: bottom }] };
+    }
+    const paths = { ...area.paths, [person]: points };
+    const previousParcels = journeyParcels;
+    const routes = journeyAreaRoutes(area, paths);
+    if (!routes[person]) {
+      journeyParcels = previousParcels;
+      journeySketchMessage = 'This sketch could not connect along the walkable network. Add points at a connected crossing or move them closer to a path.';
+      updateJourneySketchControls();
+      return;
+    }
+    area.paths = paths;
+    if (newArea) state.journeys.areas.push(area);
+    state.journeys.focus = area.id;
+    studyArea = area;
+    journeyDesignRevision = modelRevision;
+    journeyRoutes = routes;
+    activeJourneyPause = null;
+    setJourneySketch(null);
+    updateJourneys();
+    frameJourneyArea();
+    stash();
   }
 
   function frameJourneyArea() {
@@ -3248,6 +3353,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     button.dataset.person = person;
     button.style.borderBottomColor = style.color;
     button.addEventListener('click', () => {
+      if (drawingJourneyRoute()) setJourneySketch(null);
       state.journeys.person = person;
       const defaultRoute = person === 'elder' && !activeJourneyArea() && state.journeys.areas.some(area => area.id === residentJourneyArea)
         && !drawingJourneyArea();
@@ -3267,6 +3373,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     stash();
   });
   $('journey-resident-route').addEventListener('click', () => {
+    if (drawingJourneyRoute()) setJourneySketch(null);
     state.journeys.focus = residentJourneyArea;
     setJourneyCircle(false);
     updateJourneys();
@@ -3303,6 +3410,37 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     studyArea = null;
     updateJourneys();
     draw();
+    stash();
+  });
+  function cancelJourneySketch() {
+    setJourneySketch(null);
+    updateJourneyPresentation();
+  }
+  $('journey-sketch').addEventListener('click', () => {
+    if (drawingJourneyRoute()) cancelJourneySketch();
+    else {
+      $('journeys-panel').open = false;
+      setJourneySketch([...(activeJourneyArea()?.paths?.[state.journeys.person] ?? [])]);
+      if (activeJourneyArea()) frameJourneyArea();
+    }
+  });
+  $('journey-sketch-save').addEventListener('click', saveJourneySketch);
+  $('journey-sketch-cancel').addEventListener('click', cancelJourneySketch);
+  $('journey-sketch-undo').addEventListener('click', () => {
+    journeyRouteDraft.splice(journeyRouteUndo.pop() ?? journeyRouteDraft.length - 1);
+    journeySketchMessage = '';
+    drawJourneySketch(journeyRouteDraft);
+    updateJourneySketchControls();
+  });
+  $('journey-sketch-clear').addEventListener('click', () => setJourneySketch([]));
+  $('journey-sketch-reset').addEventListener('click', () => {
+    const area = activeJourneyArea();
+    if (!area?.paths) return;
+    delete area.paths[state.journeys.person];
+    studyArea = null;
+    setJourneySketch(null);
+    updateJourneys();
+    drawJourneys();
     stash();
   });
   $('journey-time').addEventListener('input', event => {
@@ -3358,6 +3496,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     stash();
   });
   $('journey-focus').addEventListener('change', event => {
+    if (drawingJourneyRoute()) setJourneySketch(null);
     state.journeys.focus = event.target.value;
     if (state.journeys.focus) $('journeys-panel').open = false;
     setJourneyCircle(false);
@@ -3368,6 +3507,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   });
   $('journey-frame-area').addEventListener('click', () => { setJourneyCircle(false); frameJourneyArea(); });
   $('journey-remove-area').addEventListener('click', () => {
+    if (drawingJourneyRoute()) setJourneySketch(null);
     state.journeys.areas = state.journeys.areas.filter(area => area.id !== state.journeys.focus);
     state.journeys.focus = '';
     setJourneyCircle(false);
@@ -5091,7 +5231,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           : addingNote ? 'Click to anchor the callout.' : 'Plan diagram · zoom or drag to compose.'
       : mode === 'building' ? 'Place a major building or click an existing building to edit it.' : tool === 'network'
         ? tracing ? 'Trace points or click an existing junction. Escape ends the path.' : 'Trace a path or choose a junction to edit.'
-        : journeysActive() ? circlingJourney ? 'Drag a loop around the network area. Escape cancels.' : 'Choose a focus area to compare local circulation.'
+        : journeysActive() ? drawingJourneyRoute() ? 'Click or drag to draw the journey. Escape cancels.'
+          : circlingJourney ? 'Drag a loop around the network area. Escape cancels.' : 'Choose a focus area to compare local circulation.'
         : 'Click or select a parcel to start. Drag to pan.';
   }
 
@@ -5403,7 +5544,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       updateJourneys();
       if (activeJourneyArea()) frameJourneyArea();
       else draw();
-    } else if (wasJourney) { setJourneyCircle(false); updateJourneyPresentation(); draw(); }
+    } else if (wasJourney) { setJourneySketch(null); setJourneyCircle(false); updateJourneyPresentation(); draw(); }
     setTracing(false);
     saveWorkspace();
   });
@@ -5437,7 +5578,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     showDrawingTab(drawingTab);
     if (wasSolar || solarActive()) { updateSolar(); draw(); }
     if (journeysActive()) { updateJourneys(); if (activeJourneyArea()) frameJourneyArea(); else draw(); }
-    else if (wasJourney) { setJourneyCircle(false); updateJourneyPresentation(); draw(); }
+    else if (wasJourney) { setJourneySketch(null); setJourneyCircle(false); updateJourneyPresentation(); draw(); }
     setTracing(false);
   });
   $('plan-view').addEventListener('click', () => {
@@ -5569,7 +5710,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   map.addEventListener('wheel', event => {
     event.preventDefault();
-    if (gesture?.focusPoints || gesture?.diagramStart) return;
+    if (gesture?.focusPoints || gesture?.diagramStart || gesture?.routePoints) return;
     zoom(Math.exp(Math.max(-400, Math.min(400, event.deltaY)) * .0015), planPoint(event));
   }, { passive: false });
 
@@ -5579,7 +5720,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     gesture = { x: event.clientX, y: event.clientY, frame: [...frame], scale: map.getScreenCTM().a, target: event.target, moved: false,
       cropStart: sketchingCrop && physicalActive() ? planPoint(event) : null,
       diagramStart: selectingDiagramArea && mode === 'drawing' && drawingTab === 'diagram' ? planPoint(event) : null,
-      focusPoints: circlingJourney && journeysActive() ? [planPoint(event)] : null };
+      focusPoints: circlingJourney && journeysActive() ? [planPoint(event)] : null,
+      routePoints: drawingJourneyRoute() && journeysActive() ? [planPoint(event)] : null,
+      routeTier: $('journey-sketch-tier').value };
     map.setPointerCapture(event.pointerId);
   });
   map.addEventListener('pointermove', event => {
@@ -5587,6 +5730,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
     if (Math.hypot(dx, dy) < 4 && !gesture.moved) return;
     gesture.moved = true;
+    if (gesture.routePoints) {
+      if (!drawingJourneyRoute()) return;
+      const point = planPoint(event);
+      if (journeyRouteDraft.length + gesture.routePoints.length < journeySketchLimit
+        && meters(gesture.routePoints.at(-1), point) >= Math.max(1.8, 9 / gesture.scale)) gesture.routePoints.push(point);
+      drawJourneySketch([...journeyRouteDraft, ...gesture.routePoints]);
+      return;
+    }
     if (gesture.diagramStart) {
       if (selectingDiagramArea) {
         diagramAreaDraft = diagramAreaFromDrag(gesture.diagramStart, planPoint(event));
@@ -5614,8 +5765,25 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   });
   map.addEventListener('pointerup', event => {
     if (!gesture) return;
-    const { target, moved, cropStart, focusPoints, diagramStart } = gesture;
+    const { target, moved, cropStart, focusPoints, diagramStart, routePoints, routeTier } = gesture;
     gesture = null;
+    if (routePoints) {
+      if (!drawingJourneyRoute()) return;
+      const focus = activeJourneyArea();
+      const addition = moved ? [...routePoints, planPoint(event)] : routePoints;
+      const updated = journeySketchPoints([...journeyRouteDraft, ...addition.map(point => ({ ...point, tier: routeTier }))]);
+      journeySketchMessage = '';
+      if (focus && addition.some(point => !inJourneyArea(point, focus.ring))) {
+        journeySketchMessage = 'Keep these points inside the selected focus area. To draw elsewhere, choose a different area.';
+      } else if (updated.length > journeyRouteDraft.length) {
+        journeyRouteUndo.push(journeyRouteDraft.length);
+        journeyRouteDraft = updated;
+        if (updated.length === journeySketchLimit) journeySketchMessage = 'Point limit reached. Save the path or undo the last stroke.';
+      }
+      drawJourneySketch(journeyRouteDraft);
+      updateJourneySketchControls();
+      return;
+    }
     if (diagramStart) {
       if (!selectingDiagramArea || !moved) return;
       const area = diagramAreaFromDrag(diagramStart, planPoint(event));
@@ -5720,6 +5888,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (gesture?.cropStart) { setPhysicalSketch(false); updatePhysicalControls(); }
     if (gesture?.diagramStart) setDiagramAreaSelection(false);
     if (gesture?.focusPoints) setJourneyCircle(false);
+    if (gesture?.routePoints) drawJourneySketch(journeyRouteDraft);
     gesture = null;
   });
   map.addEventListener('keydown', event => {
@@ -5816,6 +5985,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (event.key !== 'Escape' || presentation.open) return;
     if (selectingDiagramArea) setDiagramAreaSelection(false);
     if (drawingJourneyArea()) { gesture = null; setJourneyCircle(false); if (journeysActive()) frameJourneyArea(); }
+    if (drawingJourneyRoute()) { gesture = null; cancelJourneySketch(); }
     closeBuildingPicker();
     cancelMergePick();
     if (tracing) setTracing(false);
@@ -5924,6 +6094,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (presentation.open) presentation.close();
       updateSavedViews(0);
       viewStatus.textContent = '';
+      setJourneySketch(null);
       setJourneyCircle(false);
       closeBuildingPicker();
       assets.clear();

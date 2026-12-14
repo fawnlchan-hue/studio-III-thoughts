@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mega Fawna's Studio III | West Village</title>
-<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=journey-events"><link rel="stylesheet" href="./brand.css?v=white-blue">
+<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=journey-sketch"><link rel="stylesheet" href="./brand.css?v=white-blue">
 </head>
 <body>
 <header class="masthead">
@@ -55,6 +55,19 @@
       </details>
       <button id="journey-fullscreen" type="button">Present fullscreen</button>
       <button id="journey-board" type="button" disabled>Download presentation PNG</button>
+      <button id="journey-sketch" type="button" aria-pressed="false">Draw path</button>
+      <div id="journey-sketch-controls" hidden>
+        <label>Network for new points <select id="journey-sketch-tier">
+          <option value="">Any network</option><option value="high">High convergence</option>
+          <option value="moderate">Moderate convergence</option><option value="low">Low convergence</option>
+        </select></label>
+        <button id="journey-sketch-undo" type="button">Undo</button>
+        <button id="journey-sketch-clear" type="button">Clear sketch</button>
+        <button id="journey-sketch-save" class="primary" type="button">Save path</button>
+        <button id="journey-sketch-reset" type="button">Use automatic path</button>
+        <button id="journey-sketch-cancel" type="button">Cancel</button>
+        <p id="journey-sketch-status" role="status"></p>
+      </div>
     </div>
     <section id="journey-sheet" aria-labelledby="journey-title">
       <header class="journey-sheet-intro">

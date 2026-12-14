@@ -322,26 +322,50 @@ export function generatePark(cell, config, seed, terrain, context, group = lands
 }
 
 function parkPond(cell, walk, pavements, elevation, context) {
+  function pondAt(x, z, radius, heading, turn) {
+    const bank = organicLoop(x, z, radius + .85, 1.32, turn, .23);
+    if (!bank.every(p => cell.inCell(...p)) || intersect([planRing(bank)], pavements).length) return null;
+    const water = organicLoop(x, z, radius, 1.29, turn, .23);
+    const heights = [[x, z], ...water].map(p => elevation(...p));
+    const level = Math.max(...heights) + .07, relief = level - Math.min(...heights);
+    const reach = radius + .9;
+    const sx = x - Math.cos(heading) * reach, sz = z - Math.sin(heading) * reach;
+    const sy = elevation(sx, sz) + .08;
+    const obstructed = (x, y, z) => context.decksAt(x, z).some(deck => deck.y > y && deck.bottom < y + 2.1);
+    if (!cell.inCell(sx, sz) || obstructed(x, level, z) || obstructed(sx, sy, sz)) return null;
+    return { x, z, radius, bank, water, level, relief,
+      score: relief * 12 + Math.hypot(x - cell.center.x, z - cell.center.z) - radius,
+      stop: { x: sx, y: sy, z: sz, heading, setting: 'park-pond', water: { reach, rise: level - sy, radius } } };
+  }
   const options = [];
   for (const [i, point] of walk.entries()) {
     if (i < 2 || i >= walk.length - 2) continue;
     const [nx, nz] = across(walk, i);
     for (const radius of [5.6, 4.1]) for (const side of [-1, 1]) {
-      const heading = Math.atan2(nz * side, nx * side), turn = heading + Math.PI / 2;
-      const shore = point.width / 2 + .45, reach = shore + radius + .9;
-      const x = point.x + nx * side * reach, z = point.z + nz * side * reach;
-      const bank = organicLoop(x, z, radius + .85, 1.32, turn, .23);
-      if (!bank.every(p => cell.inCell(...p)) || intersect([planRing(bank)], pavements).length) continue;
-      const water = organicLoop(x, z, radius, 1.29, turn, .23);
-      const heights = [[x, z], ...water].map(p => elevation(...p));
-      const level = Math.max(...heights) + .07, relief = level - Math.min(...heights);
-      const sx = point.x + nx * side * shore, sz = point.z + nz * side * shore, sy = elevation(sx, sz) + .08;
-      if (context.decksAt(x, z).some(deck => deck.y > level && deck.bottom < level + 2.1)) continue;
-      options.push({ x, z, radius, bank, water, level, score: relief * 12 + Math.hypot(x - cell.center.x, z - cell.center.z) - radius,
-        stop: { x: sx, y: sy, z: sz, heading, setting: 'park-pond', water: { reach: reach - shore, rise: level - sy, radius } } });
+      const heading = Math.atan2(nz * side, nx * side);
+      const reach = point.width / 2 + radius + 1.35;
+      const option = pondAt(point.x + nx * side * reach, point.z + nz * side * reach, radius, heading, heading + Math.PI / 2);
+      if (option) options.push(option);
     }
   }
-  return options.sort((a, b) => a.score - b.score)[0];
+  options.sort((a, b) => a.score - b.score);
+  const original = options[0];
+  if (!original) return null;
+  const targetX = original.x + 7;
+  const right = options.filter(option => option.x > original.x + 2);
+  for (let dx = -4; dx <= 3; dx++) for (let dz = -8; dz <= 8; dz++) {
+    const x = targetX + dx, z = original.z + dz;
+    const run = p => Math.hypot(p.x - x, p.z - z);
+    const near = walk.reduce((best, point) => run(point) < run(best) ? point : best, walk[0]);
+    const heading = Math.atan2(z - near.z, x - near.x);
+    if (run(near) > original.radius + 5) continue;
+    const candidate = pondAt(x, z, original.radius, heading, original.stop.heading + Math.PI / 2);
+    if (candidate && candidate.relief <= original.relief + .65) right.push(candidate);
+  }
+  const preference = option => 1.8 * Math.abs(option.x - targetX) + .52 * Math.abs(option.z - original.z)
+    + .17 * (option.score - original.score);
+  const fartherRight = right.filter(option => option.x >= targetX - 2);
+  return (fartherRight.length ? fartherRight : right).sort((a, b) => preference(a) - preference(b))[0] ?? original;
 }
 
 function retainingPlanters(cell, context, elevation, walk, seed) {

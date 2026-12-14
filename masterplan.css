@@ -31,8 +31,8 @@
 #journey-area-routes li { display:grid; grid-template-columns:14px 1fr auto; gap:7px; align-items:center; }
 #journey-area-routes i { height:4px; background:var(--route-color); border-radius:2px; }
 #journey-focus-status:empty { display:none; }
-#map[data-journey-circle] { cursor:crosshair; }
-#map[data-journey-circle] [data-cell]:hover { cursor:crosshair; filter:none; }
+#map:is([data-journey-circle], [data-journey-sketch]) { cursor:crosshair; }
+#map:is([data-journey-circle], [data-journey-sketch]) [data-cell]:hover { cursor:crosshair; filter:none; }
 #map:is([data-drawing="masterplan"], [data-drawing="journeys"], [data-drawing="presentation"]) { background:#fff; }
 #map[data-drawing="masterplan"] [data-edge] { cursor:pointer; }
 .journey-layout main { padding-top:12px; }
@@ -40,6 +40,9 @@
 .journey-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin-bottom:12px; }
 .journey-toolbar .views { display:flex; flex-wrap:wrap; gap:4px; }
 .journey-toolbar .check { display:flex; align-items:center; gap:5px; white-space:nowrap; font-size:.84rem; }
+#journey-sketch-controls { display:flex; flex:1 0 100%; flex-wrap:wrap; align-items:center; gap:8px; }
+#journey-sketch-controls label { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:.84rem; }
+#journey-sketch-status { flex-basis:100%; margin:0; color:var(--note-ink, var(--muted)); font-size:.82rem; }
 .journey-edit { position:relative; z-index:5; }
 .journey-edit summary { cursor:pointer; font-size:.85rem; padding:8px 10px; border:1px solid var(--line); border-radius:5px; background:#fff; }
 .journey-edit-body { position:absolute; top:100%; right:0; width:min(300px,86vw); padding:12px; background:#fff; border:1px solid var(--line); box-shadow:var(--panel-shadow); }
