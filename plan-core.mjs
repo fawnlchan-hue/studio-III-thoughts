@@ -131,7 +131,7 @@ export const residentialTypes = {
 export const residentialPreset = type => residentialTypes[type]?.[1];
 export const residentialSlabPatterns = {
   single: 'Single-storey stars',
-  staggered: 'Staggered two-storey stars',
+  staggered: 'Alternating two-storey stars',
   diagonal: 'Diagonal terraced stars',
 };
 export function slabPatternFor(type, pattern) {

@@ -12,6 +12,8 @@ function drawingComponent(layer) {
 // 'object' one per Rhino object, anything else disables body outlines. Set by the UI.
 let drawingBodyMode = 'layer';
 
+const thinDrawingPart = (part) => part === 'column' || part === 'screen';
+
 function drawingOutlineBody({ layer, name }) {
   if (drawingBodyMode === 'layer') return layer;
   if (drawingBodyMode === 'object') return name;
@@ -26,7 +28,7 @@ function drawingGeometry(mesh, model) {
     points = [],
     faces = [],
     edges = new Map(),
-    columnFaces = new Map(),
+    partFaces = new Map(),
     lines = [],
     indices = new Map();
   const bodies = new Map();
@@ -65,6 +67,7 @@ function drawingGeometry(mesh, model) {
         c = vertex(data, i + 20);
       if (a === b || b === c || c === a) continue;
       const group = groupAtOffset(i);
+      const part = groups[group].part || (groups[group].column ? 'column' : '');
       const face = {
         vertices: [a, b, c],
         normal,
@@ -72,14 +75,15 @@ function drawingGeometry(mesh, model) {
         component: parts[group],
         body: bodyIds[group],
         cutGroup: group,
+        part,
         glazing: kind === 'glass'
       };
       faces.push(face);
-      if (groups[group].column) {
-        if (!columnFaces.has(group)) columnFaces.set(group, []);
-        columnFaces.get(group).push(face);
-        continue;
+      if (part && part !== 'detail') {
+        if (!partFaces.has(group)) partFaces.set(group, []);
+        partFaces.get(group).push(face);
       }
+      if (thinDrawingPart(part)) continue;
       for (const [start, end] of [
         [a, b],
         [b, c],
@@ -96,23 +100,29 @@ function drawingGeometry(mesh, model) {
     const group = groupAtLine(i);
     const a = vertex(mesh.lines, i),
       b = vertex(mesh.lines, i + 10);
-    if (a !== b && !columnFaces.has(group))
-      lines.push({ a, b, component: parts[group], texture: mesh.textureStrokes?.has(i) });
+    const part = groups[group].part || (groups[group].column ? 'column' : '');
+    if (a !== b && !(thinDrawingPart(part) && partFaces.has(group)))
+      lines.push({ a, b, component: parts[group], part, texture: mesh.textureStrokes?.has(i) });
   }
-  let columnId = 0;
-  for (const group of columnFaces.values()) {
+  let partId = 0;
+  for (const group of partFaces.values()) {
+    if (group[0].part !== 'column') {
+      partId++;
+      for (const face of group) face.partId = partId;
+      continue;
+    }
     const neighbors = new Map();
     for (const face of group) for (const vertex of face.vertices) {
       if (!neighbors.has(vertex)) neighbors.set(vertex, []);
       neighbors.get(vertex).push(face);
     }
     for (const face of group) {
-      if (face.column) continue;
-      const id = ++columnId, connected = [face];
-      face.column = id;
+      if (face.partId) continue;
+      const id = ++partId, connected = [face];
+      face.partId = id;
       for (const item of connected) for (const vertex of item.vertices) for (const next of neighbors.get(vertex)) {
-        if (next.column) continue;
-        next.column = id;
+        if (next.partId) continue;
+        next.partId = id;
         connected.push(next);
       }
     }

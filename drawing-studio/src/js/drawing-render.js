@@ -340,8 +340,9 @@ function renderDrawing(
   }
   const treatment = sectionView?.cutTreatment ?? 'none';
   const contours = cutPlane && treatment !== 'none' ? new Map() : null;
-  const columnSurfaces = new Map();
-  const columnInk = pens.silhouettes || pens.silhouette || pens.creases || pens.openEdges || pens.componentOutlines;
+  const smallScale = denominator >= 1000;
+  const partSurfaces = new Map();
+  const partInk = pens.silhouettes || pens.silhouette || pens.creases || pens.openEdges || pens.componentOutlines;
   for (const face of geometry.faces) {
     const triangle = face.vertices.map((index) => projected[index]);
     if (contours && face.cutGroup != null && (!face.glazing || !seeThrough))
@@ -364,12 +365,14 @@ function renderDrawing(
         occlusion
       );
     }
-    if (face.column) {
-      if (!columnInk) continue;
-      if (!columnSurfaces.has(face.column)) columnSurfaces.set(face.column, { id: face.column, component: face.component, polygons: [] });
-      columnSurfaces.get(face.column).polygons.push(surface);
-      continue;
+    const thin = thinDrawingPart(face.part);
+    if (partInk && face.partId && (thin || smallScale)) {
+      if (!partSurfaces.has(face.partId)) {
+        partSurfaces.set(face.partId, { id: face.partId, part: face.part, component: face.component, polygons: [] });
+      }
+      partSurfaces.get(face.partId).polygons.push(surface);
     }
+    if (thin || smallScale && face.part === 'detail') continue;
     for (const plane of clips) {
       if (
         plane.crop || !triangle.some((p) => drawingDistance(p, plane) > 1e-7) ||
@@ -477,7 +480,11 @@ function renderDrawing(
       });
   }
   const creaseLimit = Math.cos((pens.creaseAngle * Math.PI) / 180);
-  for (const { start, end, faces } of geometry.edges) {
+  for (const edge of geometry.edges) {
+    const { start, end } = edge;
+    const faces = smallScale && edge.faces.some(face => face.part)
+      ? edge.faces.filter(face => !face.part) : edge.faces;
+    if (!faces.length) continue;
     const first = faces[0];
     const [x, y, z] = raw[start];
     const towardLens = eye
@@ -504,12 +511,14 @@ function renderDrawing(
     }
   }
   if (pens.curves)
-    for (const { a, b, component, texture } of geometry.lines)
-      strokeModelEdge(a, b, component, 1, { texture });
+    for (const { a, b, component, part, texture } of geometry.lines)
+      if (!smallScale || !part || thinDrawingPart(part)) strokeModelEdge(a, b, component, 1, { texture });
   const printable = printableDrawingStrokes(marks, minimumInkLength);
-  for (const surface of columnSurfaces.values()) {
+  for (const surface of partSurfaces.values()) {
     surface.polygons = surface.polygons.map(polygon => trimDrawingFace(polygon, sheetEdges)).filter(polygon => polygon.length >= 3);
-    if (surface.polygons.length) printable.push(...drawingColumnMarks(surface, occlusion, width, tolerance, optics, light, coordinate));
+    if (surface.polygons.length) {
+      printable.push(...drawingPartMarks(surface, occlusion, width, tolerance, optics, light, coordinate, minimumInkLength));
+    }
   }
   const palette = drawingPenPalette(pens, geometry.model),
     { ranked, layerIndices } = palette,
@@ -517,7 +526,7 @@ function renderDrawing(
   const penPaths = (cuts) => ({
     ink: Array.from({ length: count }, () => []),
     texture: Array.from({ length: count }, () => []),
-    silhouetteInk: [], componentInk: [], tones: new Map(), columns: [],
+    silhouetteInk: [], componentInk: [], tones: new Map(), parts: [],
     section: printableDrawingStrokes(cuts, minimumInkLength).map((stroke) => stroke.command)
   });
   const front = penPaths(section), receding = optics && penPaths(recedingSection);
@@ -530,7 +539,8 @@ function renderDrawing(
   function toneStroke(paths, mark, distance) {
     const illumination = mark.illumination ?? 0.5;
     const curve = mark.illumination === undefined;
-    const rank = curve ? count - 1 : Math.round((count - 1) * illumination);
+    const penPortion = mark.part === 'slab' ? .5 + illumination * .5 : mark.part === 'mass' ? illumination * .5 : illumination;
+    const rank = curve ? count - 1 : Math.round((count - 1) * penPortion);
     const i = ranked[rank];
     let role = mark.texture ? 'texture' : `pen-${i}`;
     if (!mark.texture && mark.boundary) {
@@ -546,8 +556,8 @@ function renderDrawing(
     const color = detail?.color ?? palette.colors[i];
     const stroke = drawingTonedInk(color, pens.paper, tone / 9);
     const inkKey = detail ? role : `pen-${i}`;
-    if (mark.column) {
-      paths.columns.push({ column: mark.column, role, width, stroke, color, inkKey, d: mark.command });
+    if (mark.part) {
+      paths.parts.push({ part: mark.part, id: mark.partId, role, width, stroke, color, inkKey, d: mark.command });
       return;
     }
     const key = role + '/' + width + '/' + color + '/' + tone;
@@ -560,6 +570,14 @@ function renderDrawing(
   for (const mark of printable) {
     const paths = receding && mark.depth < -1e-7 ? receding : front;
     const position = near - far > 1e-6 ? clamp((near - mark.depth) / (near - far), 0, 1) : 0;
+    if (thinDrawingPart(mark.part)) {
+      const index = ranked.at(-1);
+      const color = palette.colors[index];
+      const fade = .25 * Math.sqrt(position) + (light ? .16 * (mark.illumination ?? .5) : 0);
+      paths.parts.push({ part: mark.part, id: mark.partId, role: `pen-${index}`, inkKey: `pen-${pens.mode === 'rhino' ? 0 : index}`,
+        width: Math.min(.18, palette.widths[index]), stroke: drawingTonedInk(color, pens.paper, fade), color, d: mark.command });
+      continue;
+    }
     if (light) {
       toneStroke(paths, mark, position);
       continue;
@@ -567,7 +585,7 @@ function renderDrawing(
     const { ink, texture, silhouetteInk, componentInk } = paths;
     const index = layerIndices ? (layerIndices.get(mark.component) ?? 0)
       : pens.mode === 'component'
-        ? pens.components[mark.component]
+        ? (pens.components[mark.component] ?? ranked[0])
         : ranked[
             pens.mode === 'distance'
               ? drawingDepthBand(pens.depthBreaks, position * 100)
@@ -577,10 +595,10 @@ function renderDrawing(
       texture[index].push(mark.command);
       continue;
     }
-    if (mark.column) {
-      const role = pens.silhouette ? 'silhouette' : pens.componentOutlines ? 'componentOutlines' : `pen-${index}`;
+    if (mark.part) {
+      const role = mark.boundary && pens.silhouette ? 'silhouette' : mark.boundary && pens.componentOutlines ? 'componentOutlines' : `pen-${index}`;
       const detail = pens.detailPens[role];
-      paths.columns.push({ column: mark.column, role, d: mark.command, width: detail?.width ?? palette.widths[index],
+      paths.parts.push({ part: mark.part, id: mark.partId, role, d: mark.command, width: detail?.width ?? palette.widths[index],
         stroke: detail?.color ?? palette.colors[index], inkKey: detail ? role : `pen-${pens.mode === 'rhino' ? 0 : index}` });
       continue;
     }
@@ -607,7 +625,7 @@ function renderDrawing(
     ctx.putImageData(paint, 0, 0);
     wash = image.toDataURL('image/png');
   }
-  function joinPaths({ ink, texture, silhouetteInk, componentInk, tones, section, columns }) {
+  function joinPaths({ ink, texture, silhouetteInk, componentInk, tones, section, parts }) {
     const toned = new Map();
     for (const { role, width, stroke, color, inkKey, commands } of tones.values()) {
       if (!toned.has(role)) toned.set(role, []);
@@ -618,7 +636,7 @@ function renderDrawing(
       texture: texture.map((paths) => paths.join('')),
       silhouetteInk: silhouetteInk.join(''),
       componentInk: componentInk.join(''),
-      columns,
+      parts,
       toned,
       section: section.join('')
     };

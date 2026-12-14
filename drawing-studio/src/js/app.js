@@ -137,9 +137,9 @@
           const name = mesh.label || mesh.group;
           const colour = /^#[0-9a-f]{6}$/i.test(mesh.color ?? '') ? rgb(mesh.color) : undefined;
           const layer = builder.layer(name, colour);
-          const column = mesh.column === true || isDrawingColumn(mesh.name);
-          const record = builder.object(layer, mesh.name || name, typeof mesh.objectColor === 'string' ? rgb(mesh.objectColor) : undefined, column);
-          if (column) chunks.push('# drawing-studio:column');
+          const part = DRAWING_PARTS.has(mesh.part) ? mesh.part : mesh.column === true ? 'column' : drawingPartOf(mesh.name);
+          const record = builder.object(layer, mesh.name || name, typeof mesh.objectColor === 'string' ? rgb(mesh.objectColor) : undefined, part);
+          if (part) chunks.push('# drawing-studio:' + part);
           chunks.push('g ' + name);
           if (mesh.polylines) {
             for (const line of mesh.polylines) for (let i = 1; i < line.length; i++) {

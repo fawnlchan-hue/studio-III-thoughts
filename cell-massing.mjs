@@ -2625,6 +2625,9 @@ function terraceProgram(deck, occupied, use, broad = false) {
     return areaOf(paths) >= (broad ? 8 : 5) && areaOf(offset(paths, broad ? -1 : -.65, .08)) > .45;
   }).map(part => {
     const paths = ringsOf(part);
+    const area = areaOf(paths);
+    const [x0, z0, x1, z1] = pathBounds(part.outer).map(value => value / scale);
+    const basis = axes(part.outer, { x: (x0 + x1) / 2, z: (z0 + z1) / 2 }, 0);
     const seating = largestFootprint(boolean(offset(paths, -1.05, .08), [], Clipper.ClipType.ctUnion), 3);
     let bench, longest = 1;
     for (const [i, a] of (seating?.outer ?? []).entries()) {
@@ -2639,40 +2642,53 @@ function terraceProgram(deck, occupied, use, broad = false) {
       const angle = i * Math.PI / 6;
       return [bench.x + 1.5 * Math.cos(angle), bench.z + 1.5 * Math.sin(angle)];
     }))] : [];
-    const room = use === 'paved' ? [] : difference(offset(paths, -podiumBorderWidth, .08), [...offset(occupied, 1.15, .08), ...seatingClearance]);
-    const planted = boolean(roundFootprint(room.flatMap(ringsOf), .22), [], Clipper.ClipType.ctUnion)
-      .filter(bed => areaOf(ringsOf(bed)) >= 2 && areaOf(offset(ringsOf(bed), -.32)) > .25)
-      .flatMap(bed => broad && areaOf(ringsOf(bed)) > 55 ? terraceGardenIslands(bed) : [bed]);
+    const room = use === 'paved' ? [] : difference(offset(paths, -podiumBorderWidth, .08), seatingClearance).flatMap(ringsOf);
+    const planted = room.length ? terracePlanting(room, area, basis, occupied) : [];
+    const patios = terraceTables(paths, planted.flatMap(ringsOf), seatingClearance, area, basis);
     return { rings: paths.map(ring => ring.map(xy)), beds: planted.map(bed => ringsOf(bed).map(ring => ring.map(xy))),
-      features: bench ? [bench] : [] };
+      features: bench ? [bench, ...patios] : patios };
   });
 }
 
-function terraceGardenIslands(bed) {
-  const paths = ringsOf(bed);
-  const [x0,z0,x1,z1] = pathBounds(bed.outer).map(value => value/scale);
-  const basis = axes(bed.outer, {x:(x0+x1)/2,z:(z0+z1)/2}, 0);
-  const [left,right,near,far] = localBounds(paths,basis);
-  const length = right-left, width = far-near;
-  const limit = Math.min(6, Math.max(2, Math.round(areaOf(paths)/60)));
-  const planted = [];
-  let reserved = [];
-  for (let i=1; i<=160 && planted.length<limit; i++) {
-    const fraction = value => value-Math.floor(value);
-    const u=left+length*fraction(i*.61803398875+.22), v=near+width*fraction(i*.41421356237+.38);
-    const turn=1.35*(fraction(i*.73205080757)-.5);
-    const a=Math.min(5.2,length*.26)*(.55+.45*fraction(i*.5257));
-    const b=Math.min(2.65,width*.25)*(.62+.38*fraction(i*.3919));
-    const ring = solidPath(path(Array.from({length:24},(_,j)=>{
-      const t=j*Math.PI/12, r=1+.105*Math.cos(t*3+i);
-      const x=Math.cos(t)*a*r, z=Math.sin(t)*b*r;
-      return basis.world(u+x*Math.cos(turn)-z*Math.sin(turn),v+x*Math.sin(turn)+z*Math.cos(turn));
-    })));
-    if (areaOf([ring]) < 3.5 || difference([ring],paths).length || intersection([ring],reserved).length) continue;
-    planted.push({outer:ring,holes:[]});
-    reserved = union([...reserved,...offset([ring],1.6,.10)]);
+function terracePlanting(room, area, basis, occupied) {
+  const target = Math.min(area * .30, areaOf(room) * .72);
+  if (target < 2) return [];
+  const [left, right, near, far] = localBounds(room, basis);
+  const [, , wallNear, wallFar] = localBounds(occupied, basis);
+  // Place the bed on the side away from the building so the paved side can serve as the approach.
+  const outward = !occupied.length || wallNear + wallFar >= near + far ? -1 : 1;
+  const edge = outward < 0 ? near - .1 : far + .1;
+  const strip = depth => {
+    const cut = edge - outward * depth;
+    const ring = solidPath(path([[left - .1, edge], [right + .1, edge], [right + .1, cut], [left - .1, cut]]
+      .map(([u, v]) => basis.world(u, v))));
+    return intersection(room, [ring]).flatMap(ringsOf);
+  };
+  const reach = locateCut(.01, far - near + .2, target, depth => areaOf(strip(depth)), .12);
+  return boolean(roundFootprint(strip(reach), .42), [], Clipper.ClipType.ctUnion)
+    .filter(bed => areaOf(ringsOf(bed)) >= 2 && areaOf(offset(ringsOf(bed), -.36)) > .25);
+}
+
+function terraceTables(paths, planted, bench, area, basis) {
+  if (area < 24) return [];
+  const seating = difference(offset(paths, -2.12, .08), [...offset(planted, 2.05, .08), ...offset(bench, 1.35, .08)]);
+  const limit = Math.min(7, Math.ceil(area / 42));
+  const tables = [];
+  const [x0, z0] = basis.world(0, 0), [x1, z1] = basis.world(1, 0);
+  const turn = Math.atan2(z1 - z0, x1 - x0);
+  for (const part of seating.sort((a, b) => areaOf(ringsOf(b)) - areaOf(ringsOf(a)))) {
+    const [left, right, near, far] = localBounds(ringsOf(part), basis);
+    const fraction = v => v % 1;
+    for (let i = 1; i <= 64 && tables.length < limit; i++) {
+      const [x, z] = basis.world(left + (right - left) * fraction(i * .618), near + (far - near) * fraction(i * .414));
+      const [point] = path([[x, z]]);
+      if (Clipper.Clipper.PointInPolygon(point, part.outer) !== 1 ||
+          part.holes.some(hole => Clipper.Clipper.PointInPolygon(point, hole)) ||
+          tables.some(table => Math.hypot(table.x - x, table.z - z) < 4.9)) continue;
+      tables.push({ kind: 'patioTable', x, z, radius: .60, turn: turn + (i % 3 - 1) * .17, shade: tables.length % 2 === 0 });
+    }
   }
-  return planted.length ? planted : [bed];
+  return tables;
 }
 
 function projectedSlab(section, projection, slabs, bounds) {

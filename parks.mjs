@@ -469,6 +469,7 @@ export function addParkObjects(parent, parks) {
     foliage: () => new THREE.SphereGeometry(.5, 8, 5),
     timber: () => new THREE.BoxGeometry(1, 1, 1),
     table: () => new THREE.CylinderGeometry(.5, .5, 1, 12),
+    parasol: () => new THREE.CylinderGeometry(.12, .5, 1, 8),
   };
   const groups = new Map();
   const planters = [];
@@ -500,6 +501,22 @@ export function addParkObjects(parent, parks) {
       for (const side of [-1, 1]) {
         const px = x + Math.cos(turn) * side * .77, pz = z + Math.sin(turn) * side * .77;
         plant('timber', parkPalette.bench, px, park.elevation(px, pz) + .23, pz, .33, .46, .33, turn);
+      }
+    } else if (kind === 'patioTable') {
+      plant('table', '#657777', x, grade + .36, z, .17, .72, .17);
+      plant('table', parkPalette.table, x, grade + .74, z, radius * 2, .075, radius * 2);
+      for (let i = 0; i < 4; i++) {
+        const angle = turn + i * Math.PI / 2;
+        const dx = Math.cos(angle), dz = Math.sin(angle);
+        const px = x + dx * .97, pz = z + dz * .97;
+        const floor = park.elevation(px, pz);
+        plant('timber', '#657777', px, floor + .22, pz, .34, .44, .34, angle);
+        plant('timber', parkPalette.bench, px, floor + .45, pz, .50, .09, .50, angle);
+        plant('timber', parkPalette.bench, px + dx * .22, floor + .68, pz + dz * .22, .08, .41, .50, angle);
+      }
+      if (feature.shade) {
+        plant('trunk', '#657777', x, grade + 1.32, z, .095, 2.64, .095);
+        plant('parasol', '#e6c99c', x, grade + 2.63, z, 3.2, .46, 3.2, turn);
       }
     }
   }

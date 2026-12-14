@@ -181,13 +181,13 @@ export function slabPlateMesh(plates) {
   return mesh;
 }
 
-export function storeySlabMesh(form, includePlates = true, separateColumns = false) {
+export function storeySlabMesh(form, includePlates = true, separateDetails = false) {
   const plates = storeySlabPlates(form);
   const mesh = slabPlateMesh(includePlates ? plates : []);
   const spec = storeySlabSpec(form.storeySlabs);
   if (!spec) return mesh;
-  if (form.storeySlabs.profile === 'row') Object.assign(mesh, rowHousingShell(form, spec, plates));
-  else if (spec.shell) Object.assign(mesh, storeySlabJoins(form, spec, plates, separateColumns));
+  if (spec.shell) Object.assign(mesh, storeySlabJoins(form, spec, plates, separateDetails));
+  if (form.storeySlabs.profile === 'row') mesh.panes = rowHousingGlazing(form, spec, plates);
   return mesh;
 }
 
@@ -212,108 +212,33 @@ function addSlabPlate(mesh, paths, bottom, top) {
   }
 }
 
-function rowHousingShell(form, { storey }, plates) {
-  const joins = { positions: [], indices: [], flatShading: false };
+function rowHousingGlazing(form, { storey }, plates) {
   const panes = { positions: [], indices: [], glazing: true, renderRole: 'glazing' };
-  const hasPodium = form.podium !== 'lifted' && Boolean(form.slabBase?.length);
-  for (const face of shellFacades(form.polygon)) {
-    const { x, z, dx, dz, orientation, length } = face;
+  for (const { x, z, dx, dz, orientation, length } of shellFacades(form.polygon)) {
+    const count = Math.max(1, Math.round(length / 4.9));
+    const width = length / count;
     const pointAt = s => ({ x: x + s * dx, z: z + s * dz });
-    const width = length - .22;
-    const count = Math.max(1, Math.round(width / 4.9));
-    const bay = width / count;
-    const stations = form.wallRings[0].flatMap(point => {
-      const u = point.x - x, v = point.z - z;
-      const s = u * dx + v * dz;
-      return Math.abs(u * dz - v * dx) < .003 && s >= -.002 && s <= length + .002
-        ? [{ s, base: point.base ?? 0, roof: point.roof }] : [];
-    }).sort((a, b) => a.s - b.s);
-    const grade = s => {
-      const i = stations.findIndex(station => station.s >= s);
-      if (i <= 0) return form.y + (stations[i === 0 ? 0 : stations.length - 1]?.base ?? 0);
-      const a = stations[i - 1], b = stations[i];
-      return form.y + a.base + (b.base - a.base) * (s - a.s) / (b.s - a.s || 1);
-    };
-    const rims = new Map(plates.map(({ top, paths }) => [top, slabEdgeDistance(paths, face)]));
-    if (hasPodium) rims.set(form.y, slabEdgeDistance(form.slabBase, face));
     for (const [index, { top, depth }] of plates.entries()) {
-      const underside = top - depth;
       const lower = plates[index - 1]?.top ?? form.y;
-      const fromGrade = index === 0 && !hasPodium;
-      const bottomRim = rims.get(lower), topRim = rims.get(top);
-      const baseAt = fromGrade ? grade : () => lower;
       if (Math.abs(top - lower - storey) > .01) continue;
       for (let unit = 0; unit < count; unit++) {
-        const start = .11 + bay * unit + .018, end = start + bay - .036;
-        const crownBias = form.storeySlabs.pattern === 'staggered' ? (unit + index) % 2 ? .16 : -.16 : 0;
-        const checks = [start, (start + end) / 2, end];
-        if (checks.some(s => form.roofAt(pointAt(s)) < top - form.y + .10)
-          || stations.some(point => point.s > start && point.s < end && form.y + point.roof < top + .10)) continue;
-        addRowArch(joins, panes, face, { start, end, underside, baseAt, crownBias, bottomRim, topRim, limitFoot: index === 0 });
+        const from = width * unit + .23, to = width * (unit + 1) - .23;
+        const sill = lower + .45, head = top - depth - .28;
+        if (head - sill < .65 || [from, (from + to) / 2, to].some(s => form.y + form.roofAt(pointAt(s)) < top + .1)) continue;
+        const first = panes.positions.length / 3;
+        for (const [s, y] of [[from, sill], [to, sill], [to, head], [from, head]]) {
+          const point = pointAt(s);
+          panes.positions.push(point.x + orientation * dz * .022, y, point.z - orientation * dx * .022);
+        }
+        if (orientation > 0) panes.indices.push(first, first + 2, first + 1, first, first + 3, first + 2);
+        else panes.indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
       }
     }
   }
-  return { joins, panes };
+  return panes;
 }
 
-function addRowArch(shell, glass, face, { start, end, underside, baseAt, crownBias, bottomRim, topRim, limitFoot }) {
-  const width = end - start;
-  const jamb = Math.min(.32, width * .13);
-  const opening = (inset, sill) => {
-    const a = start + jamb + inset, b = end - jamb - inset;
-    const middle = (a + b) / 2, span = (b - a) / 2;
-    return [new Vector2(a, sill), ...Array.from({ length: 11 }, (_, i) => {
-      const angle = Math.PI * (1 - i / 10);
-      const rise = Math.sin(angle);
-      return new Vector2(middle + span * (Math.cos(angle) + crownBias * rise ** 2), .53 + (.39 - inset * .30) * rise);
-    }), new Vector2(b, sill)];
-  };
-  const cap = Array.from({ length: 6 }, (_, i) => new Vector2(start + width * i / 5, 1));
-  const section = [new Vector2(start, 0), ...cap, new Vector2(end, 0), ...opening(0, 0).reverse()];
-  const edges = section.map(({ x: s }) => {
-    const top = topRim(s);
-    const bottom = bottomRim?.(s) ?? top;
-    return { top, bottom: limitFoot ? Math.min(top, bottom) : bottom, bearing: bottom };
-  });
-  if (edges.some(edge => !Number.isFinite(edge.top) || !Number.isFinite(edge.bearing) || Math.min(edge.top, edge.bottom) < .025)) return;
-  const { x, z, dx, dz, orientation } = face;
-  const pointAt = ({ x: s, y: t }, out) => {
-    const floor = baseAt(s);
-    return [x + dx * s + orientation * dz * out, floor + (underside - floor) * t, z + dz * s - orientation * dx * out];
-  };
-  const shellStart = shell.positions.length / 3;
-  for (const [i, point] of section.entries()) {
-    const { top, bottom } = edges[i];
-    const t = point.y;
-    const rim = bottom + (top - bottom) * t;
-    const spread = flare(1 - t) + (bottomRim ? flare(t) : 0);
-    const profile = rim - Math.min(.018, rim * .15) - Math.min(.34, rim * .46) * (1 - spread);
-    const foot = bottomRim ? 1 : Math.min(1, t / .22);
-    const front = rim * .06 + (profile - rim * .06) * foot;
-    const back = (profile - Math.min(.22, profile * .52)) * foot;
-    shell.positions.push(...pointAt(point, front), ...pointAt(point, back));
-  }
-  for (const face of ShapeUtils.triangulateShape(section, [])) {
-    const [a, b, c] = face.map(index => shellStart + 2 * index);
-    if (orientation > 0) shell.indices.push(a, c, b, a + 1, b + 1, c + 1);
-    else shell.indices.push(a, b, c, a + 1, c + 1, b + 1);
-  }
-  for (let i = 0; i < section.length; i++) {
-    const a = shellStart + i * 2, b = shellStart + ((i + 1) % section.length) * 2;
-    if (orientation > 0) shell.indices.push(a, a + 1, b, b, a + 1, b + 1);
-    else shell.indices.push(a, b, a + 1, b, b + 1, a + 1);
-  }
-
-  const pane = opening(.055, .045);
-  const glassStart = glass.positions.length / 3;
-  for (const point of pane) glass.positions.push(...pointAt(point, .018));
-  for (const [a, b, c] of ShapeUtils.triangulateShape(pane, [])) {
-    if (orientation > 0) glass.indices.push(glassStart + a, glassStart + c, glassStart + b);
-    else glass.indices.push(glassStart + a, glassStart + b, glassStart + c);
-  }
-}
-
-function storeySlabJoins(form, { storey, depth }, slabPlates, separateColumns) {
+function storeySlabJoins(form, { storey, depth }, slabPlates, separateDetails) {
   const { pattern } = form.storeySlabs;
   const staggered = pattern === 'staggered', diagonal = pattern === 'diagonal';
   const plates = new Map(slabPlates.flatMap(({ top, paths }) => {
@@ -324,9 +249,10 @@ function storeySlabJoins(form, { storey, depth }, slabPlates, separateColumns) {
   const firstFloor = plates.has(0) ? 1 : 2;
   const lastFloor = Math.floor((form.height - .14) / storey);
   const joins = { positions: [], indices: [], flatShading: false };
-  const columns = [];
+  const columns = [], screens = [];
   const shades = { positions: [], indices: [] };
   const placements = new Map();
+  const baseFacades = broadStarFacades(shellFacades(form.polygon, form.terraceAxis));
   const bands = form.terraceBands ?? [{ shape: form, lower: 0, upper: form.height }];
   for (const { shape, lower, upper, cap } of bands) {
     const fromFloor = Math.max(firstFloor, Math.round(lower / storey) + 1);
@@ -335,17 +261,19 @@ function storeySlabJoins(form, { storey, depth }, slabPlates, separateColumns) {
     const edges = shellFacades(shape.polygon, form.terraceAxis);
     for (const [side, facade] of broadStarFacades(edges).entries()) {
       const { length, dx, dz } = facade;
-      const margin = Math.min(length / 2, 3.85);
-      const span = length - 2 * margin;
-      const count = span < 4.8 ? 1 : Math.max(2, 1 + Math.round(span / (staggered ? 10 : 7.8)));
-      const pitch = count > 1 ? span / (count - 1) : length;
-      const half = staggered ? Math.min(3.5, pitch * .42, margin - .27)
-        : Math.min(diagonal ? 2.55 : 1.8, pitch * (diagonal ? .32 : .27), margin - .19);
-      const shift = Math.min(margin - half - .12, diagonal ? pitch * .22 : half * .11);
+      // Keep each bay on the same grid through terrace bands that retain this wall.
+      const reference = baseFacades.find(edge => edge.dx * dx + edge.dz * dz > .9999 &&
+        Math.abs((edge.x - facade.x) * dz - (edge.z - facade.z) * dx) < .02) ?? facade;
+      const offset = (reference.x - facade.x) * dx + (reference.z - facade.z) * dz;
+      const span = reference.length;
+      const count = Math.max(span >= 10.8 ? 3 : span >= 6.6 ? 2 : 1, Math.ceil(span / 6));
+      const reserve = diagonal ? Math.min(span * .25, .26 * lastFloor + .65, (span - 2.35 * count) / 2) : 0;
+      const pitch = (span - 2 * reserve) / count;
+      const half = Math.min(staggered ? 2.3 : 1.65, pitch * (staggered ? .36 : diagonal ? .23 : .29));
+      const sweep = diagonal ? Math.min(.65, 2 * (reserve + pitch / 2 - half - .23) / Math.max(1, lastFloor)) : 0;
       const arm = floor => staggered ? (floor % 2 ? [.24, 1] : [1, .24]) : [1, 1];
       const pointAt = station => ({ x: facade.x + station * dx, z: facade.z + station * dz });
-      const stationAt = (center, floor) => center + shift * (diagonal ? 2 * floor / Math.max(1, lastFloor) - 1
-        : staggered ? floor % 2 ? 1 : -1 : 0);
+      const stationAt = (center, floor) => center + sweep * (floor - lastFloor / 2);
       const breaks = shape.wallRings[0].flatMap(point =>
         Math.abs((point.x - facade.x) * dz - (point.z - facade.z) * dx) < .003
           ? [{ station: (point.x - facade.x) * dx + (point.z - facade.z) * dz, roof: point.roof }] : []);
@@ -362,42 +290,34 @@ function storeySlabJoins(form, { storey, depth }, slabPlates, separateColumns) {
         const roofLevel = floor * storey - lower + .14;
         const aligned = (from,to) => alignedSlabEdges(lowerRim, upperRim, from, to);
         const neighbors = placements.get(floor) ?? [];
-        let run = [], longest = [];
+        let previous;
         for (let bay = 0; bay < count; bay++) {
-          const center = count === 1 ? length / 2 : margin + bay * pitch;
-          const candidate = connectionAt(center);
-          if (!candidate) { run = []; continue; }
-          run.push({ ...candidate, bay });
-          if (run.length > longest.length) longest = run;
-        }
-        if (!longest.length && count > 1) {
-          const centered = connectionAt(length / 2);
-          if (centered) longest = [centered];
-        }
-        for (const [i, star] of longest.entries()) {
-          if (separateColumns) columns.push(star.mesh);
+          const star = connectionAt(offset + reserve + (bay + .5) * pitch);
+          if (!star) { previous = undefined; continue; }
+          if (separateDetails) columns.push(star.mesh);
           else {
             const offset = joins.positions.length / 3;
             joins.positions.push(...star.mesh.positions);
             for (const index of star.mesh.indices) joins.indices.push(offset + index);
           }
-          neighbors.push(star.stations);
-          const previous = longest[i - 1];
-          if (previous && (floor + side + star.bay * 2) % 3 === 0) {
-            appendStarShade(shades, facade, previous.mesh, star.mesh, { bottom, top, lowerRim, upperRim, diagonal,
-              aligned });
+          if (previous && (floor + side + bay * 2) % 3 === 0) {
+            const screen = separateDetails ? { positions: [], indices: [] } : shades;
+            appendStarShade(screen, facade, previous.mesh, star.mesh, { bottom, top, lowerRim, upperRim, diagonal, aligned });
+            if (separateDetails && screen.indices.length) screens.push(screen);
           }
+          neighbors.push(star.stations);
+          previous = star;
         }
-        if (longest.length) placements.set(floor, neighbors);
+        if (neighbors.length) placements.set(floor, neighbors);
 
         function connectionAt(center) {
           const a = stationAt(center, floor - 1), b = stationAt(center, floor);
           const from = Math.min(a - half * lowerArms[0], b - half * upperArms[0]);
           const to = Math.max(a + half * lowerArms[1], b + half * upperArms[1]);
-          if (!aligned(from,to) || (!cap || floor < toFloor) && (shape.roofAt(pointAt(from)) < roofLevel || shape.roofAt(pointAt(to)) < roofLevel
+          if (from < .15 || to > length - .15 || !aligned(from,to) || (!cap || floor < toFloor) && (shape.roofAt(pointAt(from)) < roofLevel || shape.roofAt(pointAt(to)) < roofLevel
             || breaks.some(point => point.station > from && point.station < to && point.roof < roofLevel))) return null;
           const stations = [pointAt(a), pointAt((a + b) / 2), pointAt(b)];
-          if (neighbors.some(join => stations.some((at, i) => Math.hypot(at.x - join[i].x, at.z - join[i].z) < 4.5))) return null;
+          if (neighbors.some(join => stations.some((at, i) => Math.hypot(at.x - join[i].x, at.z - join[i].z) < 2.05))) return null;
           const mesh = { positions: [], indices: [] };
           appendSlabJoin(mesh, { ...facade, ...stations[0], half, sweep: b - a, lowerArms, upperArms,
             lowerEdge: offset => lowerRim(a + offset), upperEdge: offset => upperRim(b + offset), bottom, top });
@@ -406,7 +326,7 @@ function storeySlabJoins(form, { storey, depth }, slabPlates, separateColumns) {
       }
     }
   }
-  return { joins, shades, columns };
+  return { joins, shades, columns, screens };
 }
 
 function alignedSlabEdges(lower, upper, from, to) {
@@ -516,13 +436,7 @@ function roundedOpening(x, y, width, height) {
 }
 
 function broadStarFacades(faces) {
-  const span = Math.max(4.5, (faces[0]?.length ?? 0) * .55);
-  const selected = [];
-  for (const face of faces) {
-    if (face.length < span) break;
-    if (selected.every(edge => (face.dx * edge.dx + face.dz * edge.dz) * face.orientation * edge.orientation < .9)) selected.push(face);
-  }
-  return selected;
+  return faces.filter(face => face.length >= 4.1);
 }
 
 function shellFacades(polygon, axis) {

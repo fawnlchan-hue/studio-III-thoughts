@@ -163,7 +163,7 @@ const massingFieldHints = {
   roofFlow: 'Increase the difference between the high and low parts of the roof.',
   roofTwist: 'Roll the roof side to side along the length of the parcel.',
   heightVariation: 'Vary roof height gradually along the parcel.',
-  residentialType: 'Choose a starting height and slab profile. Stacked row housing uses low-rise arched bays, and apartments make room for balconies.',
+  residentialType: 'Choose a starting height and slab profile. Stacked row housing uses low-rise glazed bays, and apartments make room for balconies.',
   residentialStorey: 'Set the vertical distance between successive slabs above the base or podium.',
   residentialSlabPattern: 'Stars repeat evenly on long façades. Selected bays have perforated shade, and terrace setbacks stay open.',
   residentialTerraceSide: 'Choose the side the upper floors step back from. North opens the terraces to the north.',
@@ -432,14 +432,11 @@ function bindFields(container, fields, callback, live = true) {
         const select = show[name].querySelector('select');
         const diagonal = select.querySelector('option[value="diagonal"]');
         diagonal.hidden = diagonal.disabled = values.residentialType !== 'midrise';
-        select.querySelector('option[value="single"]').textContent = rowHousing ? 'Aligned arches' : residentialSlabPatterns.single;
-        select.querySelector('option[value="staggered"]').textContent = rowHousing ? 'Staggered arches' : residentialSlabPatterns.staggered;
         const pattern = slabPatternFor(values.residentialType, values[name]);
         const hint = pattern === 'diagonal'
-          ? 'Diagonal stars lean along aligned slab edges. Perforated screens follow the lean in selected bays.'
+          ? 'Diagonal columns continue through each bay. Perforated screens follow the lean in selected bays.'
           : massingFieldHints[name];
-        show[name].querySelector('.field-hint').textContent = rowHousing
-          ? 'Choose centered arch crowns or stagger them across adjacent bays and floors.' : hint;
+        show[name].querySelector('.field-hint').textContent = hint;
         update(pattern);
       } else if (name.endsWith('SlabProjection')) update(values[name] ?? spec?.projection);
       else if (name.endsWith('SlabDepth')) update(values[name] ?? spec?.depth);
@@ -2220,10 +2217,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         for (const bed of terrace.beds) massing.append(svg('path', { d: massPath(bed), 'fill-rule': 'evenodd', fill: podiumPlants,
           stroke: terrace.roof ? '#aaa18e' : 'none', 'stroke-width': .25, 'data-cell': id,
           [terrace.roof ? 'data-rooftop-planting' : 'data-podium-planting']: terrace.roof ? id : '' }));
-        for (const bench of terrace.features ?? []) {
-          const seat = svg('path', { d: ringPath([parkFeatureRing(bench)]), fill: parkPalette.bench,
-            'data-cell': id, 'data-rooftop-seating': id });
-          seat.append(svg('title', {}, 'Roof terrace bench'));
+        for (const feature of terrace.features ?? []) {
+          const table = feature.kind === 'patioTable';
+          const seat = svg('path', { d: ringPath([parkFeatureRing(feature)]), fill: table ? parkPalette.table : parkPalette.bench,
+            'data-cell': id, 'data-rooftop-seating': id, 'data-terrace-furniture': feature.kind });
+          seat.append(svg('title', {}, table ? feature.shade ? 'Shaded patio table' : 'Patio table' : 'Terrace bench'));
           massing.append(seat);
         }
       }
@@ -3722,9 +3720,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     }
     if (includePosts && posts.length) yield [podiumPaving, podiumPostSurface(posts)];
     const standardGlass = glazing.filter(pane => !pane.program);
-    if (standardGlass.length) yield [podiumGlass, podiumGlazingSurface(standardGlass, designGround)];
-    yield* commercialPodiumSurfaces(glazing.filter(pane => pane.program), designGround);
-    for (const slab of podiums) if (slab.liftedFrontage) yield* commercialFacadeSurfaces(slab, designGround);
+    if (standardGlass.length) yield [podiumGlass, podiumGlazingSurface(standardGlass, designGround), 'detail'];
+    for (const entry of commercialPodiumSurfaces(glazing.filter(pane => pane.program), designGround)) yield [...entry, 'detail'];
+    for (const slab of podiums) if (slab.liftedFrontage) {
+      for (const entry of commercialFacadeSurfaces(slab, designGround)) yield [...entry, 'detail'];
+    }
     for (const walk of [passage, passage?.branch].filter(Boolean)) {
       const drape = (x, z) => designGround(x, z, walk.points[0].y) + podiumWalkLift - .075;
       yield [podiumWalk, trimWalk(walkwayMesh({ ...walk, drape, flare: 0 }, 'podium passage'))];
@@ -4581,12 +4581,18 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   function drawingSnapshot(spec) {
     const result = [];
+    const drawingPart = part => spec.componentLinework ? { part } : undefined;
     let trimWalk;
     function drawSlabs(platform, group) {
       const { podiums, plates } = parcelSlabs(platform);
-      for (const slab of podiums) solid(slab, group);
-      for (const bridge of platform.bridges ?? []) solid(bridge, group);
-      if (plates.length) {
+      for (const slab of podiums) solid(slab, group, slab.band ? 'slab' : 'mass');
+      for (const bridge of platform.bridges ?? []) solid(bridge, group, 'mass');
+      if (spec.componentLinework) {
+        for (const plate of plates) {
+          const { positions, indices } = slabPlateMesh([plate]);
+          addMesh(positions, indices, group, drawingPart('slab'));
+        }
+      } else if (plates.length) {
         const { positions, indices } = slabPlateMesh(plates);
         addMesh(positions, indices, group);
       }
@@ -4600,11 +4606,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         return;
       }
       if (platform.passage) trimWalk ??= trimPodiumWalks(spec.layers.network ? decks : [], spec.layers.network && !decks.length);
-      if (spec.columnLinework) for (const post of platform.posts) {
+      if (spec.componentLinework) for (const post of platform.posts) {
         const { positions, indices } = podiumPostSurface([post], true);
-        addMesh(positions, indices, group, { column: true });
+        addMesh(positions, indices, group, drawingPart('column'));
       }
-      for (const [, surface] of podiumSurfaces(platform, trimWalk, !spec.columnLinework)) addMesh(surface.positions, surface.indices, group);
+      for (const [, surface, part] of podiumSurfaces(platform, trimWalk, !spec.componentLinework)) {
+        addMesh(surface.positions, surface.indices, group, part && drawingPart(part));
+      }
     }
     const [x0, z0, width, depth] = frames.project;
     const inProject = points => spec.scope === 'site'
@@ -4634,12 +4642,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
       if (lines.length) result.push({ group, polylines: lines });
     }
-    function solid(item, group) {
+    function solid(item, group, part) {
       const geometry = organicGeometry(item);
       if (!geometry) return;
       const points = geometry.attributes.position.array;
       const positions = points.map((value, index) => value + [item.x, item.y, item.z][index % 3]);
-      addMesh(positions, geometry.index.array, group);
+      addMesh(positions, geometry.index.array, group, part && drawingPart(part));
       geometry.dispose();
     }
     const parks = spec.layers.study && !spec.physical ? [...displayedParks.values()] : [];
@@ -4694,15 +4702,17 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         }
         if (!spec.physical) for (const { positions, indices } of platform.amenity?.panels ?? []) addMesh(positions, indices, 'study');
         for (const item of forms) {
-          for (const { shape } of item.terraceBands ?? [{ shape: item }]) solid(shape, 'study');
-          if (item.roofSlab) solid(item.roofSlab, 'study');
+          for (const { shape } of item.terraceBands ?? [{ shape: item }]) solid(shape, 'study', 'mass');
+          if (item.roofSlab) solid(item.roofSlab, 'study', 'slab');
           if (!spec.physical) {
-            const { joins, shades, panes, columns } = storeySlabMesh(item, false, spec.columnLinework);
+            const { joins, shades, panes, columns, screens } = storeySlabMesh(item, false, spec.componentLinework);
             for (const surface of [joins, shades, panes]) {
-              if (surface?.indices.length) addMesh(surface.positions, surface.indices, 'study');
+              if (surface?.indices.length) addMesh(surface.positions, surface.indices, 'study', drawingPart('detail'));
             }
-            for (const column of columns ?? []) addMesh(column.positions, column.indices, 'study', { column: true });
-            for (const [, surface] of commercialFacadeSurfaces(item, designGround)) addMesh(surface.positions, surface.indices, 'study');
+            for (const column of columns ?? []) addMesh(column.positions, column.indices, 'study', drawingPart('column'));
+            for (const screen of screens ?? []) addMesh(screen.positions, screen.indices, 'study', drawingPart('screen'));
+            for (const [, surface] of commercialFacadeSurfaces(item, designGround))
+              addMesh(surface.positions, surface.indices, 'study', drawingPart('detail'));
           }
         }
       }
@@ -4727,7 +4737,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       for (const slab of item.footings) solid(slab, 'landmarks');
       if (!item.asset) {
         const polygon = item.polygon.map(point => ({...point,roof:item.height}));
-        solid({...item,polygon,holes:[]},'landmarks');
+        solid({...item,polygon,holes:[]},'landmarks','mass');
         continue;
       }
       const root = new THREE.Group();
@@ -4748,7 +4758,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           if(!weld.has(key)){weld.set(key,positions.length/3);positions.push(point.x,point.y,point.z);}
           indices.push(weld.get(key));
         }
-        addMesh(positions,indices,'landmarks', spec.columnLinework ? { name: mesh.name } : undefined);
+        addMesh(positions,indices,'landmarks', spec.componentLinework ? { name: mesh.name } : undefined);
       });
     }
     return result;
@@ -4768,7 +4778,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('studio-status').textContent = 'Preparing the current design…';
     const inks = {study:'#80517d',landmarks:'#ba7d51',parcels:'#ad8192',
       network:'#787db2',routes:'#63559e',terrain:'#b2afa2',context:'#aaa4a0'};
-    const meshes = drawingSnapshot({ scope, layers, columnLinework: true }).map(mesh => ({
+    const meshes = drawingSnapshot({ scope, layers, componentLinework: true }).map(mesh => ({
       ...mesh, label: ({study:'Study massing',landmarks:'Landmark models',
         parcels:'Colored cells',network:'Network decks',routes:'Study routes',terrain:'Terrain and river',context:'Existing buildings'})[mesh.group],
       color: inks[mesh.group],
@@ -4822,7 +4832,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (!studioFrame) {
         studioFrame = document.createElement('iframe');
         studioFrame.title = 'Mega Fawna Drawing Studio';
-        studioFrame.src = './drawing-studio/index.html?embedded=1&theme=white-blue&v=column-outlines';
+        studioFrame.src = './drawing-studio/index.html?embedded=1&theme=white-blue&v=component-linework';
         $('studio-stage').append(studioFrame);
         $('studio-status').textContent = 'Opening Drawing Studio…';
       } else syncStudio();
@@ -6157,7 +6167,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     podiumBridges: 'bridge building pieces gaps link connector', podiumAccess: 'connect paths underpass network',
     podiumTiers: 'levels floor layer single storey one story low rise podium',
     podiumStorey: 'storey story slab levels floor height elevation', podiumTerraceSide: 'wider deeper direction offset asymmetric terrace',
-    residentialType: 'apartment tower row housing low rise arches arched bays detached homes housing subtype',
+    residentialType: 'apartment tower row housing low rise glazed bays detached homes housing subtype',
     residentialStorey: 'slabs balcony horizontal floor height floor to floor stories levels residential',
     residentialSlabPattern: 'star stars sparkle diagonal staggered terrace two storey housing slabs',
     residentialTerraceSide: 'mid rise terraced building setback orientation north east south west stepped massing',
