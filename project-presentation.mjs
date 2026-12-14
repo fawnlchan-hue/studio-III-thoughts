@@ -252,13 +252,15 @@ export async function showProjectPresentation(dialog, getStudy, mountJourneys) {
   const pages = slides.map(({ title, className, text }, index) => {
     const page = document.createElement('article');
     page.className = 'project-slide' + (className ? ' ' + className : '');
-    page.setAttribute('aria-label', title);
+    const label = index === 0 && study.title ? study.title : title;
+    page.setAttribute('aria-label', label);
     page.innerHTML = text;
+    if (index === 0) page.querySelector('h2').textContent = label;
     for (const figure of page.querySelectorAll('[data-figure]')) figure.prepend(study[figure.dataset.figure]);
     for (const list of page.querySelectorAll('[data-legend]')) fillLegend(list, study[list.dataset.legend]);
     const caption = page.querySelector('[data-figure=journey] figcaption');
     if (caption) caption.textContent = study.journeyCaption;
-    jump.add(new Option(title, index));
+    jump.add(new Option(label, index));
     return page;
   });
   stage.replaceChildren(...pages);

@@ -37,7 +37,10 @@ import {
 
 const $ = id => document.getElementById(id);
 const map = $('map');
-const key = 'west-village-masterplan-1';
+const entry = new URLSearchParams(location.search);
+const publishedStudy = entry.get('study') === 'where-paths-wander'
+  ? { id: 'where-paths-wander', title: 'Where Paths Wander' } : null;
+const key = 'west-village-masterplan-1' + (publishedStudy ? ':' + publishedStudy.id : '');
 const removedParcels = new Set(['|PARCELS_GRP|Parcel_020|Parcel_Shape20', '|PARCELS_GRP|Parcel_140|Parcel_Shape140']);
 const defaultPathStyles = makeAppearance().paths;
 function yieldToBrowser() {
@@ -877,11 +880,14 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   const database = await loadDatabase().catch(() => null);
   let state = blankStudy(partition.parcelRevision);
   const backupKey = 'before-parcels:' + partition.parcelRevision;
-  let sessionBackup;
+  let sessionBackup, hasLocalStudy = false;
   if (database) {
     try {
       const saved = await withStudy(database, 'readonly', store => store.get('active'));
-      if (saved) state = readStudy(saved, cells, legacyCenters, partition);
+      if (saved) {
+        state = readStudy(saved, cells, legacyCenters, partition);
+        hasLocalStudy = true;
+      }
       let backedUp = partition.previousCells && await withStudy(database, 'readonly', store => store.getKey(backupKey)).catch(() => null);
       const hasParcelEdits = saved && (['fills', 'excluded', 'classifications', 'placed'].some(key => Object.keys(saved[key] ?? {}).length)
         || Object.keys(saved.grading?.parcels ?? {}).length || saved.merges?.length);
@@ -897,6 +903,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     } catch {
       $('status').textContent = 'Saved study could not be read.';
     }
+  }
+  if (publishedStudy) {
+    if (!hasLocalStudy) state = readStudy(await loadStudioData('studies/' + publishedStudy.id + '.json'), cells, legacyCenters, partition);
+    $('study-title').textContent = publishedStudy.title;
+    $('open-working-study').hidden = false;
+    document.title = publishedStudy.title + ' | Mega Fawna’s Studio III';
   }
 
   addResidentJourney();
@@ -3259,7 +3271,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       networks: figure('network', site, 'Three blue network tiers over the West Village parcel plan'),
       journey: figure('journey', journeyBounds, routeArea ? 'Older resident’s modeled route and the four community parcels' : 'Location of the four parcels in the older resident’s community walk'),
       journeyCaption: routeArea ? 'Current study route and parcel locations' : 'Parcel locations for the community walk',
-      programs, network,
+      programs, network, title: publishedStudy?.title,
     };
   }
 
@@ -4980,7 +4992,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           parcels:'Colored cells',network:'Network decks',routes:'Study routes',terrain:'Terrain and river',context:'Existing buildings'})[mesh.group],
           color: inks[mesh.group] };
       });
-      studioFrame.contentWindow.postMessage({type:'mega-fawna:design',scope,meshes}, location.origin, transfers);
+      studioFrame.contentWindow.postMessage({type:'mega-fawna:design',scope,meshes,study:publishedStudy?.id}, location.origin, transfers);
       studioSyncInFlight = true;
       lastStudioSync = revision;
     } catch (error) {
@@ -6366,12 +6378,17 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     download(new XMLSerializer().serializeToString(sheet), 'image/svg+xml', 'west-village-masterplan.svg');
   });
 
-  $('save').addEventListener('click', () => download(JSON.stringify(state), 'application/json', 'west-village-masterplan.json'));
+  $('save').addEventListener('click', () => download(JSON.stringify(state), 'application/json', (publishedStudy?.id ?? 'west-village-masterplan') + '.json'));
   $('save-previous-parcels').addEventListener('click', async () => {
     const previous = sessionBackup ?? await withStudy(database, 'readonly', store => store.get(backupKey)).catch(() => null);
     if (previous) download(JSON.stringify(previous), 'application/json', 'west-village-previous-parcel-study.json');
   });
-  $('open').addEventListener('click', () => $('open-file').click());
+  const studyMenu = $('open-study');
+  $('open').addEventListener('click', () => studyMenu.showModal());
+  $('open-study-file').addEventListener('click', () => {
+    studyMenu.close();
+    $('open-file').click();
+  });
   $('open-file').addEventListener('change', async event => {
     const file = event.target.files[0];
     event.target.value = '';
@@ -6637,14 +6654,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   await renderInBatches(prepareDesign());
   renderDesign();
   document.querySelector('[data-tool="' + (['parcels', 'rules', 'network', 'journeys', 'appearance', 'sun'].includes(restored.tool) ? restored.tool : 'parcels') + '"]').click();
-  const entry = new URLSearchParams(location.search);
   const drawingTabs = ['diagram', 'sheets', 'studio', 'diagram-sheet', 'physical'];
   drawingTab = drawingTabs.includes(entry.get('tab')) ? entry.get('tab')
     : drawingTabs.includes(restored.drawingTab) ? restored.drawingTab : 'studio';
   if (entry.get('view') !== 'plan') {
     if (entry.get('mode') === 'drawing' || (entry.get('view') !== '3d' && restored.mode === 'drawing')) document.querySelector('[data-mode="drawing"]').click();
     else if (entry.get('mode') === 'building' || restored.mode === 'building') document.querySelector('[data-mode="building"]').click();
-    else if (entry.get('view') === '3d' || restored.view === '3d') setView('3d');
+    else if (entry.get('view') === '3d' || restored.view === '3d' || publishedStudy && !restored.view) setView('3d');
   }
   for (const item of document.querySelectorAll('.plan-tools summary')) {
     const id = item.closest('.plan-tools').id + '/' + (item.closest('[id]')?.id ?? '') + '/' + item.textContent;

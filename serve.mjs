@@ -55,6 +55,7 @@ const files = {
   '/studio.css': 'studio.css',
   '/studio.js': 'studio.js',
   '/data/west-village.json': 'data/west-village.json',
+  '/data/studies/where-paths-wander.json': 'data/studies/where-paths-wander.json',
   '/vendor/three.module.js': 'vendor/three.module.js',
   '/vendor/three.core.js': 'vendor/three.core.js',
   '/vendor/OrbitControls.js': 'vendor/OrbitControls.js',

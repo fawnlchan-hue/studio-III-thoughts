@@ -180,13 +180,13 @@
         return;
       }
       if (event.data?.type !== 'mega-fawna:design') return;
-      const { meshes, scope } = event.data;
+      const { meshes, scope, study } = event.data;
       if (!Array.isArray(meshes) || !['project','site'].includes(scope)) return;
       if (busy) {
         window.parent.postMessage({ type: 'mega-fawna:drawing-error' }, location.origin);
         return;
       }
-      const id = 'mega-fawna:west-village:' + scope;
+      const id = 'mega-fawna:west-village:' + scope + (typeof study === 'string' && /^[a-z0-9-]{1,64}$/.test(study) ? ':' + study : '');
       const replacing = siteScope === scope && current === siteModel;
       setImportBusy(true);
       try {

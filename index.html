@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mega Fawna's Studio III | West Village</title>
-<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=presentation-finish"><link rel="stylesheet" href="./brand.css?v=white-blue">
+<link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=published-study"><link rel="stylesheet" href="./brand.css?v=white-blue">
 <link rel="stylesheet" href="./project-presentation.css?v=2">
 </head>
 <body>
@@ -18,8 +18,8 @@
 </header>
 <main>
   <div class="intro">
-    <div><p class="eyebrow">WEST VILLAGE / GROUND CONNECTIONS</p><h1>Network &amp; massing</h1></div>
-    <div class="files"><button id="open">Open study</button><input id="open-file" type="file" accept=".json" hidden><button id="save" class="primary">Save study</button>
+    <div><p class="eyebrow">WEST VILLAGE / GROUND CONNECTIONS</p><h1 id="study-title">Network &amp; massing</h1></div>
+    <div class="files"><button id="open" type="button" aria-haspopup="dialog" aria-controls="open-study">Open study</button><input id="open-file" type="file" accept=".json" hidden><button id="save" class="primary">Save study</button>
       <button id="save-previous-parcels" title="Download your study from before the parcel update" hidden>Previous parcel study</button></div>
   </div>
   <div class="mode-bar">
@@ -493,6 +493,18 @@
   </div>
   <footer><span>West Village · Maya-derived parcel geometry</span><span id="status" role="status">Loading study…</span></footer>
 </main>
+<dialog id="open-study" aria-labelledby="open-study-heading">
+  <h2 id="open-study-heading">Open study</h2>
+  <a class="published-study-option" href="?study=where-paths-wander">
+    <strong>Where Paths Wander</strong>
+    <span>Published West Village study</span>
+  </a>
+  <div class="files">
+    <button id="open-study-file" type="button">Open a study file</button>
+    <a id="open-working-study" href="./" hidden>My working study</a>
+    <form method="dialog"><button type="submit">Close</button></form>
+  </div>
+</dialog>
 <dialog id="project-presentation" aria-label="West Village project presentation">
   <header class="project-deck-controls">
     <h2>Project presentation</h2>
