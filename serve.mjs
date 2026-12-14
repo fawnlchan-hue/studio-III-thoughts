@@ -30,6 +30,8 @@ const files = {
   '/journey-presentation.mjs': 'journey-presentation.mjs',
   '/journey-render.mjs': 'journey-render.mjs',
   '/presentation-render.mjs': 'presentation-render.mjs',
+  '/project-presentation.mjs': 'project-presentation.mjs',
+  '/project-presentation.css': 'project-presentation.css',
   '/physical-model.mjs': 'physical-model.mjs',
   '/print-kit.mjs': 'print-kit.mjs',
   '/print-solids.mjs': 'print-solids.mjs',

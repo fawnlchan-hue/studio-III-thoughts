@@ -4,6 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mega Fawna's Studio III | West Village</title>
 <link rel="stylesheet" href="./model.css?v=white-blue"><link rel="stylesheet" href="./masterplan.css?v=presentation-finish"><link rel="stylesheet" href="./brand.css?v=white-blue">
+<link rel="stylesheet" href="./project-presentation.css?v=1">
 </head>
 <body>
 <header class="masthead">
@@ -12,6 +13,7 @@
     <button data-mode="development" aria-pressed="true">Masterplan</button>
     <button data-mode="building" aria-pressed="false">Building Design</button>
     <button data-mode="drawing" aria-pressed="false">Drawing</button>
+    <button id="open-project-presentation" type="button" aria-haspopup="dialog">Presentation</button>
   </nav>
 </header>
 <main>
@@ -491,13 +493,27 @@
   </div>
   <footer><span>West Village · Maya-derived parcel geometry</span><span id="status" role="status">Loading study…</span></footer>
 </main>
+<dialog id="project-presentation" aria-label="West Village project presentation">
+  <header class="project-deck-controls">
+    <h2>Project presentation</h2>
+    <label class="project-deck-jump"><span class="visually-hidden">Go to slide</span><select data-deck-jump></select></label>
+    <button type="button" data-deck-print>Print / Save PDF</button>
+    <form method="dialog"><button type="submit">Close</button></form>
+  </header>
+  <div data-deck-slides class="project-deck-slides" tabindex="-1"></div>
+  <footer class="project-deck-controls">
+    <button type="button" data-deck-previous>Previous</button>
+    <output data-deck-count aria-live="polite"></output>
+    <button type="button" data-deck-next>Next</button>
+  </footer>
+</dialog>
 <script>
   (function () {
     const revision = Date.now().toString(36);
     const fresh = path => path + '?studio=' + revision;
     const modules = [
       'amenities', 'appearance', 'building-obj', 'cell-massing', 'drawing-sheets', 'fauna', 'journey-presentation', 'journey-render', 'journeys', 'massing-smooth', 'model-view', 'network-decks',
-      'parcel-migration', 'park-landscape', 'parks', 'people', 'physical-model', 'plan-core', 'presentation-render', 'print-kit', 'print-solids', 'quick-render', 'region-obj', 'site-grading', 'solar-study', 'tectonics'
+      'parcel-migration', 'park-landscape', 'parks', 'people', 'physical-model', 'plan-core', 'presentation-render', 'print-kit', 'print-solids', 'project-presentation', 'quick-render', 'region-obj', 'site-grading', 'solar-study', 'tectonics'
     ];
     const imports = { three: './vendor/three.module.js' };
     for (const name of modules) {

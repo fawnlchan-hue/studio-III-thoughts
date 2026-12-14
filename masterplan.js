@@ -2481,7 +2481,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   const journeyMapLocked = () => journeysActive() && !drawingJourneyArea() && !drawingJourneyRoute();
   const shownJourneys = () => Object.entries(journeyRoutes).filter(([person, route]) => route && (state.journeys.compare || person === state.journeys.person));
 
-  function parcelJourneyStops(area) {
+  function parcelJourneyStops(area, updateEditor = true) {
     const minX = Math.min(...area.ring.map(p => p.x)), maxX = Math.max(...area.ring.map(p => p.x));
     const minZ = Math.min(...area.ring.map(p => p.z)), maxZ = Math.max(...area.ring.map(p => p.z));
     const inArea = p => inJourneyArea(p, area.ring);
@@ -2629,7 +2629,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
       return null;
     }
-    journeyParcels = parcels.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+    if (updateEditor) journeyParcels = parcels.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
     return locate;
   }
 
@@ -3174,6 +3174,61 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     clearPlan('presentation');
     map.append(presentationPlan());
     drawDiagramSheetArea();
+  }
+
+  function projectPresentationStudy() {
+    const bounds = (lots, margin) => {
+      const x = Math.min(...lots.map(cell => cell.box[0])) - margin;
+      const z = Math.min(...lots.map(cell => cell.box[1])) - margin;
+      const width = Math.max(...lots.map(cell => cell.box[2])) + margin - x;
+      const height = Math.max(...lots.map(cell => cell.box[3])) + margin - z;
+      return [x, z, width, height];
+    };
+    const site = bounds([...cells.values()], 22);
+    const coverWidth = site[3] * 1.13;
+    const coverCrop = [site[0] + (site[2] - coverWidth) * .55, site[1], coverWidth, site[3]];
+    const local = residentCells.length ? bounds(residentCells, 14) : site;
+    const residentArea = state.journeys.areas.find(area => area.id === residentJourneyArea);
+    const resident = residentArea && journeysInArea(walkingNetwork(), residentArea.ring,
+      { stops: residentArea.stops, paths: residentArea.paths, locate: parcelJourneyStops(residentArea, false), areaId: residentArea.id }).elder;
+    const routeArea = resident && residentArea;
+    const journeyBounds = routeArea ? bounds([...residentCells, ...resident.points.map(({ x, z }) => ({ box: [x, z, x, z] }))], 10) : local;
+    const programs = Object.values(planPrograms);
+    const network = Object.entries(planNetworkColors).map(([tier, [color]]) => ({
+      label: journeyPathLabels[tier], color: state.appearance.paths[tier].color === defaultPathStyles[tier].color ? color : state.appearance.paths[tier].color,
+    }));
+    function figure(kind, box, description) {
+      const drawing = svg('svg', { viewBox: box.join(' '), role: 'img', 'aria-label': description });
+      drawing.append(svg('rect', { x: box[0], y: box[1], width: box[2], height: box[3], fill: '#faf8f1' }));
+      appendPlanRiver(drawing);
+      appendPlanParcels(drawing, { programColors: kind !== 'journey' });
+      for (const lot of drawing.querySelectorAll('[data-plan-parcel-program]')) {
+        lot.setAttribute('fill', planPrograms[lot.dataset.planParcelProgram].fill);
+      }
+      patternDefinitions(drawing, svg, state.appearance);
+      const plan = appendPlanNetwork(drawing, true, true, true);
+      if (kind === 'journey') {
+        drawing.querySelector('[data-layer="guide"]').setAttribute('opacity', '.5');
+        for (const cell of residentCells) drawing.append(planPath(cellGraphics.get(cell.id), '#b0d1bc', '#448172', .75));
+        if (routeArea) drawing.append(areaCirculation(routeArea, [['elder', resident]], 'elder', null, plan.trace, id => cells.get(id)?.label));
+        for (const cell of residentCells) {
+          drawing.append(svg('text', { x: cell.center.x, y: cell.center.z, 'text-anchor': 'middle',
+            'font-family': 'Arial, sans-serif', 'font-size': box[2] * .036, 'font-weight': 700,
+            fill: '#244954', stroke: '#fff', 'stroke-width': box[2] * .007, 'paint-order': 'stroke' }, cell.label.replace('Parcel ', '')));
+        }
+      }
+      const img = new Image();
+      img.alt = description;
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(drawing));
+      return img;
+    }
+    return {
+      cover: figure('cover', coverCrop, 'Detail of the West Village parcel plan and network decks near the river'),
+      networks: figure('network', site, 'Three blue network tiers over the West Village parcel plan'),
+      journey: figure('journey', journeyBounds, routeArea ? 'Older resident’s modeled route and the four community parcels' : 'Location of the four parcels in the older resident’s community walk'),
+      journeyCaption: routeArea ? 'Current study route and parcel locations' : 'Parcel locations for the community walk',
+      programs, network,
+    };
   }
 
   function drawDiagramSheetArea() {
@@ -5738,6 +5793,19 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (journeysActive()) { updateJourneys(); if (activeJourneyArea()) frameJourneyArea(); else draw(); }
     else if (wasJourney) { setJourneySketch(null); setJourneyCircle(false); updateJourneyPresentation(); draw(); }
     setTracing(false);
+  });
+  $('open-project-presentation').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const { showProjectPresentation } = await import('./project-presentation.mjs');
+      await showProjectPresentation($('project-presentation'), projectPresentationStudy);
+    } catch (error) {
+      $('status').textContent = 'The project presentation could not load. Open it again to retry.';
+      console.error(error);
+    } finally {
+      button.disabled = false;
+    }
   });
   $('plan-view').addEventListener('click', () => {
     setView('plan');
