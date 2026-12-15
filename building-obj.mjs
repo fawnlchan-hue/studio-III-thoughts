@@ -1,5 +1,6 @@
 import { Box3, DoubleSide, Group, MeshStandardMaterial, SRGBColorSpace, Vector3 } from 'three';
 import { OBJLoader } from './vendor/OBJLoader.js';
+import { designArena } from './arena-design.mjs';
 
 export function buildingMaterialColors(value) {
   return Object.fromEntries(Object.entries(value ?? {}).filter(([name, rgb]) =>
@@ -88,4 +89,8 @@ export function parseBuildingObj(text, colors = {}) {
   source.add(model);
   return { source, width: size.x, depth: size.z, height: size.y, materialNames,
     needsMaterialColors: model.materialLibraries.length > 0 && [...materialNames].some(name => !Object.hasOwn(colors, name)) };
+}
+
+export function parsePlacedBuildingObj(text, colors) {
+  return designArena(parseBuildingObj(text, colors));
 }

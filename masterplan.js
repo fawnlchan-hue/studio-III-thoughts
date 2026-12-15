@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { buildingMaterialColors, parseBuildingObj, readMaterialColors } from './building-obj.mjs';
+import { buildingMaterialColors, parseBuildingObj, parsePlacedBuildingObj, readMaterialColors } from './building-obj.mjs';
 import { cameraFocalLength, createViewport, focalLengthRange, groups, terrainColor } from './model-view.mjs';
 import { smoothMassingGeometry } from './massing-smooth.mjs';
 import { addSkyAtriums, amenityProgramFor, blockFaces, buildCells, buildingPodium, footprintComponents, generateMassing, layeredPodium, projectedFootprint, pathOracle,
@@ -979,7 +979,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   const mergeTargets = new Map();
   let mergeOverlay;
   let spans = [];
-  const arena = arenaText ? parseBuildingObj(arenaText) : null;
+  const arena = arenaText ? parsePlacedBuildingObj(arenaText) : null;
   $('use-arena').disabled = !arena;
   const assets = new Map();
   const cellGraphics = new Map();
@@ -1091,7 +1091,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   function getAsset(kind) {
     const entry = state.assets[kind];
     if (!entry) return kind === 'arena' ? arena : null;
-    if (assets.get(kind)?.entry !== entry) assets.set(kind, { entry, parsed: parseBuildingObj(entry.text, entry.colors) });
+    if (assets.get(kind)?.entry !== entry) assets.set(kind, { entry, parsed: parsePlacedBuildingObj(entry.text, entry.colors) });
     return assets.get(kind).parsed;
   }
 
@@ -5747,7 +5747,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       if (read !== modelRead || mode !== 'building') return;
       const colors = readMaterialColors(mtls);
       const palette = file ? colors : { ...existing.colors, ...colors };
-      const parsed = parseBuildingObj(text, palette);
+      const parsed = parsePlacedBuildingObj(text, palette);
       const matched = Object.fromEntries([...parsed.materialNames].filter(name => Object.hasOwn(palette, name)).map(name => [name, palette[name]]));
       if (!file && ![...parsed.materialNames].some(name => Object.hasOwn(colors, name))) {
         throw new Error('Choose an MTL with colour definitions for this OBJ’s material names.');
