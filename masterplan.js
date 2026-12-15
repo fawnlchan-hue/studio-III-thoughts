@@ -5,7 +5,7 @@ import { smoothMassingGeometry } from './massing-smooth.mjs';
 import { addSkyAtriums, amenityProgramFor, blockFaces, buildCells, buildingPodium, footprintComponents, generateMassing, layeredPodium, projectedFootprint, pathOracle,
   mergeAcrossPath, mergeDefaults, parcelSlabs, splashParkParcel, consolidateParcels, civicPlazaParcel, preservesPodiumMassing } from './cell-massing.mjs';
 import { amenityFinishes, amenityMassColors } from './amenities.mjs';
-import { createSplashActivity } from './people.mjs';
+import { createSplashActivity, journeyFigure } from './people.mjs';
 import { makeAppearance, networkMaterials, pathRoles, terrainPaint, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
 import { addParkObjects, generatePark, landscapeGroups, parkDefaults, parkFeatureRing, parkLabels, parkPalette } from './parks.mjs';
 import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
@@ -4217,6 +4217,19 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         geometry.material = material;
         geometry.scale.set(...item.scaleVector);
         pivot.add(geometry);
+        if (item.asset.terracePeople && visible('people') && !exportModel) {
+          const visitors = new THREE.Group();
+          visitors.userData.terraceVisitors = true;
+          visitors.name = 'Tower V1 · Visitors on the garden terrace';
+          const [sx, sy, sz] = item.scaleVector;
+          for (const [x, y, z, angle] of item.asset.terracePeople) {
+            const person = journeyFigure('visitor');
+            person.position.set(x * sx, y * sy, z * sz);
+            person.rotation.y = angle;
+            visitors.add(person);
+          }
+          pivot.add(visitors);
+        }
       } else {
         const polygon = ovalFootprint(item.w, item.d).map(point => ({ ...point, roof: item.height }));
         addSoftMass({ x: 0, y: 0, z: 0, color: item.color, polygon, holes: [] }, pivot, style, program);

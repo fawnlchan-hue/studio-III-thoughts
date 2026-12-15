@@ -1,6 +1,7 @@
 import { Box3, DoubleSide, Group, MeshStandardMaterial, SRGBColorSpace, Vector3 } from 'three';
 import { OBJLoader } from './vendor/OBJLoader.js';
 import { designArena } from './arena-design.mjs';
+import { designTowerPodium } from './tower-design.mjs';
 
 export function buildingMaterialColors(value) {
   return Object.fromEntries(Object.entries(value ?? {}).filter(([name, rgb]) =>
@@ -92,5 +93,7 @@ export function parseBuildingObj(text, colors = {}) {
 }
 
 export function parsePlacedBuildingObj(text, colors) {
-  return designArena(parseBuildingObj(text, colors));
+  const asset = parseBuildingObj(text, colors);
+  designArena(asset);
+  return designTowerPodium(asset);
 }

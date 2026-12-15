@@ -26,6 +26,7 @@ const files = {
   '/solar-study.mjs': 'solar-study.mjs',
   '/mobility-lanes.mjs': 'mobility-lanes.mjs',
   '/tectonics.mjs': 'tectonics.mjs',
+  '/tower-design.mjs': 'tower-design.mjs',
   '/network-decks.mjs': 'network-decks.mjs',
   '/journeys.mjs': 'journeys.mjs',
   '/journey-presentation.mjs': 'journey-presentation.mjs',

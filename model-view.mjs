@@ -671,6 +671,9 @@ export function createViewport(stage, data, onSelect, {
         isolateCast && people?.group,
         ...(architecture?.presentation ? splashActivities.map(effect => effect.visitors) : []),
       ].filter(actor => actor?.visible);
+      if (isolateCast) scene.traverse(actor => {
+        if (actor.userData.terraceVisitors && actor.visible) hiddenActors.push(actor);
+      });
       const hiddenRiver = showRiver ? [...meshes.values()].filter(({ group, mesh }) => group === 'river' && !mesh.visible) : [];
       try {
         if (subject) scene.add(subject);
