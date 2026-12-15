@@ -2715,7 +2715,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   const journeyClock = seconds => Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
 
-  function showJourneyPose(delta = 0) {
+  function showJourneyPose(delta = 0, snapCamera = false) {
     if (!playback?.viewport) return;
     const { route, time, viewport, playing } = playback;
     const pose = journeyPose(route, time);
@@ -2726,15 +2726,21 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const plan = presentationNetwork(true, false);
     const overhead = plan.decksAbove(pose.x, pose.y, pose.z).sort((a, b) => a.y - b.y)[0];
     const ceiling = (x, y, z) => Math.min(...plan.decksAbove(x, y, z).map(deck => deck.y - state.appearance.paths[deck.tier].thickness));
-    const behind = journeyPointAtDistance(route, pose.distance - .95), ahead = journeyPointAtDistance(route, pose.distance + 1.25);
-    const bearing = Math.hypot(ahead.x - behind.x, ahead.z - behind.z) > .22
+    // Look across several metres of the route so short segments do not steer the camera.
+    const behind = journeyPointAtDistance(route, pose.distance - 3), ahead = journeyPointAtDistance(route, pose.distance + 3.5);
+    const bearing = Math.hypot(ahead.x - behind.x, ahead.z - behind.z) > .5
       ? Math.atan2(ahead.z - behind.z, ahead.x - behind.x) : pose.angle;
     const trail = 3.35;
-    const anchor = journeyPointAtDistance(route, pose.distance - trail);
-    const approach = Math.max(0, trail - pose.distance);
-    anchor.x -= Math.cos(bearing) * approach;
-    anchor.z -= Math.sin(bearing) * approach;
-    viewport.moveJourney({ ...pose, walking: playing && pose.walking }, anchor, bearing, ceiling, delta);
+    const anchor = { x: 0, y: 0, z: 0 };
+    for (const [offset, weight] of [[-1.5, .25], [0, .5], [1.5, .25]]) {
+      const distance = pose.distance - trail + offset;
+      const point = journeyPointAtDistance(route, distance);
+      const approach = Math.max(0, -distance);
+      anchor.x += (point.x - Math.cos(bearing) * approach) * weight;
+      anchor.y += point.y * weight;
+      anchor.z += (point.z - Math.sin(bearing) * approach) * weight;
+    }
+    viewport.moveJourney({ ...pose, walking: playing && pose.walking }, anchor, bearing, ceiling, { delta, ahead, snapCamera });
     updateJourneyMarker(pose, overhead);
     const label = $('journey-location');
     label.toggleAttribute('data-underpass', Boolean(overhead));
@@ -2748,14 +2754,17 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     $('journey-clock').textContent = clock;
   }
 
-  function setJourneyPlaying(playing) {
+  function setJourneyPlaying(playing, snapCamera = false) {
     if (!playback?.viewport) return;
     cancelAnimationFrame(playbackFrame);
     playback.playing = playing;
     playback.latest = 0;
-    if (playing && playback.time >= playback.route.duration) playback.time = 0;
+    if (playing && playback.time >= playback.route.duration) {
+      playback.time = 0;
+      snapCamera = true;
+    }
     $('journey-play').textContent = playing ? 'Pause' : playback.time >= playback.route.duration ? 'Replay' : 'Play';
-    showJourneyPose();
+    showJourneyPose(0, snapCamera);
     playbackFrame = playing ? requestAnimationFrame(stepJourneyPlayback) : 0;
   }
 
@@ -2764,11 +2773,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const delta = playback.latest ? Math.min(.14, (now - playback.latest) / 1000) : 0;
     playback.latest = now;
     playback.time = Math.min(playback.route.duration, playback.time + delta * Number($('journey-speed').value));
+    showJourneyPose(delta);
     if (playback.time >= playback.route.duration) setJourneyPlaying(false);
-    else {
-      showJourneyPose(delta);
-      playbackFrame = requestAnimationFrame(stepJourneyPlayback);
-    }
+    else playbackFrame = requestAnimationFrame(stepJourneyPlayback);
   }
 
   function updateJourneys() {
@@ -3496,13 +3503,13 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   $('journey-restart').addEventListener('click', () => {
     if (playback?.viewport) {
       playback.time = 0;
-      setJourneyPlaying(playback.playing);
+      setJourneyPlaying(playback.playing, true);
     }
   });
   $('journey-event-seek').addEventListener('change', event => {
     if (!playback?.viewport || !event.target.value) return;
     playback.time = Number(event.target.value);
-    setJourneyPlaying(false);
+    setJourneyPlaying(false, true);
     event.target.value = '';
   });
   $('journey-event').addEventListener('change', updateJourneyStops);
@@ -3553,7 +3560,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     if (playback?.viewport) {
       playback.time = Number(event.target.value);
       if (playback.route.duration - playback.time < 1e-6) playback.time = playback.route.duration;
-      setJourneyPlaying(false);
+      setJourneyPlaying(false, true);
     }
   });
   document.addEventListener('visibilitychange', () => { if (playback) playback.latest = 0; });

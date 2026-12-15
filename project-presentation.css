@@ -65,12 +65,13 @@
 .project-slide p { margin: 0; }
 .project-slide-columns {
   display: grid;
-  grid-template-columns: minmax(0, 1.46fr) minmax(0, 1fr);
-  gap: 3.5cqw;
+  grid-template-columns: minmax(0, 2.6fr) minmax(0, 1fr);
+  gap: 2.3cqw;
   flex: 1;
   min-height: 0;
 }
 .project-slide-copy { display: grid; align-content: center; gap: 1.28cqw; }
+.project-slide-copy strong { color: var(--accent-strong); }
 .project-slide figure {
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
@@ -107,8 +108,7 @@
 .project-slide [data-legend] span { display: inline-block; flex: 0 0 2.15cqw; height: .76cqw; border: 1px solid rgb(34 53 66 / .2); }
 .project-slide [data-legend=programs] { grid-template-columns: repeat(2, 1fr); }
 .project-network-slide .project-slide-columns { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; gap: 1.2cqw; }
-.project-network-slide .project-slide-copy { grid-template-columns: .9fr 1.55fr 1.35fr .85fr; align-items: start; font-size: 1.52cqw; }
-.project-network-slide [data-legend=programs] { grid-template-columns: 1fr; }
+.project-network-slide .project-slide-copy { grid-template-columns: 1fr .8fr 1.2fr; align-items: center; font-size: 1.46cqw; padding: .8cqw 1.2cqw; background: var(--slide-lavender); }
 .project-network-slide figure img,
 .project-slide figure[data-figure=journey] img { background: transparent; }
 .project-workflow {
@@ -119,8 +119,7 @@
 }
 .project-workflow dt { padding: .8cqw 0 .25cqw; border-top: 1px solid #d7d0f4; color: var(--accent-strong); font-size: 1.9cqw; font-weight: 700; }
 .project-workflow dd { margin: 0; padding: 0 0 .9cqw; font-size: 1.6cqw; }
-.project-parcel-stops p { display: grid; grid-template-columns: 4.8em 1fr; gap: .5em; }
-.project-parcel-stops strong { color: #326e68; }
+.project-parcel-stops p { display: grid; grid-template-columns: 4.1em 1fr; gap: .48em; }
 
 @media screen and (max-width: 690px) {
   #project-presentation { width: calc(100vw - 18px); }
@@ -146,7 +145,6 @@
   .project-cover-text > p:first-child { font-size: 15px; }
 }
 
-@page westVillageSlides { size: 13.333333in 7.5in; margin: 0; }
 @media print {
   body:has(#project-presentation[open]) { margin: 0; padding: 0; overflow: visible; }
   body:has(#project-presentation[open]) > :not(#project-presentation) { display: none !important; }
@@ -165,7 +163,6 @@
   #project-presentation :is(.project-deck-controls, #project-live-journeys, [data-deck-open-journeys]) { display: none !important; }
   #project-presentation .project-deck-slides[hidden] { display: block !important; }
   #project-presentation .project-slide {
-    page: westVillageSlides;
     height: 7.5in;
     break-inside: avoid;
     break-after: page;

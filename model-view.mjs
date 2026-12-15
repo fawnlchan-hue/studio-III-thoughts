@@ -178,6 +178,7 @@ export function createViewport(stage, data, onSelect, {
   let journey;
   const journeyCamera = new THREE.PerspectiveCamera(56, 1, .06, 1700);
   const cameraRay = new THREE.Raycaster(), cameraDirection = new THREE.Vector3(), cameraSubject = new THREE.Vector3();
+  const followEye = new THREE.Vector3(), desiredAim = new THREE.Vector3();
   const cameraObstacles = new Set(['context', 'residential', 'commercial', 'amenities', 'unassigned']);
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const available = () => !renderer.getContext().isContextLost();
@@ -393,13 +394,12 @@ export function createViewport(stage, data, onSelect, {
     resize();
   }
 
-  function moveJourney(pose, anchor, bearing, ceiling, delta = 0) {
+  function moveJourney(pose, anchor, bearing, ceiling, { delta, ahead, snapCamera }) {
     if (!journey) return;
     const { actor } = journey;
     const { x, y, z, angle, distance, walking } = pose;
     const blend = delta ? 1 - Math.exp(-10 * delta) : 1;
     const turn = (from, to) => from + blend * Math.atan2(Math.sin(to - from), Math.cos(to - from));
-    journey.bearing = turn(journey.bearing ?? bearing, bearing);
     actor.group.rotation.y = turn(actor.group.rotation.y, -angle);
     actor.group.position.set(x, y + .035, z);
     actor.step(distance, walking);
@@ -420,6 +420,12 @@ export function createViewport(stage, data, onSelect, {
       event.group.rotation.y = -angle;
       event.step?.(pose.eventTime);
     }
+    const snap = snapCamera || journey.bearing === undefined;
+    if (!snap && !delta) { repaint(); return; }
+    const damp = seconds => snap ? 1 : -Math.expm1(-delta / seconds);
+    const headingChange = bearing - (journey.bearing ?? bearing);
+    journey.bearing = snap ? bearing
+      : journey.bearing + Math.atan2(Math.sin(headingChange), Math.cos(headingChange)) * damp(.5);
     const dx = Math.cos(journey.bearing), dz = Math.sin(journey.bearing);
     const roof = ceiling(x, y, z);
     const side = roof < y + 3 ? (event ? 1 : .2) : (event ? 3.6 : .52);
@@ -430,19 +436,38 @@ export function createViewport(stage, data, onSelect, {
       eyeX = x + cx * front - cz * 2.35;
       eyeZ = z + cz * front + cx * 2.35;
     }
-    const height = Math.min(anchor.y + (event ? 2.7 : 2.23), roof - .17, ceiling(eyeX, anchor.y, eyeZ) - .17);
-    journeyCamera.position.set(eyeX, Math.max(anchor.y + .44, height), eyeZ);
-    cameraSubject.set(x, Math.max(y + .50, Math.min(y + .98, roof - .26)), z);
-    cameraDirection.subVectors(journeyCamera.position, cameraSubject);
+    // Lower the camera on approach to a deck, before its edge can force a sudden drop.
+    const aheadRoof = ceiling(ahead.x, ahead.y, ahead.z);
+    const focusReach = pose.water ? Math.min(.8, pose.water.reach * .22) : .2;
+    const focusX = pose.water ? Math.cos(angle) : dx, focusZ = pose.water ? Math.sin(angle) : dz;
+    desiredAim.set(x + focusX * focusReach, Math.max(y + .60, Math.min(y + .91, roof - .24)), z + focusZ * focusReach);
+    cameraSubject.lerp(desiredAim, damp(.13));
+    // Orbit the subject through reversals. Blending eye positions directly can swing through the character.
+    const wantedYaw = Math.atan2(eyeZ - z, eyeX - x);
+    const yawChange = wantedYaw - (journey.yaw ?? wantedYaw);
+    const yawLimit = delta * 1.15;
+    journey.yaw = snap ? wantedYaw : journey.yaw + THREE.MathUtils.clamp(
+      Math.atan2(Math.sin(yawChange), Math.cos(yawChange)) * damp(.5), -yawLimit, yawLimit);
+    const wantedRadius = Math.max(3.2, Math.hypot(eyeX - x, eyeZ - z));
+    journey.radius = snap ? wantedRadius : THREE.MathUtils.lerp(journey.radius, wantedRadius, damp(.38));
+    followEye.x = cameraSubject.x + Math.cos(journey.yaw) * journey.radius;
+    followEye.z = cameraSubject.z + Math.sin(journey.yaw) * journey.radius;
+    const height = Math.min(anchor.y + (event ? 2.7 : 2.23), roof - .23, aheadRoof - .23,
+      ceiling(followEye.x, anchor.y, followEye.z) - .23);
+    followEye.y = THREE.MathUtils.lerp(followEye.y, Math.max(anchor.y + .44, height), damp(.32));
+    followEye.y = Math.min(followEye.y, ceiling(followEye.x, anchor.y, followEye.z) - .17);
+    cameraDirection.subVectors(followEye, cameraSubject);
     const range = cameraDirection.length();
     cameraRay.set(cameraSubject, cameraDirection.multiplyScalar(1 / Math.max(.001, range)));
     cameraRay.near = .24;
     cameraRay.far = range;
     const candidates = journey.obstacles.filter(({ bounds }) => bounds.distanceToPoint(cameraSubject) < range && cameraRay.ray.intersectsBox(bounds));
     const wall = cameraRay.intersectObjects(candidates.map(({ mesh }) => mesh), false)[0];
-    if (wall && wall.distance > .65) journeyCamera.position.copy(cameraSubject).addScaledVector(cameraDirection, wall.distance - .19);
-    const focusReach = pose.water ? Math.min(1.8, pose.water.reach * .35) : .4;
-    journeyCamera.lookAt(x + Math.cos(angle) * focusReach, Math.max(y + .60, Math.min(y + .91, roof - .24)), z + Math.sin(angle) * focusReach);
+    const clear = wall && wall.distance > .65 ? (wall.distance - .19) / range : 1;
+    // Recover gradually once the obstruction clears so short openings do not pop the camera out.
+    journey.clearance = snap ? clear : Math.min(clear, THREE.MathUtils.lerp(journey.clearance, 1, damp(.65)));
+    journeyCamera.position.lerpVectors(cameraSubject, followEye, journey.clearance);
+    journeyCamera.lookAt(cameraSubject);
     repaint();
   }
 

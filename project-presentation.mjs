@@ -82,9 +82,9 @@ const slides = [
     <div class="project-slide-columns">
     ${exhibit('masterplan-app', 'Masterplan showing the plan, network and parcel design controls', 'Masterplan workspace')}
     <dl class="project-workflow">
-      <dt>Masterplan</dt><dd>Set site-wide rules and refine individual parcels. Trace networks, compare connections and walk the routes with animated characters.</dd>
-      <dt>Building Design</dt><dd>Place an imported model on its parcel or across a site. Study its footprint, entry and relationship to paths and podiums.</dd>
-      <dt>Drawing</dt><dd>Take the same geometry into scaled drawings, saved camera renders and physical model exports.</dd>
+      <dt>Masterplan</dt><dd>Shape parcels and test routes</dd>
+      <dt>Building Design</dt><dd>Place and study building models</dd>
+      <dt>Drawing</dt><dd>Make drawings, renders and models</dd>
     </dl>
     </div>` },
   { title: 'The West Village 3D model', text: `
@@ -96,8 +96,7 @@ const slides = [
       <figure data-figure="networks"><figcaption>Network decks and parcel programs in the current study</figcaption></figure>
       <div class="project-slide-copy">
         <ul data-legend="network" aria-label="Network hierarchy"></ul>
-        <p>High convergence gathers movement along the main routes. Moderate convergence distributes it across the site. Low convergence supports quieter local trips.</p>
-        <p>Ramps, stairs and bridges connect routes at different elevations. Dashed lines mark sections that pass beneath another deck.</p>
+        <p>Dashed lines show paths beneath another deck.</p>
         <ul data-legend="programs" aria-label="Parcel programs"></ul>
       </div>
     </div>` },
@@ -106,9 +105,9 @@ const slides = [
     <div class="project-slide-columns">
       <figure>${massingDevelopment}<figcaption>Massing development diagram</figcaption></figure>
       <div class="project-slide-copy">
-        <p>Parcel shape guides the footprint and the passages through it. Parcel 001 establishes how a layered podium raises the existing volume on stepped slabs.</p>
-        <p>Parcels 131, 132 and 134 called for fuller massing. Reviews of 057, 137 and 138 called for continuous, closed slabs. Parcel 131 shows where columns can support an overhang.</p>
-        <p>Open terraces use planting sized to the deck, with seating, tables and shade. Parcel 124 is the terrace study.</p>
+        <p><strong>001</strong> lifts the established massing</p>
+        <p><strong>131</strong> shows columns below the overhang</p>
+        <p><strong>124</strong> puts seating and shade on the terrace</p>
       </div>
     </div>` },
   { title: 'Atriums inside the massing', text: `
@@ -116,9 +115,9 @@ const slides = [
     <div class="project-slide-columns">
       <figure>${atriumSection}<figcaption>Concept section based on the supplied atrium reference</figcaption></figure>
       <div class="project-slide-copy">
-        <p>The same podium logic moves up into the building. Columns and a core support the upper volume above a continuous amenity deck.</p>
-        <p>Open-air decks hold landscaping and recreation. Clear glazing encloses pools, spas and gyms while keeping their interiors visible.</p>
-        <p>The original roof height stays in place. Eligible buildings can have their atrium at different floor levels.</p>
+        <p><strong>Open air</strong> Garden and recreation</p>
+        <p><strong>Glazed</strong> Pool, spa or gym</p>
+        <p>Columns and a core carry the upper floors.</p>
       </div>
     </div>` },
   { title: 'Podiums and atriums in the model', text: `
@@ -132,9 +131,9 @@ const slides = [
     <div class="project-slide-columns">
       ${exhibit('journeys-app', 'Older resident tracked on the route map and followed by the 3D playback camera', 'Journeys workspace with a mapped route and 3D playback')}
       <div class="project-slide-copy">
-        <p><strong>Family outing</strong> follows quieter paths, doubles back for a dropped toy and stops at a playground.</p>
-        <p><strong>Older resident</strong> links a reading bench, a pond and the community centre.</p>
-        <p><strong>Solo visitor</strong> asks for directions, browses beneath a podium and reaches the river.</p>
+        <p><strong>Family outing</strong> A stop at the playground</p>
+        <p><strong>Older resident</strong> A familiar community walk</p>
+        <p><strong>Solo visitor</strong> Shops beneath a podium</p>
         <button type="button" class="primary" data-deck-open-journeys>Open live Journeys</button>
       </div>
     </div>` },
@@ -143,9 +142,9 @@ const slides = [
     <div class="project-slide-columns">
       <figure data-figure="journey"><figcaption></figcaption></figure>
       <div class="project-slide-copy project-parcel-stops">
-        <p><strong>063</strong><span>Read the newspaper on a bench in a landscaped setting.</span></p>
-        <p><strong>058</strong><span>Pause at the naturalistic pond to feed the ducks.</span></p>
-        <p><strong>056–057</strong><span>Follow the public approach to the community centre for older residents.</span></p>
+        <p><strong>063</strong><span>Read the newspaper</span></p>
+        <p><strong>058</strong><span>Feed ducks at the pond</span></p>
+        <p><strong>056–057</strong><span>Approach the community centre</span></p>
       </div>
     </div>` },
   { title: 'Lineweight conveys light and depth', text: `
@@ -153,9 +152,9 @@ const slides = [
     <div class="project-slide-columns">
       ${exhibit('drawing-app', 'Drawing Studio showing a sheet preview and its view and paper controls', 'Drawing Studio sheet preview')}
       <div class="project-slide-copy">
-        <p>In the front elevation precedent, light comes from the right. The lit roof edge is thin. The underside and the shadow-side silhouette carry more weight.</p>
-        <p>Give overlapping buildings their own visible perimeter. Keep mass outlines finer than the overall silhouette, with faint windows and lighter buildings in the distance.</p>
-        <p>At 1:1000, keep slabs rectangular in elevation. Draw columns and screens as thin, connected profiles. Use up to four continuous lines for a column.</p>
+        <p><strong>Silhouette</strong> Strongest in shadow</p>
+        <p><strong>Interior</strong> Thin, connected linework</p>
+        <p><strong>Distance</strong> Lighter tones</p>
       </div>
     </div>` },
   { title: 'Design drawings · Plan and front elevation', text: `
@@ -181,9 +180,9 @@ const slides = [
     <div class="project-slide-columns">
       <figure>${fabrication}<figcaption>Fabrication diagram</figcaption></figure>
       <div class="project-slide-copy">
-        <p><strong>Drawing Studio</strong> uses the program palette and actual building silhouettes. Select a crop, set the scale and divide the plan across sheets.</p>
-        <p><strong>Saved views</strong> bring Masterplan cameras into Drawing Studio for colour or white-model presentation renders. Export a selected area as OBJ.</p>
-        <p><strong>Physical model</strong> uses numbered relief layers with smooth contour cuts for 76.2 × 58 cm stock. At 1:1000, print selected massings with fewer columns, 2 mm across, and omit parcel bases.</p>
+        <p><strong>Sheets</strong> Select a crop and scale</p>
+        <p><strong>Renders</strong> Model colour or white model</p>
+        <p><strong>Fabrication</strong> Numbered terrain layers and separate massings</p>
       </div>
     </div>` },
 ];
@@ -211,6 +210,10 @@ export async function showProjectPresentation(dialog, getStudy, mountJourneys) {
   const loading = Object.assign(document.createElement('p'), { className: 'project-deck-message', textContent: 'Preparing the presentation…' });
   stage.replaceChildren(loading);
   dialog.showModal();
+  const printPaper = document.createElement('style');
+  printPaper.media = 'print';
+  printPaper.textContent = '@page { size: 13.333333in 7.5in; margin: 0; }';
+  document.head.append(printPaper);
   const listeners = new AbortController();
   const signal = listeners.signal;
   let unmountJourneys;
@@ -233,6 +236,7 @@ export async function showProjectPresentation(dialog, getStudy, mountJourneys) {
   activeCleanup = () => {
     if (unmountJourneys) showJourneys(false);
     listeners.abort();
+    printPaper.remove();
     stage.replaceChildren();
   };
   dialog.addEventListener('close', activeCleanup, { once: true, signal });
