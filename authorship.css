@@ -1,0 +1,120 @@
+.authorship-header .back-link {
+  color: var(--accent-strong);
+  font-weight: 650;
+  text-underline-offset: .2em;
+}
+.authorship-header .back-link:hover {
+  text-decoration: underline;
+}
+.authorship-log {
+  width: min(100%, 920px);
+  margin: 0 auto;
+  padding: clamp(28px, 6vw, 64px) clamp(18px, 4vw, 38px) 64px;
+  line-height: 1.63;
+}
+.authorship-log h1,
+.authorship-log h2,
+.authorship-log h3 {
+  line-height: 1.18;
+}
+.authorship-log h1 {
+  max-width: 19ch;
+  margin: 0 0 1.2rem;
+  font-family: "Trebuchet MS", system-ui, sans-serif;
+  font-size: clamp(2.15rem, 5.3vw, 3.65rem);
+  letter-spacing: -.045em;
+}
+.authorship-log h2 {
+  margin: 0 0 .8rem;
+  font-size: clamp(1.55rem, 3vw, 2.1rem);
+  letter-spacing: -.025em;
+}
+.authorship-log h3 {
+  margin: 1.55rem 0 .65rem;
+  font-size: 1.18rem;
+}
+.authorship-log a {
+  color: var(--accent-strong);
+  text-underline-offset: .16em;
+}
+.authorship-log p {
+  max-width: 79ch;
+  margin: .7rem 0 1rem;
+}
+.log-intro > p:first-of-type {
+  color: var(--accent-strong);
+}
+.log-contents {
+  margin: 1.75rem 0;
+  padding: 1.2rem clamp(14px, 3vw, 22px);
+  border: 1px solid #dcd8eb;
+  border-radius: 10px;
+  background: #f5f2fb;
+}
+.log-contents h2 {
+  margin-bottom: .45rem;
+  font-size: 1rem;
+}
+.log-contents ul {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 1.5rem;
+  row-gap: .22rem;
+  margin: 0;
+  padding: 0 0 0 1.12rem;
+}
+.authorship-log section {
+  padding-top: 1.5rem;
+  margin-top: 1.7rem;
+  border-top: 1px solid var(--line);
+  scroll-margin-top: 1rem;
+}
+.log-table {
+  margin: 1.1rem 0;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.log-table table {
+  width: 100%;
+  min-width: 390px;
+  border-collapse: collapse;
+  line-height: 1.48;
+}
+.log-table th,
+.log-table td {
+  padding: .65rem .78rem;
+  text-align: left;
+  vertical-align: top;
+}
+.log-table th {
+  background: var(--accent-tint);
+}
+.log-table td {
+  border-top: 1px solid var(--line);
+}
+.authorship-log code {
+  overflow-wrap: anywhere;
+}
+.authorship-log figure {
+  margin: 1.25rem 0 1.75rem;
+}
+.authorship-log figcaption {
+  margin: 0 0 .5rem;
+  color: var(--muted);
+  font-size: .92rem;
+}
+.authorship-log figure a {
+  display: block;
+}
+.authorship-log img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+@media (max-width: 600px) {
+  .authorship-header .back-link { padding: 4px 0 6px; }
+  .log-contents ul { grid-template-columns: 1fr; }
+}

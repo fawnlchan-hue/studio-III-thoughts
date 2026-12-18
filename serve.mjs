@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 const files = {
   '/': 'index.html',
   '/index.html': 'index.html',
+  '/authorship.html': 'authorship.html',
+  '/authorship.css': 'authorship.css',
   '/model.html': 'model.html',
   '/masterplan.html': 'masterplan.html',
   '/masterplan.css': 'masterplan.css',
@@ -67,7 +69,7 @@ const files = {
 };
 const types = {
   html: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', json: 'application/json',
-  obj: 'text/plain', txt: 'text/plain', svg: 'image/svg+xml', png: 'image/png', webp: 'image/webp', ico: 'image/x-icon', webmanifest: 'application/manifest+json',
+  obj: 'text/plain', txt: 'text/plain', svg: 'image/svg+xml', png: 'image/png', webp: 'image/webp', jpg: 'image/jpeg', ico: 'image/x-icon', webmanifest: 'application/manifest+json',
   wasm: 'application/wasm',
   webm: 'video/webm',
 };
@@ -77,7 +79,8 @@ const server = createServer(async (request, response) => {
   const drawingFile = /^\/drawing-studio\/(?:[\w.-]+\/)*[\w.-]+$/.test(pathname)
     && pathname.slice(1).split('/').every(part => part !== '.' && part !== '..') ? pathname.slice(1) : false;
   const presentationFile = /^\/data\/presentation\/[a-z0-9-]+\.webp$/.test(pathname) && pathname.slice(1);
-  const file = Object.hasOwn(files, pathname) ? files[pathname] : drawingFile || presentationFile;
+  const authorshipImage = /^\/data\/authorship\/[a-z0-9-]+\.jpg$/.test(pathname) && pathname.slice(1);
+  const file = Object.hasOwn(files, pathname) ? files[pathname] : drawingFile || presentationFile || authorshipImage;
   if (!file) {
     response.writeHead(404).end();
     return;

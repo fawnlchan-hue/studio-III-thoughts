@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Studio III Development and Authorship Log | Where Paths Wander</title>
+<link rel="stylesheet" href="./model.css">
+<link rel="stylesheet" href="./brand.css">
+<link rel="stylesheet" href="./authorship.css">
+</head>
+<body>
+<header class="masthead authorship-header">
+  <div class="wordmark"><span class="monogram fauna-mark" aria-hidden="true">MF</span><div>Mega Fawna’s Studio III</div></div>
+  <a class="back-link" href="./?study=where-paths-wander">Back to Where Paths Wander</a>
+</header>
+<main class="authorship-log">
+  <header class="log-intro">
+    <h1>Studio III Development and Authorship Log</h1>
+    <p><strong>Mega Fawna’s Studio III · ARCH 606 · West Village</strong></p>
+<p>Development from 2 to 7 December 2026, Edmonton local time. Record prepared 8 December 2026.</p>
+<p>The Studio III designer authored the architectural direction and supplied the West Village model, Phase 2 graphic references, and Phase 3 sketches. OpenAI Codex translated this material and the designer’s revisions into an editable browser app for studying massing, circulation, site presentation, and physical models. <a href="https://fawnlchan-hue.github.io/studio-III-thoughts/?view=plan">Open Studio III</a></p>
+  </header>
+  <nav class="log-contents" aria-label="Contents">
+    <h2>Contents</h2>
+    <ul><li><a href="#design-authorship-and-ai-assistance">Design authorship and AI assistance</a></li>
+<li><a href="#development-timeline">Development timeline</a></li>
+<li><a href="#ground-and-landmark-design">Ground and landmark design</a></li>
+<li><a href="#residential-podiums-and-slab-development">Residential podiums and slab development</a></li>
+<li><a href="#journeys-and-cinematic-moments">Journeys and cinematic moments</a></li>
+<li><a href="#commercial-massing">Commercial massing</a></li>
+<li><a href="#reference-register">Reference register</a></li></ul>
+  </nav>
+  <article aria-label="Development and authorship record">
+    <section id="design-authorship-and-ai-assistance" aria-labelledby="design-authorship-and-ai-assistance-title"><h2 id="design-authorship-and-ai-assistance-title">Design authorship and AI assistance</h2>
+<p><strong>The Studio III designer</strong> set the architectural brief, selected visual precedents, drew and annotated design studies, named programs and user groups, and reviewed the results. That review set the shape of the landscape, the casino’s parcel assignments and routes, the star-shaped slab language, and the content and composition of the Journey pages.</p>
+<p><strong>Codex</strong> wrote and revised app code, converted source geometry for the browser, translated design decisions into geometric rules and controls, staged views, and tested settings, exports, and releases. Implementation choices included placement heuristics, preset dimensions, camera positions, and software defaults where the brief left them open. Git identifies Codex as the commit author for the history covered here.</p>
+<p>Quick Render uses the current 3D model, camera, scene lighting, and browser-based image processing. Generate massing samples editable settings for the selected parcel. Journey studies use coded route preferences and staged scenes derived from the designer’s scenarios.</p>
+</section>
+<section id="development-timeline" aria-labelledby="development-timeline-title"><h2 id="development-timeline-title">Development timeline</h2>
+<div class="log-table" tabindex="0" role="region" aria-label="Development timeline table"><table><thead><tr><th scope="col">Date</th><th scope="col">Development</th></tr></thead><tbody><tr><td><strong>2 Dec</strong></td><td>The supplied Maya and OBJ model became an adjustable browser site. Codex added path-bounded parcels, program rules, layered networks, major building placement, and drawing tools. The Phase 2 diagrams informed the palette.</td></tr>
+<tr><td><strong>3 Dec</strong></td><td>Grading, parks, and podiums began to meet the imported walkway levels. Residential massing types and glazed apartment façades became editable.</td></tr>
+<tr><td><strong>4–6 Dec</strong></td><td>Codex added minimum massing dimensions, a shared faceted roof across each parcel, courtyard controls, and a Calgary sun study. The supplied terrain, river, and building context were updated on 6 Dec.</td></tr>
+<tr><td><strong>7 Dec</strong></td><td>The designer requested illustrated screenshots and one-click parcel variations. Codex implemented Quick Render and Generate massing, moved the generator near the top of the operation settings, and preserved warm direct light when rendering with the sun study. The landscape, residential, casino, Journey, physical model, and commercial features were revised throughout the day.</td></tr></tbody></table></div>
+<p><a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/1ef3857">First model</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/19ea7ed">Drawing and building tools</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/8891208">Network grades</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/30ac064">Sun study</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/e75da8e">Site import</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/47e1eba">Quick Render and generator</a></p>
+</section>
+<section id="ground-and-landmark-design" aria-labelledby="ground-and-landmark-design-title"><h2 id="ground-and-landmark-design-title">Ground and landmark design</h2>
+<h3>Terraced and connected greenspaces</h3>
+<p><strong>Designer’s direction.</strong> Use manicured planting, organic concrete framing, terraced paths and stairs, and small places for seating and tables. Let adjacent green parcels form a larger space while keeping their main pedestrian routes usable.</p>
+<p><strong>AI implementation.</strong> Codex grouped adjacent green plots, shaped planting and paving with the parcel and path geometry, and fitted paths, edges, steps, and planting areas to the ground. <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/6ed8516">Joined greenspaces revision</a></p>
+<h3>Casino and cultural centre</h3>
+<p><strong>Designer’s direction.</strong> Put the larger mass on parcels 97 and 98, with the network passing through it, and the smaller mass on 99 and 100. Extend the envelopes into one another to form a bridge, with an upper landing at the smaller roof and a lower passage into its interior.</p>
+<p><strong>AI implementation.</strong> Codex built the two-volume study against the parcel geometry and developed a shared shell, rooftop connection, and lower public approach from the annotated study. <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/63747f1">Two-level casino study</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/9d15cab">Sculpted envelope revision</a></p>
+<figure><figcaption><strong>R01 · Casino bridge and envelope.</strong> Designer-supplied annotated massing study. The original composite also identifies Coal Drops Yard by Heatherwick Studio as a precedent.</figcaption><a href="./data/authorship/casino-detail.jpg"><img src="./data/authorship/casino-detail.jpg" loading="lazy" width="1487" height="672" alt="Casino envelope and bridge sketch"></a></figure>
+</section>
+<section id="residential-podiums-and-slab-development" aria-labelledby="residential-podiums-and-slab-development-title"><h2 id="residential-podiums-and-slab-development-title">Residential podiums and slab development</h2>
+<h3>Ground storey and exterior shell</h3>
+<p><strong>Designer’s direction.</strong> The first sketch set an adjustable ground-storey height, tall tapered ground supports, and a five-part slab connection. Later reviews called for enclosed massing at grade, soft-blue glazing on several levels, a mix of solid and glazed volumes, and smooth curves at the connections. The aligned-column sketch placed the four-point star on the slab edge so the podium reads as an external shell around the occupied mass.</p>
+<p><strong>AI implementation.</strong> Codex built recessed ground rooms and glazed bays, modeled the flared joints, and reused column positions across podium levels wherever the supporting decks could carry them. It moved the upper connections toward the slab edge and checks that podium projections have support. <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/47eee3b">Five-part study</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/ec9f7d4">Smoother joins and glazing</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/11d55d6">Slab-edge supports</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/cca48a7">Podium support and slab checks</a></p>
+<figure><figcaption><strong>R02 · Five-part slab drawing.</strong> Top and bottom slabs frame three tapered transition bands. Taller supports are drawn at the base.</figcaption><a href="./data/authorship/podium-sketch.jpg"><img src="./data/authorship/podium-sketch.jpg" loading="lazy" width="1800" height="1105" alt="Five-part slab connection drawing"></a></figure>
+<figure><figcaption><strong>R03 · Continuous podium supports.</strong> The notebook drawing aligns columns and shows the four-point flare around the slab junction.</figcaption><a href="./data/authorship/aligned-stars.jpg"><img src="./data/authorship/aligned-stars.jpg" loading="lazy" width="1800" height="1000" alt="Aligned podium supports and star joints"></a></figure>
+<h3>Floor patterns balconies and terraces</h3>
+<p><strong>Designer’s direction.</strong> Add meaningful balcony space for residential mid-rise and high-rise buildings. Make slab depth, overhang, and side bias adjustable. Fit continuous slabs to viable roof tapers and omit small fragments. Align high-level massing extensions to floors and cap them above and below. The later sketch adds a two-floor staggered star and a diagonal star across a terraced mid-rise.</p>
+<p><strong>AI implementation.</strong> Codex added directional setbacks, planted or paved roof terraces, star and arched row-housing options, and settings for slab depth and projection. The generator suppresses connections across wide setbacks and spaces motifs on usable façades. The lifted podium option raises the established building form on a footprint-following base. <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/7367712">Extensions and balcony massing</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/9b85a50">Slab options</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/1aff35a">Directional terraces</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/c41211b">Row housing and lifted podiums</a></p>
+<figure><figcaption><strong>R04 · Alternate slab patterns.</strong> The elongated staggered option sits at left. The diagonal mid-rise option follows receding floors at right.</figcaption><a href="./data/authorship/alternate-stars.jpg"><img src="./data/authorship/alternate-stars.jpg" loading="lazy" width="1800" height="1004" alt="Staggered and diagonal star variations"></a></figure>
+<h3>Physical model export</h3>
+<p>The designer requested a crop and a way to read the resulting dimensions at several scales. Codex added model cropping, dimensions at site and physical scales, and scaled STL export to the Drawing workspace. <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/7367712">Physical model workflow</a></p>
+</section>
+<section id="journeys-and-cinematic-moments" aria-labelledby="journeys-and-cinematic-moments-title"><h2 id="journeys-and-cinematic-moments-title">Journeys and cinematic moments</h2>
+<p><strong>Designer’s direction.</strong> Assign distinctive movement and social behaviour to a solo visitor, a family, and an older resident. After reviewing an axonometric study, the designer specified a widescreen board with a circular plan on the left and three Quick Render perspectives on the right. A named focus area defines what the diagram shows. Solid coloured route lines and translucent pause areas carry the story without labelled beginnings or endings.</p>
+<div class="log-table" tabindex="0" role="region" aria-label="Journeys and cinematic moments table"><table><thead><tr><th scope="col">Journey</th><th scope="col">Route and moments specified by the designer</th></tr></thead><tbody><tr><td><strong>Solo visitor</strong></td><td>Varied pace and frequent social contact on primary and secondary paths. Ask for directions in a crowd, browse shops beneath a lifted podium, and take a selfie with the river behind them.</td></tr>
+<tr><td><strong>Family outing</strong></td><td>Secondary and tertiary paths with slow, interrupted movement. Two parents and two children take a stroll with a stroller, double back for a dropped toy, then visit a playground.</td></tr>
+<tr><td><strong>Older resident</strong></td><td>A quiet ground-level routine on mainly tertiary and secondary paths. Read a newspaper, feed ducks by a pond, then walk through a landscaped greenspace with trees.</td></tr></tbody></table></div>
+<p><strong>AI implementation.</strong> Codex weighted the mapped network for each profile, clipped routes to the focus area, and generated the plan, pause shapes, and Quick Render scenes with posed figures and props. The selfie uses a modeled riverbank view when the focus area lies inland. The board works fullscreen and exports at 1920 × 1080. <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/47926aa">Axonometric study</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/411a112">Widescreen board</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/f4c1679">Family scenes</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/8d64196">Older resident scenes</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/c7da540">Solo visitor scenes</a></p>
+<figure><figcaption><strong>R05 · Journey layout sketch.</strong> The left-hand plan shows a route and pause areas. The right side reserves three frames for perspective moments.</figcaption><a href="./data/authorship/journey-sketch.jpg"><img src="./data/authorship/journey-sketch.jpg" loading="lazy" width="1800" height="1133" alt="Journey presentation layout sketch"></a></figure>
+<figure><figcaption><strong>App output.</strong> The Solo visitor board carries the circular plan and three cinematic moments into the presentation export.</figcaption><a href="./data/authorship/journey-app.jpg"><img src="./data/authorship/journey-app.jpg" loading="lazy" width="1800" height="1013" alt="Solo visitor board exported from Studio III"></a></figure>
+</section>
+<section id="commercial-massing" aria-labelledby="commercial-massing-title"><h2 id="commercial-massing-title">Commercial massing</h2>
+<p><strong>Designer’s direction.</strong> Apply the residential slab and podium approach to commercial parcels and give them the character of storefronts, restaurants, bars, hotels, and offices.</p>
+<p><strong>AI implementation.</strong> Codex created the five requested program presets and a mixed-use option. It chose starting heights, different bay widths, glazing, trim and awning details, and distinct hotel and office rhythms. The implementation reuses the adjustable slabs and supported podium geometry, with optional single-storey or staggered stars and settings at both commercial program and parcel level. Codex checked the forms on model parcels and verified settings after reload, generation, and Quick Render in the live app. <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/99fff60">Early commercial floor bands</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/commit/8d894b7">Commercial programs and podiums</a></p>
+<figure><figcaption><strong>App output.</strong> The mixed-use example adds shopfront bays beneath the podium and office glazing to the floors above.</figcaption><a href="./data/authorship/commercial-app.jpg"><img src="./data/authorship/commercial-app.jpg" loading="lazy" width="1087" height="599" alt="Commercial mixed-use parcel study"></a></figure>
+</section>
+<section id="reference-register" aria-labelledby="reference-register-title"><h2 id="reference-register-title">Reference register</h2>
+<div class="log-table" tabindex="0" role="region" aria-label="Reference register table"><table><thead><tr><th scope="col">ID</th><th scope="col">Reference supplied by the designer</th><th scope="col">Design influence</th></tr></thead><tbody><tr><td><strong>R01</strong></td><td>Annotated casino and cultural centre composite, including later detail crop</td><td>Shared envelope, parcel pairings, and roof and interior circulation</td></tr>
+<tr><td><strong>R02</strong></td><td><code>20261207_185520464_iOS.jpg</code></td><td>Five-part slab section and taller flared supports at grade</td></tr>
+<tr><td><strong>R03</strong></td><td><code>20261207_194804854_iOS.jpg</code></td><td>Aligned podium columns, glazed bays, and the star at the slab junction</td></tr>
+<tr><td><strong>R04</strong></td><td><code>20261207_201701031_iOS.jpg</code></td><td>Staggered two-floor stars, diagonal connections, and stepped mid-rise terraces</td></tr>
+<tr><td><strong>R05</strong></td><td><code>20261208_012914634_iOS.jpg</code></td><td>Circular plan and three perspectives in a widescreen board</td></tr>
+<tr><td><strong>R06</strong></td><td>Illustrated futuristic city views</td><td>Quick Render atmosphere and materials</td></tr>
+<tr><td><strong>R07</strong></td><td>Terrace, stairs, concrete, planting, and seating precedents</td><td>Grounds shaped by the parcels, pathways, and terrain</td></tr>
+<tr><td><strong>R08</strong></td><td>Bern circulation map</td><td>Muted linework, bold routes, and translucent activity areas</td></tr>
+<tr><td><strong>R09</strong></td><td>Residential façade precedents</td><td>Ground columns, exterior shells, glazed bays, and row-housing arches</td></tr></tbody></table></div>
+<p>The app integrates Drawing Studio by heyvian. Its upstream manifest records the adapted version and permission from the author. <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/blob/8d894b7/drawing-studio/UPSTREAM.json">Drawing Studio credit</a> · <a href="https://github.com/fawnlchan-hue/studio-III-thoughts/tree/8d894b7">Repository at the logged release</a></p>
+</section>
+  </article>
+</main>
+</body>
+</html>
