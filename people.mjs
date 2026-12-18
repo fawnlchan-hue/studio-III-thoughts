@@ -368,9 +368,9 @@ function slidingChild() {
   return group;
 }
 
-function playgroundScene(group) {
+export function playgroundEquipment(group, includePad = false) {
   const frame = '#778d8c', slide = '#ca6256', step = '#edae59';
-  finished(part(group, roundPad, [0, .018, -.55], [3.95, .065, 2.95], '#b89277'), 'paving');
+  if (includePad) finished(part(group, roundPad, [0, .018, -.55], [3.95, .065, 2.95], '#b89277'), 'paving');
   const chute = new THREE.Mesh(slideDeck, slideChuteMaterial);
   chute.position.z = -.57;
   group.add(chute);
@@ -410,7 +410,7 @@ function strollerPortrait() {
   return pusher;
 }
 
-export function familyJourneyScene(staging, level, live = false) {
+export function familyJourneyScene(staging, level, live = false, worldPlayground = false) {
   const group = new THREE.Group();
   const pusher = strollerPortrait();
   const parent = sculpt('walk', 0, undefined, true), child = sculpt('walk', 6, undefined, true);
@@ -449,7 +449,7 @@ export function familyJourneyScene(staging, level, live = false) {
       meadow(group, 2.9, -1.70, .78, .30, level, 872);
     }
   } else {
-    playgroundScene(group);
+    if (!worldPlayground) playgroundEquipment(group, true);
     at(pusher.group, -2.04, -1.23, .35);
     at(kneelingParent(true), -.14, .25, -.45);
     const sliding = slidingChild(), position = new THREE.Vector3();
@@ -907,7 +907,7 @@ export function journeyEventFigure(person, staging, { parcel, setting, water } =
       }
     } };
   }
-  const subject = person === 'family' ? familyJourneyScene(staging, () => 0, true)
+  const subject = person === 'family' ? familyJourneyScene(staging, () => 0, true, setting === 'park-playground')
     : person === 'elder' ? olderJourneyScene(staging, 1, true)
       : visitorJourneyScene(staging, () => 0, .62, true);
   if (staging === 'duck-pond') subject.position.x = -1.25;

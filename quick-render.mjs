@@ -2,8 +2,8 @@ import * as THREE from 'three';
 
 const palette = {
   terrain: '#a5d9ae', river: '#287aa9', context: '#d7e8eb', network: '#f0fbf9', deckEdge: '#648dad',
-  residential: '#83a9ca', commercial: '#467da9', amenities: '#d2e9ef', public: '#c5e7d1', unassigned: '#bcd5de',
-  detail: '#e4f6ef', planting: '#478760', glazing: '#91d9f5',
+  residential: '#9bb0b9', commercial: '#648fa7', amenities: '#d5c9b8', public: '#bccfab', unassigned: '#bfd0d5',
+  detail: '#e5e9de', planting: '#527953', glazing: '#a5cddd',
   amenityLibrary: '#c5dada', amenityMuseum: '#e0cfbb', amenityTrim: '#83817e', amenityCanopy: '#549cab', poolWater: '#419eb9', poolLane: '#ebf5eb',
   splashCourt: '#cfc6b3', splashWalk: '#f4ead1', splashPad: '#69afbf', splashInlay: '#c8e7e6',
   splashGarden: '#6b9364', splashFlowers: '#9a7caa', splashRoof: '#e8d2a1',

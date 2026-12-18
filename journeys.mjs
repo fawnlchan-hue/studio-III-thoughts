@@ -54,7 +54,9 @@ export function journeySettings(value) {
       const points = journeySketchPoints(area.paths?.[id]);
       if (points.length >= 2) paths[id] = points;
     }
-    areas.push({ id: area.id, name, ring, ...(Object.keys(stops).length && { stops }), ...(Object.keys(paths).length && { paths }) });
+    const profile = Object.hasOwn(journeyPeople, area.profile) ? area.profile : undefined;
+    areas.push({ id: area.id, name, ring, ...(profile && { profile }), ...(Object.keys(stops).length && { stops }),
+      ...(Object.keys(paths).length && { paths }) });
   }
   return {
     person: Object.hasOwn(journeyPeople, value?.person) ? value.person : 'family',
@@ -529,8 +531,9 @@ function eventsOnSketch(points, profile, stops, locate) {
   for (const [i, event] of profile.moments.entries()) {
     const goal = total * event.at, parcel = stops?.[event.staging];
     const ideal = distanceAt.findIndex(distance => distance >= goal);
-    const stop = parcel && locate?.(event.staging, parcel, points[ideal], points, 22);
-    if (parcel && !stop) {
+    const needsPlayground = event.staging === 'playground';
+    const stop = (parcel || needsPlayground) && locate?.(event.staging, parcel, points[ideal], points, 22);
+    if ((parcel || needsPlayground) && !stop) {
       unreached.push(event.staging);
       continue;
     }
@@ -568,7 +571,7 @@ function walkThroughParcels(local, trace, profile, stops, locate, destinationWal
     const at = distanceAt.findIndex(distance => distance >= event.at * total);
     const candidates = parcel ? connected : baseline.filter((_, i) => distanceAt[i] >= lower * total && distanceAt[i] <= upper * total);
     const stop = locate?.(event.staging, parcel, nodes[baseline[at]], candidates.map(id => nodes[id]));
-    if (parcel && !stop) {
+    if ((parcel || event.staging === 'playground') && !stop) {
       unreached.push(event.staging);
       continue;
     }

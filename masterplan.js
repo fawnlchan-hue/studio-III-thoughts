@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { buildingMaterialColors, parseBuildingObj, parsePlacedBuildingObj, readMaterialColors } from './building-obj.mjs';
+import { casinoAsset, designCasinoFinishes } from './landmark-designs.mjs';
 import { cameraFocalLength, createViewport, focalLengthRange, groups, terrainColor } from './model-view.mjs';
 import { smoothMassingGeometry } from './massing-smooth.mjs';
 import { addSkyAtriums, amenityProgramFor, blockFaces, buildCells, buildingPodium, footprintComponents, generateMassing, layeredPodium, projectedFootprint, pathOracle,
   mergeAcrossPath, mergeDefaults, parcelSlabs, splashParkParcel, consolidateParcels, civicPlazaParcel, preservesPodiumMassing } from './cell-massing.mjs';
 import { amenityFinishes, amenityMassColors } from './amenities.mjs';
 import { createSplashActivity, journeyFigure } from './people.mjs';
-import { makeAppearance, networkMaterials, pathRoles, terrainPaint, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
+import { makeAppearance, networkMaterials, pathRoles, pavingFinish, terrainPaint, textures, patternDefinitions, planPaint, textureFor } from './appearance.mjs';
 import { addParkObjects, generatePark, landscapeGroups, parkDefaults, parkFeatureRing, parkLabels, parkPalette } from './parks.mjs';
 import { landscapeSurface, walkwayMesh } from './park-landscape.mjs';
 import { combinedGrade, cutGradingZone, deckEdges, gradeChoices, gradeColors, gradeParcel, gradingDefaults, nearbyDeckEdges, parcelTerrain } from './site-grading.mjs';
@@ -71,7 +72,7 @@ const podiumFields = {
 };
 const podiumLandscapeFields = {
   podiumLandscape: ['Terrace surface', { planted: 'Planting and walks', paved: 'Paved terraces' }],
-  podiumGround: ['Ground landscape', { planted: 'Planted approaches', off: 'Existing ground' }],
+  podiumGround: ['Ground landscape', { planted: 'Planted approaches', arcade: 'Garden arcade', off: 'Existing ground' }],
   podiumGlazing: ['Podium glazing', { none: 'No glazing', blue: 'Soft-blue glazing' }],
   podiumAccess: ['Passage alignment', { network: 'Connect nearby paths', manual: 'Manual bearing' }],
   podiumClearance: ['Passage headroom', minPodiumHeadroom, 8, .25, ' m'],
@@ -187,12 +188,12 @@ const massingFieldHints = {
   podiumSpread: 'Adjust the depth of the stepped terraces and projecting slab edges.',
   podiumTerraceSide: 'Choose which side gets the deeper terraces.',
   podiumLandscape: 'Choose planted ledges with paved walks or fully paved terraces.',
-  podiumGround: 'Reserve planted space at grade along the podium and passage entrances.',
+  podiumGround: 'Garden arcade adds shopfronts and planted areas beneath the podium, with paths at ground level.',
   podiumGlazing: 'Recess window bays between solid walls. Commercial bays follow the selected program.',
   podiumBridges: 'Bridge selected gaps where both ends reach a podium body or a building. Ground passages keep their headroom.',
   podiumAccess: 'Find nearby paths and underpasses automatically or set the passage bearing yourself.',
   podiumClearance: 'Set the free height under a tier that bridges the passage.',
-  openingWidth: 'Set the clear width between the sides of the passage.',
+  openingWidth: 'Set the passage width. An automatically placed garden arcade can widen it where there is space.',
   openingTurn: 'Turn the passage within the building site.',
   openingShift: 'Move the passage sideways across the building footprint.',
 };
@@ -501,9 +502,9 @@ function meshDrawing(meshes) {
 const ringPath = rings => rings.map(ring => 'M' + ring.map(point => point.join(',')).join('L') + 'Z').join('');
 const massPath = rings => ringPath(rings.map(ring => ring.map(point => [point.x.toFixed(3), point.z.toFixed(3)])));
 const podiumTone = (color, tier) => '#' + new THREE.Color(color).lerp(new THREE.Color('#eee0ce'), .16 + .065 * tier).getHexString();
-const storeySlabTone = color => '#' + new THREE.Color(color).lerp(new THREE.Color('#eee0ce'), .55).getHexString();
+const storeySlabTone = color => '#' + new THREE.Color(color).lerp(new THREE.Color('#eee0ce'), .70).getHexString();
 const podiumPaving = '#f7f7f2', courtyardStone = '#b9c3c5', podiumPlants = '#718b55', podiumGarden = '#6f905a',
-  podiumWalk = '#d9c3a3', podiumGlass = '#a9cce3';
+  podiumWalk = '#d9c3a3', arcadePaving = '#bbc2bd', arcadePlanting = '#799964', arcadeShopStone = '#b29c83', podiumGlass = '#a9cce3';
 
 const validBuildingAsset = id => Object.hasOwn(landmarks, id) || /^obj-[a-f0-9-]{36}$/.test(id);
 const buildingFileName = name => name.replace(/\.obj$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 70) || 'Building';
@@ -777,6 +778,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   const residentCells = [...Object.values(residentStops), communityGrounds].map(id => cells.get(id)).filter(Boolean);
   const residentCommunity = id => id === communityGrounds || id === residentStops['community-visit'];
   const residentLandscape = id => id === residentStops.newspaper ? 'reading' : id === residentStops['duck-pond'] ? 'pond' : undefined;
+  let journeyPlaygrounds = new Set();
   function addResidentJourney() {
     if (residentCells.length !== 4 || state.journeys.areas.some(area => area.id === residentJourneyArea)) return;
     const west = Math.min(...residentCells.map(cell => cell.box[0])) - 25, east = Math.max(...residentCells.map(cell => cell.box[2])) + 22;
@@ -1091,7 +1093,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   function getAsset(kind) {
     const entry = state.assets[kind];
     if (!entry) return kind === 'arena' ? arena : null;
-    if (assets.get(kind)?.entry !== entry) assets.set(kind, { entry, parsed: parsePlacedBuildingObj(entry.text, entry.colors) });
+    if (assets.get(kind)?.entry !== entry) {
+      const parsed = parsePlacedBuildingObj(entry.text, entry.colors);
+      if (kind === casinoAsset) designCasinoFinishes(parsed);
+      assets.set(kind, { entry, parsed });
+    }
     return assets.get(kind).parsed;
   }
 
@@ -1164,6 +1170,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const entranceGrade = designGround(entrance.x, entrance.z, cell.y);
     const site = buildingSite(id, config.siteCells);
     return { id, x, z, y, grade, podiums, footings, podiumOutline, modelOutline, terraces: platform?.terraces ?? [], groundBeds: platform?.groundBeds ?? [], passage: platform?.passage,
+      groundPaving: platform?.groundPaving, groundShadeBeds: platform?.groundShadeBeds,
+      groundPlants: platform?.groundPlants, groundSeating: platform?.groundSeating,
       posts: platform?.posts ?? [], glazing: platform?.glazing ?? [],
       entranceGrade, w, d, height, polygon, rotation, scaleVector, asset, entrance, node, plaza, pathEntry,
       fit: modelOutline.every(ring => fits(site, ring)), podiumFits: podiums.every(tier => tier.tier !== 0 || fits(site, tier.polygon)),
@@ -1275,6 +1283,11 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     return state.classifications[id] ?? cells.get(id).use;
   }
 
+  function playgroundParcel(id) {
+    return cells.has(id) && !state.excluded[id] && !buildingOwner(id) && !residentLandscape(id) && !residentCommunity(id)
+      && (cellUse(id) === 'public' || state.fills[id]?.layout === 'park');
+  }
+
   function placementUse(id, config) {
     return config.kind === 'tower' ? 'residential' : cellUse(id);
   }
@@ -1301,6 +1314,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const config = { ...fillDefaults, ...parkDefaults, layout: 'massing', parkSeed: 0,
       seed, ...preset, ...site, ...program, ...(residentCommunity(id) && { podium: 'layered', podiumAccess: 'auto' }),
       ...(residentLandscape(id) && { layout: 'park', journeyLandscape: residentLandscape(id) }), ...extra, use, riverReduction, amenityProgram,
+      ...(journeyPlaygrounds.has(id) && { layout: 'park', journeyLandscape: 'playground' }),
       preservePodiumMassing: podiumRules?.preservePodiumMassing,
       ...(splashParkParcel(cell) && amenityProgram === 'splash' && { amenityType: 'splash' }) };
     config.preservePodiumMassing = preservesPodiumMassing(cell, config);
@@ -1344,7 +1358,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const owner = buildingOwner(id);
     return !(casinoVisible() && casino.cells.includes(id)) && !state.excluded[id] && (!owner || state.placed[owner].keepMassing)
       && (Object.hasOwn(state.fills, id) || (state.site.enabled && programEnabled(cellUse(id)))
-        || residentLandscape(id) || residentCommunity(id)
+        || residentLandscape(id) || residentCommunity(id) || journeyPlaygrounds.has(id)
         || ((splashParkParcel(cells.get(id)) || civicPlazaParcel(cells.get(id))) && cellUse(id) === 'amenities' && programEnabled('amenities')));
   }
 
@@ -2259,17 +2273,22 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
           massing.append(seat);
         }
       }
-      function drawPodium(id, { podiums, terraces, groundBeds, posts, glazing, courtyard, bridges = [] }) {
+      function drawPodium(id, { podiums, terraces, groundBeds, groundPaving = [], groundShadeBeds = [], posts, glazing, courtyard, bridges = [] }) {
         for (const bed of groundBeds) massing.append(svg('path', { d: massPath(bed), 'fill-rule': 'evenodd', fill: podiumGarden,
           stroke: '#56804e', 'stroke-width': .32, 'data-cell': id, 'data-podium-ground': id }));
+        for (const paving of groundPaving) massing.append(svg('path', { d: massPath(paving), 'fill-rule': 'evenodd', fill: podiumPaving,
+          stroke: arcadePaving, 'stroke-width': .32, 'data-cell': id, 'data-podium-apron': id }));
+        for (const bed of groundShadeBeds) massing.append(svg('path', { d: massPath(bed), 'fill-rule': 'evenodd', fill: arcadePlanting,
+          stroke: '#56804e', 'stroke-width': .32, 'data-cell': id, 'data-podium-shade-planting': id }));
         drawCourtyard(massing, id, courtyard);
         for (const slab of podiums) if (!slab.band || slab.openDeck) massing.append(svg('path', { d: massPath([slab.polygon, ...slab.holes]), 'fill-rule': 'evenodd',
           fill: slab.openDeck ? podiumPaving : podiumTone(masterplan ? planMassColor : state.appearance.programs[cellUse(id)].color, slab.tier), 'stroke-linejoin': 'round', 'stroke-width': '.45',
           'data-cell': id, 'data-podium-tier': slab.tier, ...(slab.bearingBridge && { 'data-podium-bearing-bridge': id }),
           ...(slab.podiumLink && { 'data-podium-link': id }), ...(slab.podiumInfill && { 'data-podium-infill': id }) }));
         for (const terrace of terraces) if (!terrace.roof) drawTerrace(id, terrace);
-        for (const { a, b, tier, program } of glazing) massing.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z,
+        for (const { a, b, tier, program, shopfront } of glazing) massing.append(svg('line', { x1: a.x, y1: a.z, x2: b.x, y2: b.z,
           stroke: '#64879e', 'stroke-width': .55, 'data-podium-glazing': id, 'data-podium-glazing-tier': tier,
+          ...(shopfront && { 'data-podium-shopfront': id }),
           ...(program && { 'data-commercial-frontage': program }) }));
         for (const post of posts) if (post.tier === 0) massing.append(svg('polygon', { points: outline(post.polygon),
           fill: podiumPaving, stroke: '#78614d', 'stroke-width': .25, 'data-podium-post': id, 'data-column-storeys': post.levels }));
@@ -2483,7 +2502,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   const walkingNetwork = () => journeyNetwork ??= mapJourneys(decks, (partition.roamingTracks ?? [])
     .map(track => track.map(([x, z]) => [x, samplePath(x, z, 0), z])), sample);
   let circlingJourney = false, journeyDraft = null, activeJourneyPause = null;
-  let journeyRouteDraft = null, journeyRouteUndo = [], journeySketchMessage = '';
+  let journeyRouteDraft = null, journeyRouteUndo = [], journeySketchMessage = '', addingJourney = false;
   let journeyFrames = new WeakMap(), unavailableJourneyRenders = new WeakSet(), journeyRenderRequest = 0, backgroundSceneJob;
   let playback, playbackFrame = 0;
   let projectJourneyHost;
@@ -2597,7 +2616,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         const preference = (needGreen && !parcel.green ? 22 : 0) + (staging === 'podium-shops' && !parcel.commercial ? 18 : 0)
           + (staging === 'river-selfie' ? 25 * (1 - parcel.river) : 0);
         const feature = (staging === 'newspaper' && parcel.feature?.setting === 'reading-bench'
-          || staging === 'duck-pond' && parcel.feature?.setting === 'park-pond') && parcel.feature;
+          || staging === 'duck-pond' && parcel.feature?.setting === 'park-pond'
+          || staging === 'playground' && parcel.feature?.setting === 'park-playground') && parcel.feature;
+        if (staging === 'playground' && !feature) continue;
         const isCommunity = assigned && residentCommunity(parcel.id) && staging === 'community-visit';
         for (const raw of feature ? [feature] : parcel.points) {
           const door = isCommunity && communityDoor(raw, parcel);
@@ -2854,14 +2875,18 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const staging = event.value, assigned = area.stops?.[person]?.[staging];
     const stop = route?.moments.find(moment => moment.staging === staging);
     const label = id => cells.get(id)?.label ?? 'Previously selected parcel';
-    const choices = journeyParcels.map(({ id, label }) => [id, label]);
+    const choosingPlayground = staging === 'playground';
+    const choices = journeyParcels.filter(({ id }) => !choosingPlayground || playgroundParcel(id)).map(({ id, label }) => [id, label]);
     if (assigned && !choices.some(([id]) => id === assigned)) choices.push([assigned, label(assigned)]);
     options($('journey-event-parcel'), choices, 'Automatic parcel');
     $('journey-event-parcel').value = assigned ?? '';
-    $('journey-event-status').textContent = assigned && !stop
+    $('journey-event-status').textContent = choosingPlayground && !assigned && !stop ? 'Choose a greenspace parcel to build the playground.'
+      : choosingPlayground && assigned && displayedParks.get(assigned)?.journeyEvent?.setting !== 'park-playground'
+        ? label(assigned) + ' has no clear space for playground equipment. Choose another greenspace.'
+      : assigned && !stop
       ? area.paths?.[person] ? 'The drawn path has no nearby walking approach to ' + label(assigned) + '. Edit the path to visit this event.'
         : label(assigned) + ' has no clear walking approach in this focus area. Choose a different parcel or expand the area.'
-      : stop?.parcel ? 'Scheduled at ' + label(stop.parcel) + '.'
+      : stop?.parcel ? 'Scheduled at ' + label(stop.parcel) + (choosingPlayground ? ' · Playground' : '') + '.'
         : stop ? area.paths?.[person] ? 'This event is scheduled on the drawn path.'
           : 'No nearby parcel has a clear approach. This event is on the network.' : 'A connected walking route is needed to place this event.';
   }
@@ -3158,7 +3183,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
     }
     for (const park of displayedParks.values()) for (const { kind, rings } of park.finishes) {
-      if (kind === 'pond' || kind === 'pondBank') massing.append(svg('path', { d: ringPath(rings), fill: parkPalette[kind],
+      if (kind === 'pond' || kind === 'pondBank' || kind === 'playground') massing.append(svg('path', { d: ringPath(rings), fill: parkPalette[kind],
         'fill-rule': 'evenodd', 'data-park-surface': kind, 'data-cell': park.id }));
     }
     for (const [id, config] of Object.entries(state.placed)) {
@@ -3308,7 +3333,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   }
 
   function drawJourneys() {
-    const focus = drawingJourneyArea() ? null : activeJourneyArea();
+    const focus = drawingJourneyArea() || addingJourney ? null : activeJourneyArea();
     clearPlan('journeys');
     const base = svg('g', { 'data-layer': 'journey-base', 'pointer-events': 'none' });
     if (focus) {
@@ -3391,21 +3416,25 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
 
   function updateJourneySketchControls() {
     const editing = drawingJourneyRoute();
-    const saved = activeJourneyArea()?.paths?.[state.journeys.person];
+    const saved = !addingJourney && activeJourneyArea()?.paths?.[state.journeys.person];
+    $('journey-add').disabled = drawingJourneyArea() || editing;
     $('journey-sketch').disabled = drawingJourneyArea();
     $('journey-sketch').textContent = saved ? 'Edit drawn path' : 'Draw path';
     $('journey-sketch').setAttribute('aria-pressed', String(editing));
     $('journey-sketch-controls').hidden = !editing;
+    $('journey-new-name').hidden = !addingJourney;
     $('journey-sketch-reset').hidden = !saved;
     $('journey-sketch-undo').disabled = !journeyRouteUndo.length && !journeyRouteDraft?.length;
     $('journey-sketch-clear').disabled = !journeyRouteDraft?.length;
+    $('journey-sketch-save').textContent = addingJourney ? 'Save journey' : 'Save path';
     $('journey-sketch-save').disabled = (journeyRouteDraft?.length ?? 0) < 2;
     $('journey-sketch-status').textContent = editing ? journeySketchMessage ||
       'Click waypoints or drag along the network. The route follows the walkable surfaces.' : '';
   }
 
-  function setJourneySketch(points) {
+  function setJourneySketch(points, newJourney = false) {
     journeyRouteDraft = points;
+    addingJourney = points !== null && newJourney;
     journeyRouteUndo = [];
     journeySketchMessage = '';
     map.toggleAttribute('data-journey-sketch', drawingJourneyRoute());
@@ -3422,13 +3451,18 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   function saveJourneySketch() {
     const person = state.journeys.person, points = journeySketchPoints(journeyRouteDraft);
     if (points.length < 2) return;
-    let area = activeJourneyArea();
+    let area = addingJourney ? undefined : activeJourneyArea();
     const newArea = !area;
     if (newArea) {
       const margin = 22;
       const left = Math.min(...points.map(p => p.x)) - margin, right = Math.max(...points.map(p => p.x)) + margin;
       const top = Math.min(...points.map(p => p.z)) - margin, bottom = Math.max(...points.map(p => p.z)) + margin;
-      area = { id: 'focus:' + crypto.randomUUID(), name: journeyPeople[person].label + ' route',
+      const prefix = journeyPeople[person].label + ' route';
+      let number = 1;
+      let fallback = prefix;
+      while (state.journeys.areas.some(area => area.name === fallback)) fallback = prefix + ' ' + ++number;
+      const name = addingJourney ? $('journey-name').value.trim().slice(0, 64) : '';
+      area = { id: 'focus:' + crypto.randomUUID(), name: name || fallback, ...(addingJourney && { profile: person }),
         ring: [{ x: left, z: top }, { x: right, z: top }, { x: right, z: bottom }, { x: left, z: bottom }] };
     }
     const paths = { ...area.paths, [person]: points };
@@ -3520,15 +3554,29 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     const staging = $('journey-event').value;
     if (event.target.value) stops[staging] = event.target.value;
     else delete stops[staging];
+    if (playback) endJourneyPlayback();
+    if (staging === 'playground') {
+      refresh(true);
+      return;
+    }
     studyArea = null;
     updateJourneys();
     draw();
     stash();
   });
   function cancelJourneySketch() {
+    const wasAdding = addingJourney;
     setJourneySketch(null);
     updateJourneyPresentation();
+    if (wasAdding && activeJourneyArea()) frameJourneyArea();
   }
+  $('journey-add').addEventListener('click', () => {
+    $('journeys-panel').open = false;
+    $('journey-name').value = '';
+    setFrame('project');
+    setJourneySketch([], true);
+    $('journey-name').focus();
+  });
   $('journey-sketch').addEventListener('click', () => {
     if (drawingJourneyRoute()) cancelJourneySketch();
     else {
@@ -3545,7 +3593,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     drawJourneySketch(journeyRouteDraft);
     updateJourneySketchControls();
   });
-  $('journey-sketch-clear').addEventListener('click', () => setJourneySketch([]));
+  $('journey-sketch-clear').addEventListener('click', () => setJourneySketch([], addingJourney));
   $('journey-sketch-reset').addEventListener('click', () => {
     const area = activeJourneyArea();
     if (!area?.paths) return;
@@ -3611,6 +3659,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   $('journey-focus').addEventListener('change', event => {
     if (drawingJourneyRoute()) setJourneySketch(null);
     state.journeys.focus = event.target.value;
+    const profile = activeJourneyArea()?.profile;
+    if (profile) state.journeys.person = profile;
     if (state.journeys.focus) $('journeys-panel').open = false;
     setJourneyCircle(false);
     updateJourneys();
@@ -3624,10 +3674,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     state.journeys.areas = state.journeys.areas.filter(area => area.id !== state.journeys.focus);
     state.journeys.focus = '';
     setJourneyCircle(false);
-    updateJourneys();
     setFrame('project');
-    draw();
-    stash();
+    refresh(true);
   });
 
   function drawBuildingSite() {
@@ -3821,8 +3869,16 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     return { positions, indices };
   }
 
-  function* podiumSurfaces({ podiums, terraces, groundBeds, posts, glazing, passage, courtyard, grade }, trimWalk) {
+  function* podiumSurfaces({ podiums, terraces, groundBeds, groundPaving = [], groundShadeBeds = [], posts, glazing, passage, courtyard, grade }, trimWalk) {
     const surfaceAt = (rings, height, kind, spacing) => landscapeSurface(rings.map(ring => ring.map(({ x, z }) => [x, z])), height, kind, spacing);
+    for (const paving of groundPaving) {
+      const surface = surfaceAt(paving, (x, z) => designGround(x, z, grade ?? 0) + .22, 'garden arcade paving', 1.4);
+      yield [arcadePaving, { ...trimWalk(surface), renderRole: 'paving', keepStudyColor: true }];
+    }
+    for (const bed of groundShadeBeds) {
+      const surface = surfaceAt(bed, (x, z) => designGround(x, z, grade ?? 0) + .23, 'understory planting', 1.4);
+      yield [arcadePlanting, { ...surface, renderRole: 'planting', keepStudyColor: true }];
+    }
     for (const bed of groundBeds) {
       yield [podiumGarden, surfaceAt(bed, (x, z) => designGround(x, z, grade ?? 0) + .22, 'podium ground planting', 5)];
     }
@@ -3854,7 +3910,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     for (const slab of podiums) if (slab.liftedFrontage) yield* commercialFacadeSurfaces(slab, designGround);
     for (const walk of [passage, passage?.branch].filter(Boolean)) {
       const drape = (x, z) => designGround(x, z, walk.points[0].y) + podiumWalkLift - .075;
-      yield [podiumWalk, trimWalk(walkwayMesh({ ...walk, drape, flare: 0 }, 'podium passage'))];
+      const surface = trimWalk(walkwayMesh({ ...walk, drape, flare: 0 }, 'podium passage'));
+      yield groundPaving.length ? [arcadePaving, { ...surface, renderRole: 'paving', keepStudyColor: true }] : [podiumWalk, surface];
     }
   }
 
@@ -3989,11 +4046,23 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     function addSurface({ positions, indices, uv, glazing, opacity = .62, renderRole, keepStudyColor, noShadow }, color, flatShading = false, map = null) {
       if (!indices.length) return;
       const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      if (renderRole === 'paving' && !map) {
+        map = pavingFinish();
+        uv = [];
+        for (let i = 0; i < positions.length; i += 3) uv.push(positions[i] / 4.2, positions[i + 2] / 4.2);
+      }
       if (uv) geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
       geometry.setIndex(indices);
       geometry.computeVertexNormals();
-      const material = new THREE.MeshLambertMaterial({ color, map, side: THREE.DoubleSide, flatShading,
-        ...(glazing ? { transparent: true, opacity, depthWrite: false } : {}) });
+      const options = { color, map, side: THREE.DoubleSide, flatShading };
+      const material = glazing
+        ? new THREE.MeshStandardMaterial({ ...options, roughness: .31, metalness: .14, envMap: studioSky(),
+          envMapIntensity: .55, transparent: true, opacity, depthWrite: false })
+        : renderRole === 'water'
+          ? new THREE.MeshStandardMaterial({ ...options, roughness: .29, metalness: .1, envMap: studioSky(), envMapIntensity: .65 })
+          : renderRole === 'stone' || renderRole === 'paving'
+            ? new THREE.MeshStandardMaterial({ ...options, roughness: .89 })
+            : new THREE.MeshLambertMaterial(options);
       if (keepStudyColor) material.userData.keepStudyColor = true;
       const mesh = new THREE.Mesh(geometry, material);
       mesh.userData = { studyGeometry: true, studyMaterial: true, glazing, renderRole, noShadow };
@@ -4027,7 +4096,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     for (const layer of shownDecks) {
       const style = state.appearance.paths[layer.tier];
       const { geometry } = geometryForDeck(layer);
-      const cap = new THREE.MeshLambertMaterial({ color: style.color, map: textureFor(style), side: THREE.DoubleSide,
+      const cap = new THREE.MeshStandardMaterial({ color: style.color, map: textureFor(style) ?? pavingFinish(), side: THREE.DoubleSide,
+        roughness: .93,
         polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
       const edge = new THREE.MeshLambertMaterial({ color: new THREE.Color(style.color).lerp(new THREE.Color('#3d4355'), .28), side: THREE.DoubleSide });
       cap.userData.keepStudyColor = edge.userData.keepStudyColor = true;
@@ -4092,11 +4162,12 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         const geometry = organicGeometry(slab);
         if (!geometry) continue;
         const mesh = { positions: geometry.getAttribute('position').array, indices: geometry.index.array,
-          uv: geometry.getAttribute('uv').array, renderRole: slab.band ? 'detail' : program ?? 'detail', keepStudyColor: customProgramColor(program) };
-        const color = slab.podiumFoundation ? '#b8b9b3' : program ? slab.band ? storeySlabTone(style.color) : style.color
+          uv: geometry.getAttribute('uv').array, renderRole: slab.arcadeShop ? 'stone' : slab.band ? 'detail' : program ?? 'detail',
+          keepStudyColor: slab.arcadeShop || customProgramColor(program) };
+        const color = slab.podiumFoundation ? '#b8b9b3' : slab.arcadeShop ? arcadeShopStone : program ? slab.band ? storeySlabTone(style.color) : style.color
           : slab.band ? podiumPaving : podiumTone(style.color, slab.tier);
         batchSurface(color, mesh,
-          slab.band ? null : textureFor(style), slab.x, slab.y, slab.z);
+          slab.band || slab.arcadeShop ? null : textureFor(style), slab.x, slab.y, slab.z);
         geometry.dispose();
       }
     };
@@ -4108,12 +4179,16 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       for (const [podium, levelPlates] of Map.groupBy(plates, plate => Boolean(plate.podium))) {
         batchSurface(podium ? podiumPaving : storeySlabTone(style.color), slabPlateMesh(levelPlates));
       }
-      if (platform.passage) trimWalk ??= trimPodiumWalks(shownDecks, visible('network') && !decks.length,
+      if (platform.passage || platform.groundPaving?.length) trimWalk ??= trimPodiumWalks(shownDecks, visible('network') && !decks.length,
         studyPaths.map(({ strip }) => strip).filter(Boolean));
       for (const [color, surface] of podiumSurfaces(platform, trimWalk)) {
-        const planting = color === podiumPlants || color === podiumGarden;
-        batchSurface(color, { ...surface, renderRole: surface.glazing ? 'glazing' : planting ? 'planting' : 'detail' });
+        const planting = color === podiumPlants || color === podiumGarden || color === arcadePlanting;
+        batchSurface(color, { ...surface, renderRole: surface.renderRole ?? (surface.glazing ? 'glazing' : planting ? 'planting' : 'detail') });
         if (planting) plants.push(...plantingPoints(surface, color === podiumGarden));
+      }
+      if (platform.groundPlants?.length || platform.groundSeating?.length) {
+        terraceFurniture.push({ features: [...(platform.groundPlants ?? []), ...(platform.groundSeating ?? [])],
+          elevation: (x, z) => designGround(x, z, platform.grade ?? 0) + .22 });
       }
     };
     const terraceFurniture = [];
@@ -4153,7 +4228,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
                 geometry.dispose();
               }
             }
-            if (slabs.joins) batchSurface(color, slabs.joins);
+            if (slabs.joins) batchSurface(podiumPaving, { ...slabs.joins, renderRole: 'stone' });
             if (slabs.shades) batchSurface(color, slabs.shades);
             if (slabs.panes) batchSurface('#96b4ca', slabs.panes);
           }
@@ -4190,7 +4265,9 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       }
       for (const park of parks) for (const surface of [...park.structures, ...park.steps]) {
         const ground = surface.kind === 'parkGround' && trimGround ? trimGround(surface.positions,surface.indices,false) : surface;
-        batchSurface(parkPalette[surface.kind], { ...surface, ...ground });
+        const renderRole = ['paving', 'court', 'step'].includes(surface.kind) ? 'paving'
+          : surface.kind === 'pond' ? 'water' : surface.kind === 'frame' ? 'stone' : 'detail';
+        batchSurface(parkPalette[surface.kind], { ...surface, ...ground, renderRole });
       }
       yield;
     }
@@ -4343,7 +4420,8 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
       outline = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: '#ffed70', depthTest: false, depthWrite: false }));
       outline.renderOrder = 20;
       const civic = displayed.has(selected) && massingCache.get(selected)?.amenity?.program;
-      const label = residentCommunity(selected) && cellUse(selected) === 'amenities' ? 'Community centre for older residents'
+      const label = displayedParks.get(selected)?.journeyEvent?.setting === 'park-playground' ? 'Playground'
+        : residentCommunity(selected) && cellUse(selected) === 'amenities' ? 'Community centre for older residents'
         : civic === 'splash' ? amenityTypes.splash[0] : parcelUses[cellUse(selected)][0];
       $('selection-name').textContent = placed ? buildingName(placed) : cells.get(selected).label + ' · ' + label;
       $('frame-cell').textContent = placed ? 'Frame building' : 'Frame parcel';
@@ -4352,6 +4430,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
   }
 
   function* prepareDesign() {
+    journeyPlaygrounds = new Set(state.journeys.areas.map(area => area.stops?.family?.playground).filter(playgroundParcel));
     graph = buildLayeredNetwork(state, sample);
     groundNetworkKey = JSON.stringify([graph.guides, graph.grounds, Object.values(state.appearance.paths).map(path => path.thickness)]);
     yield* gradeSite();
@@ -4812,7 +4891,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
         }
         return;
       }
-      if (platform.passage) trimWalk ??= trimPodiumWalks(spec.layers.network ? decks : [], spec.layers.network && !decks.length);
+      if (platform.passage || platform.groundPaving?.length) trimWalk ??= trimPodiumWalks(spec.layers.network ? decks : [], spec.layers.network && !decks.length);
       for (const [, surface] of podiumSurfaces(platform, trimWalk)) addMesh(surface.positions, surface.indices, group);
     }
     const [x0, z0, width, depth] = frames.project;
@@ -6089,7 +6168,7 @@ async function run(model, partition, arenaText, decks, highDeckOutline, gradingA
     gesture = null;
     if (routePoints) {
       if (!drawingJourneyRoute()) return;
-      const focus = activeJourneyArea();
+      const focus = addingJourney ? undefined : activeJourneyArea();
       const addition = moved ? [...routePoints, planPoint(event)] : routePoints;
       const updated = journeySketchPoints([...journeyRouteDraft, ...addition.map(point => ({ ...point, tier: routeTier }))]);
       journeySketchMessage = '';

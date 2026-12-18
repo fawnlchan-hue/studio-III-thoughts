@@ -15,6 +15,7 @@ const files = {
   '/appearance.mjs': 'appearance.mjs',
   '/arena-design.mjs': 'arena-design.mjs',
   '/building-obj.mjs': 'building-obj.mjs',
+  '/landmark-designs.mjs': 'landmark-designs.mjs',
   '/amenities.mjs': 'amenities.mjs',
   '/brand.css': 'brand.css',
   '/sheet-geometry.mjs': 'sheet-geometry.mjs',
@@ -58,6 +59,8 @@ const files = {
   '/studio.js': 'studio.js',
   '/data/west-village.json': 'data/west-village.json',
   '/data/studies/where-paths-wander.json': 'data/studies/where-paths-wander.json',
+  '/data/riverside-cultural-centre-plan.svg': 'data/riverside-cultural-centre-plan.svg',
+  '/data/presentation/site-pan.webm': 'data/presentation/site-pan.webm',
   '/vendor/three.module.js': 'vendor/three.module.js',
   '/vendor/three.core.js': 'vendor/three.core.js',
   '/vendor/OrbitControls.js': 'vendor/OrbitControls.js',
@@ -66,6 +69,7 @@ const types = {
   html: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', json: 'application/json',
   obj: 'text/plain', txt: 'text/plain', svg: 'image/svg+xml', png: 'image/png', webp: 'image/webp', ico: 'image/x-icon', webmanifest: 'application/manifest+json',
   wasm: 'application/wasm',
+  webm: 'video/webm',
 };
 
 const server = createServer(async (request, response) => {
@@ -80,7 +84,26 @@ const server = createServer(async (request, response) => {
   }
   try {
     const content = await readFile(new URL(file, import.meta.url));
-    response.writeHead(200, { 'Content-Type': types[file.split('.').at(-1)] + '; charset=utf-8' }).end(content);
+    const type = types[file.split('.').at(-1)];
+    if (type === 'video/webm') {
+      const headers = { 'Content-Type': type, 'Accept-Ranges': 'bytes' };
+      const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? '');
+      if (range) {
+        const start = Number(range[1]);
+        const end = Math.min(range[2] ? Number(range[2]) : content.length - 1, content.length - 1);
+        if (start > end) {
+          response.writeHead(416, { ...headers, 'Content-Range': `bytes */${content.length}` }).end();
+          return;
+        }
+        const part = content.subarray(start, end + 1);
+        response.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${content.length}`,
+          'Content-Length': part.length }).end(part);
+        return;
+      }
+      response.writeHead(200, { ...headers, 'Content-Length': content.length }).end(content);
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': type + '; charset=utf-8' }).end(content);
   } catch {
     response.writeHead(500).end('Unable to read application file');
   }

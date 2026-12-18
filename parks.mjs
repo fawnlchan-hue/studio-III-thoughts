@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import Clipper from './vendor/clipper.mjs';
 import { landscapeSurface, organicLoop, reliefContours } from './park-landscape.mjs';
+import { playgroundEquipment } from './people.mjs';
 
 export const parkPalette = {
   grass: '#9ca97b', planting: '#71865d', tree: '#526d51', relief: '#677d55',
   paving: '#d4d1c4', frame: '#e2dfd4', court: '#c6bdab', step: '#b6b3a7', bench: '#8c694b', table: '#8c694b',
-  parkGround: '#93aa78', planterWall: '#bdb7a5', planterSoil: '#5e6650', pond: '#56949a', pondBank: '#a7a97b', shrub: '#71865d',
+  parkGround: '#93aa78', planterWall: '#bdb7a5', planterSoil: '#5e6650', pond: '#56949a', pondBank: '#a7a97b',
+  shrub: '#71865d', playground: '#b88e79',
 };
 export const parkLabels = { relief: 'Landform contour', planting: 'Manicured planting', tree: 'Tree',
   paving: 'Terraced walk', frame: 'Concrete edging', court: 'Seating court', step: 'Stair tread', bench: 'Bench', table: 'Table', shrub: 'Shoreline planting' };
@@ -175,7 +177,7 @@ export function generatePark(cell, config, seed, terrain, context, group = lands
   const walkPlan = sides.length ? planRing([...sides.map(pair => pair[0]), ...sides.map(pair => pair[1]).reverse()]) : [];
   const walks = walkPlan.length ? intersect(cell.paths, [walkPlan]) : [];
   const pavements = walks.flatMap(ringsOf), courts = [];
-  let journeyEvent, pond;
+  let journeyEvent, pond, play;
   if (config.journeyLandscape === 'pond') {
     pond = parkPond(cell, points, pavements, elevation, context);
     if (pond) {
@@ -207,13 +209,38 @@ export function generatePark(cell, config, seed, terrain, context, group = lands
       features.push({ kind: 'bench', x, z, radius: .81, turn: heading + Math.PI / 2 });
       journeyEvent = { x, z, y: elevation(x, z), heading, setting: 'reading-bench' };
     }
+  } else if (config.journeyLandscape === 'playground') {
+    const radius = 4.5;
+    const candidates = [cell.center, ...points].flatMap(point => [
+      point,
+      ...[-5, 5].map(offset => ({
+        x: point.x - Math.sin(group.axis.turn) * offset,
+        z: point.z + Math.cos(group.axis.turn) * offset,
+      })),
+    ]).flatMap(({ x, z }) => {
+      const ring = circle(x, z, radius, 24);
+      const heights = ring.map(([px, pz]) => elevation(px, pz));
+      const y = Math.max(elevation(x, z), ...heights) + .06;
+      const clear = ring.every(([px, pz]) => cell.inCell(px, pz) && context.decksAt(px, pz)
+        .every(deck => deck.y <= y || deck.bottom >= y + 2.6));
+      const relief = y - Math.min(...heights);
+      if (!clear || relief > .64) return [];
+      return [{ x, z, y, ring, score: relief * 16 + Math.hypot(x - cell.center.x, z - cell.center.z) }];
+    });
+    play = candidates.sort((a, b) => a.score - b.score)[0];
+    if (play) {
+      const heading = group.axis.turn;
+      journeyEvent = { x: play.x, y: play.y, z: play.z, heading, setting: 'park-playground' };
+      addFinish('playground', [{ outer: planRing(play.ring), holes: [] }]);
+      structures.push({ ...landscapeSurface([play.ring], () => play.y, 'playground'), renderRole: 'paving' });
+    }
   }
   for (let i = 2; i < points.length - 2; i += 6) {
     const point = points[i], normal = across(points, i), side = i % 4 ? -1 : 1;
     const x = point.x + normal[0] * (point.width / 2 + .65) * side;
     const z = point.z + normal[1] * (point.width / 2 + .65) * side;
     if (pond && Math.hypot(x - pond.x, z - pond.z) < pond.radius + 3.5) continue;
-    if (journeyEvent && !pond && Math.hypot(x - journeyEvent.x, z - journeyEvent.z) < 3.9) continue;
+    if (journeyEvent && !pond && Math.hypot(x - journeyEvent.x, z - journeyEvent.z) < (play ? 6 : 3.9)) continue;
     const reach = cell.area > 500 ? 2.55 : 1.9;
     const inset = intersect(cell.paths, [planRing(circle(x, z, reach))]);
     if (!inset.some(part => areaOf(part) >= 5)) continue;
@@ -225,7 +252,7 @@ export function generatePark(cell, config, seed, terrain, context, group = lands
       z: z + normal[1] * .46 * side - normal[0] * 1.1, radius: .57, turn: group.axis.turn });
   }
   const planted = difference(intersect(cell.paths, offset(group.boundary, -.38)).flatMap(ringsOf),
-    [...pavements, ...courts.flatMap(ringsOf), ...(pond ? [planRing(pond.bank)] : [])]);
+    [...pavements, ...courts.flatMap(ringsOf), ...(pond ? [planRing(pond.bank)] : []), ...(play ? [planRing(play.ring)] : [])]);
   const edging = [], beds = [];
   for (const part of planted) {
     if (areaOf(part) < 6) continue;
@@ -287,7 +314,7 @@ export function generatePark(cell, config, seed, terrain, context, group = lands
   cover.renderRole = 'parkGround';
   cover.noShadow = true;
   structures.push(cover);
-  const planters = pond ? { structures: [], features: [], finishes: [] } : retainingPlanters(cell, context, elevation, pavements, seed);
+  const planters = pond || play ? { structures: [], features: [], finishes: [] } : retainingPlanters(cell, context, elevation, pavements, seed);
   structures.push(...planters.structures);
   features.push(...planters.features);
   finishes.push(...planters.finishes);
@@ -473,6 +500,20 @@ export function addParkObjects(parent, parks) {
   };
   const groups = new Map();
   const planters = [];
+  for (const park of parks) {
+    const play = park.journeyEvent;
+    if (play?.setting !== 'park-playground') continue;
+    const equipment = new THREE.Group();
+    playgroundEquipment(equipment);
+    equipment.position.set(play.x, play.y, play.z);
+    equipment.rotation.y = -play.heading;
+    equipment.scale.set(.73, 1, .73);
+    equipment.userData.journeyPlayground = park.id;
+    equipment.traverse(item => {
+      if (item.isMesh) { item.castShadow = true; item.receiveShadow = true; }
+    });
+    parent.add(equipment);
+  }
   function plant(shape, color, x, y, z, width, height, depth, turn = 0) {
     const key = shape + color;
     if (!groups.has(key)) groups.set(key, { shape, color, transforms: [] });
@@ -566,6 +607,7 @@ function addPlanterPlanting(parent, planters) {
       leaf('Upright leaves', leafBase, tip, .13 + random()*.087, pick(blades), outward, (random()-.5)*.78);
     }
 
+    if (!drop) continue;
     // Start each vine inside the soil and ease it over the rim before the cascade drops.
     for (const side of [-1, 1]) {
       const length = drop*(.68 + random()*.43);

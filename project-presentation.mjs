@@ -73,6 +73,9 @@ function exhibit(file, description, caption) {
   return `<figure class="project-exhibit">${artwork}<figcaption>${caption}</figcaption></figure>`;
 }
 
+const panVideo = new URL('./data/presentation/site-pan.webm', import.meta.url).href;
+const panPoster = new URL('./data/presentation/pan-central.webp', import.meta.url).href;
+
 const slides = [
   { title: 'West Village', className: 'project-cover', text: `
     <div class="project-cover-text"><p>Studio III</p><h2>West Village</h2><p>Ground connections across Calgary’s West Village</p></div>
@@ -110,6 +113,15 @@ const slides = [
         <p><strong>124</strong> puts seating and shade on the terrace</p>
       </div>
     </div>` },
+  { title: 'Garden arcades at ground level', text: `
+    <h2>Garden arcades at ground level</h2>
+    <div class="project-exhibit-pair">
+      ${exhibit('garden-arcade-walk', 'A ground-level walk beside planting beds beneath the podium', 'A planted walk beneath the podium')}
+      ${exhibit('garden-arcade-shops', 'Ground-floor shops built into the podium beside its flared columns', 'Shops open directly onto the arcade')}
+    </div>` },
+  { title: 'The star signifier and podium', text: `
+    <h2>The star signifier and podium</h2>
+    ${exhibit('reference-star-spacing', 'High-rise and column sketches, a model detail and drawings comparing wide, moderate and close podium bays', 'The star begins where a column flares into a slab. Changing the spacing can signal an open entry, an active frontage or a more sheltered edge.')}` },
   { title: 'Atriums inside the massing', text: `
     <h2>Atriums inside the massing</h2>
     <div class="project-slide-columns">
@@ -126,26 +138,17 @@ const slides = [
       ${exhibit('model-131', 'Parcel 131 modeled with stepped podiums and landscaped terraces', 'Parcel 131 · Layered podium and landscaped terraces')}
       ${exhibit('model-137', 'Parcel 137 modeled with podium decks and glazed amenity floors', 'Parcel 137 · Glazed atrium above the podium')}
     </div>` },
-  { title: 'Journeys test everyday routes', text: `
-    <h2>Journeys test everyday routes</h2>
-    <div class="project-slide-columns">
-      ${exhibit('journeys-app', 'Older resident tracked on the route map and followed by the 3D playback camera', 'Journeys workspace with a mapped route and 3D playback')}
-      <div class="project-slide-copy">
-        <p><strong>Family outing</strong> A stop at the playground</p>
-        <p><strong>Older resident</strong> A familiar community walk</p>
-        <p><strong>Solo visitor</strong> Shops beneath a podium</p>
-        <button type="button" class="primary" data-deck-open-journeys>Open live Journeys</button>
-      </div>
+  { title: 'Arena thresholds and Tower V1', text: `
+    <h2>Arena thresholds and Tower V1</h2>
+    <div class="project-exhibit-pair">
+      ${exhibit('model-arena-thresholds', 'Arena with a white paneled shell, pale concrete bowl, blue-gray glazing and bronze staff screen', 'Arena · White aluminum shell and bronze staff screen')}
+      ${exhibit('model-tower-podium', 'Tower V1 with its existing layered slabs, glazed podium and occupied garden terrace', 'Tower V1 · Occupied base and planted terrace')}
     </div>` },
-  { title: 'The older resident’s community walk', text: `
-    <h2>The older resident’s community walk</h2>
-    <div class="project-slide-columns">
-      <figure data-figure="journey"><figcaption></figcaption></figure>
-      <div class="project-slide-copy project-parcel-stops">
-        <p><strong>063</strong><span>Read the newspaper</span></p>
-        <p><strong>058</strong><span>Feed ducks at the pond</span></p>
-        <p><strong>056–057</strong><span>Approach the community centre</span></p>
-      </div>
+  { title: 'Casino and cultural centre drawings', text: `
+    <h2>Casino and cultural centre drawings</h2>
+    <div class="project-exhibit-pair">
+      ${exhibit('reference-casino-program-section', 'Longitudinal section with thickened cut walls, coloured rooms and an orange bridge route', 'Section A–A · Programs and the garden route across the bridge')}
+      ${exhibit('reference-casino-orthographic', 'Orthographic projections showing the sloping bridge and the profiles of both wings', 'Long and end elevations · Based on the original Maya geometry')}
     </div>` },
   { title: 'Lineweight conveys light and depth', text: `
     <h2>Lineweight conveys light and depth</h2>
@@ -185,6 +188,47 @@ const slides = [
         <p><strong>Fabrication</strong> Numbered terrain layers and separate massings</p>
       </div>
     </div>` },
+  { title: 'Journeys test everyday routes', text: `
+    <h2>Journeys test everyday routes</h2>
+    <div class="project-slide-columns">
+      ${exhibit('journeys-app', 'Older resident tracked on the route map and followed by the 3D playback camera', 'Journeys workspace with a mapped route and 3D playback')}
+      <div class="project-slide-copy">
+        <p><strong>Family outing</strong> A stop at the playground</p>
+        <p><strong>Older resident</strong> A familiar community walk</p>
+        <p><strong>Solo visitor</strong> Shops beneath a podium</p>
+        <button type="button" class="primary" data-deck-open-journeys>Open live Journeys</button>
+      </div>
+    </div>` },
+  { title: 'Circulation above and below', text: `
+    <h2>Circulation above and below</h2>
+    ${exhibit('reference-circulation-depth', 'Sectional axonometric with one pedestrian on the high-convergence deck and the family walking underneath with a stroller', 'The inset locates the crossing on the family’s route to Parcel 061.')}` },
+  { title: 'Across West Village', className: 'project-site-pan', text: `
+    <h2>Across West Village</h2>
+    <figure class="project-exhibit project-pan-video">
+      <video controls playsinline preload="none" poster="${panPoster}" aria-label="West-to-east camera pan across the 3D model">
+        <source src="${panVideo}" type="video/webm">
+        <a href="${panVideo}">Download the site pan</a>
+      </video>
+      <figcaption>24 seconds · From Tower V1 through the central crossings to the arena district</figcaption>
+    </figure>
+    <div class="project-pan-print">
+      ${exhibit('pan-western', 'Western entrance and Tower V1 in the 3D model', 'Western arrival')}
+      ${exhibit('pan-central', 'Central crossings and public spaces in the 3D model', 'Central crossings')}
+      ${exhibit('pan-eastern', 'Arena district and eastern terraces in the 3D model', 'Arena district')}
+    </div>` },
+  { title: 'The older resident’s community walk', text: `
+    <h2>The older resident’s community walk</h2>
+    <div class="project-slide-columns">
+      <figure data-figure="journey"><figcaption></figcaption></figure>
+      <div class="project-slide-copy project-parcel-stops">
+        <p><strong>063</strong><span>Read the newspaper</span></p>
+        <p><strong>058</strong><span>Feed ducks at the pond</span></p>
+        <p><strong>056–057</strong><span>Approach the community centre</span></p>
+      </div>
+    </div>` },
+  { title: 'What can a familiar walk reveal?', text: `
+    <h2>What can a familiar walk reveal?</h2>
+    ${exhibit('model-overview', 'Wide view of the West Village networks, buildings, and river', 'Where Paths Wander · West Village')}` },
 ];
 
 function fillLegend(list, items) {
@@ -195,6 +239,36 @@ function fillLegend(list, items) {
     entry.append(swatch, label);
     list.append(entry);
   }
+}
+
+function slideOverview(pages, select) {
+  const article = document.createElement('article');
+  article.className = 'project-slide project-overview';
+  article.setAttribute('aria-label', 'Slide overview');
+  article.innerHTML = '<h2>Slide overview</h2><div class="project-overview-grid"></div>';
+  const grid = article.lastElementChild;
+  pages.forEach((page, index) => {
+    const label = page.getAttribute('aria-label');
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.setAttribute('aria-label', `Slide ${index + 1} · ${label}`);
+    card.innerHTML = `<span class="project-overview-thumb" aria-hidden="true"></span><span class="project-overview-number">${index + 1}</span>`;
+    const preview = page.cloneNode(true);
+    preview.inert = true;
+    for (const video of preview.querySelectorAll('video')) {
+      video.replaceWith(Object.assign(document.createElement('img'), { src: video.poster, alt: '' }));
+    }
+    for (const drawing of preview.querySelectorAll('svg')) {
+      const copy = new XMLSerializer().serializeToString(drawing);
+      const source = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(copy);
+      drawing.replaceWith(Object.assign(document.createElement('img'), { src: source, alt: '' }));
+    }
+    for (const control of preview.querySelectorAll('button')) control.remove();
+    card.firstElementChild.append(preview);
+    card.addEventListener('click', () => select(index));
+    grid.append(card);
+  });
+  return article;
 }
 
 let activeCleanup;
@@ -218,6 +292,7 @@ export async function showProjectPresentation(dialog, getStudy, mountJourneys) {
   const signal = listeners.signal;
   let unmountJourneys;
   function showJourneys(active) {
+    if (active) stage.querySelectorAll('video').forEach(video => video.pause());
     if (active === Boolean(unmountJourneys)) return;
     if (active) {
       livePanel.hidden = false;
@@ -267,13 +342,19 @@ export async function showProjectPresentation(dialog, getStudy, mountJourneys) {
     jump.add(new Option(label, index));
     return page;
   });
+  const overview = slideOverview(pages, index => { show(index); stage.focus({ preventScroll: true }); });
+  jump.add(new Option(overview.getAttribute('aria-label'), pages.length));
+  pages.push(overview);
   stage.replaceChildren(...pages);
   stage.querySelector('[data-deck-open-journeys]').addEventListener('click', () => showJourneys(true), { signal });
   live.addEventListener('click', () => showJourneys(!unmountJourneys), { signal });
   let current = 0;
   function show(index) {
     current = Math.min(pages.length - 1, Math.max(index, 0));
-    for (const [i, page] of pages.entries()) page.toggleAttribute('hidden', i !== current);
+    for (const [i, page] of pages.entries()) {
+      page.toggleAttribute('hidden', i !== current);
+      if (i !== current) page.querySelector('video')?.pause();
+    }
     jump.value = current;
     count.value = `${current + 1} / ${pages.length}`;
     previous.disabled = current === 0;
@@ -289,7 +370,8 @@ export async function showProjectPresentation(dialog, getStudy, mountJourneys) {
     if (dialog.open) window.print();
   }, { signal });
   dialog.addEventListener('keydown', event => {
-    if (unmountJourneys || event.target === jump || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (unmountJourneys || event.target === jump || event.target instanceof HTMLVideoElement
+      || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === 'ArrowRight' || event.key === 'PageDown') show(current + 1);
     else if (event.key === 'ArrowLeft' || event.key === 'PageUp') show(current - 1);
     else return;

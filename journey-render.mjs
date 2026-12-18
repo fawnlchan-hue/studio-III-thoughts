@@ -60,7 +60,7 @@ function detailMaterial(source, finish) {
   const role = Object.hasOwn(finishes, finish) ? finish : 'default';
   const [tone, roughness, metalness, frequency, amount] = finishes[role];
   const color = source.color.clone();
-  if (tone && !(source.userData.keepStudyColor && ['network', 'deckEdge'].includes(role))) {
+  if (tone && !source.userData.keepStudyColor) {
     color.lerp(new THREE.Color(tone), .78);
   }
   const material = new THREE.MeshStandardMaterial({

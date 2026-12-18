@@ -136,6 +136,7 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
   const supports = Array.from({ length: podiumTiers }, () => []);
   const enclosures = Array.from({ length: podiumTiers }, () => []);
   const shell = hasPodiumShell(config.use);
+  const arcade = config.podiumGround === 'arcade';
   const commercialType = config.use === 'commercial' ? config.commercialType : undefined;
   const opening = passage ? [passage.cut, ...(passage.branch ? [passage.branch.cut] : [])] : [];
   // Round the source footprint before a podium spread can turn a sharp tip into a small arc.
@@ -180,15 +181,16 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
         .map(bed => ringsOf(bed).map(ring => ring.map(xy))) });
     }
   }
-  const posts = shell ? podiumPosts(supports, slabs, enclosures, sample, grade, outline) : [];
+  const posts = shell ? podiumPosts(supports, slabs, enclosures, sample, grade, outline, arcade) : [];
   const prepared = supportedPodium(slabs, posts);
-  const supportedEdges = supportPodiumEdges(prepared, level, sample, grade, passage, opening, shell, glazing);
+  const supportedEdges = supportPodiumEdges(prepared, level, sample, grade, passage, opening, shell, glazing, arcade);
   const standing = supportedPodium(supportedEdges.slabs, supportedEdges.posts);
   const retained = new Set(standing.slabs);
   const occupiedGlazing = glazing.filter(({ a, b, rooms }) => rooms.some(room => retained.has(room)
     || standing.slabs.some(slab => slab.bearingSource === room && [a,b].every(point =>
       offset(podiumFootprint(slab), .08).some(ring => Clipper.Clipper.PointInPolygon(toPath([point])[0],ring) !== 0)))));
-  const bodyBearing = podiumBodyBearing(bearingRooms, retained, podiumTiers);
+  const arcadeDeck = arcade ? standing.slabs.filter(slab => slab.tier === 0 && slab.band && !slab.spansPassage) : [];
+  const bodyBearing = podiumBodyBearing(bearingRooms, retained, podiumTiers, arcadeDeck);
   return { ...standing, terraces: podiumTerraces(terraces, standing.slabs), glazing: occupiedGlazing, bodyBearing };
 
   function addSlab(raw, floor, ceiling, tier, followsGround, spansPassage = false) {
@@ -203,7 +205,7 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
       const underside = Math.max(floor, ceiling - .36);
       if (followsGround) {
         supports[tier].push({ rims, floor, top: underside });
-        const infill = podiumInfill(rawRims);
+        const infill = podiumInfill(rawRims, arcade);
         const cores = bearingCore.length ? intersection(rawRims, bearingCore).flatMap(ringsOf) : [];
         const rooms = cores.length ? boolean([...infill.flatMap(ringsOf), ...cores], [], Clipper.ClipType.ctUnion) : infill;
         for (const room of rooms) addBody(room, underside);
@@ -234,12 +236,17 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
     function addBody(shape, top) {
       shape = filletMassingCorners(shape);
       if (!shape) return;
-      if (followsGround) push(shape, floor - .18, floor, false, true, false, true);
+      const shop = arcade && followsGround;
+      if (followsGround && !shop) push(shape, floor - .18, floor, false, true, false, true);
       if (shell) enclosures[tier].push(...ringsOf(shape));
-      const { solids, panes } = glazed && top - floor >= 1
-        ? podiumWindowBays(shape, commercialType, tier) : { solids: [shape], panes: [] };
+      const { solids, panes } = (shop || glazed) && top - floor >= 1
+        ? podiumWindowBays(shape, shop ? arcadeFrontage(commercialType) : commercialType, tier, shop)
+        : { solids: [shape], panes: [] };
       const rooms = solids.map(solid => push(solid, floor, top, false, followsGround));
-      for (const room of rooms) room.spansPassage = spansPassage;
+      for (const room of rooms) {
+        room.spansPassage = spansPassage;
+        if (shop) groundArcadeRoom(room, sample, grade);
+      }
       bearingRooms.push({ top, tier, paths: ringsOf(shape), rooms, spansPassage, recessed: panes.length > 0 });
       for (const pane of panes) glazing.push({ ...pane, floor, top, tier, followsGround, grade, rooms });
     }
@@ -258,6 +265,13 @@ function podiumSlabs(outline, limits, courtyards, top, config, sample, passage =
 }
 
 const podiumFootprint = ({ polygon, holes }) => [polygon, ...holes].map(toPath);
+
+function groundArcadeRoom(room, sample, grade) {
+  room.arcadeShop = true;
+  for (const ring of [room.polygon, ...room.holes]) for (const point of ring) {
+    point.base = Math.min(0, sample(point.x, point.z, grade) - room.y - .14);
+  }
+}
 
 function podiumTerraces(terraces, slabs) {
   const decks = Map.groupBy(slabs, slab => Math.round((slab.y + slab.height) * scale));
@@ -328,7 +342,7 @@ function sealPodiumRoof(result, top, limits, occupied = []) {
   }
 }
 
-function podiumBodyBearing(rooms, retained, tiers) {
+function podiumBodyBearing(rooms, retained, tiers, arcadeDeck) {
   let bearing;
   for (let tier = 0; tier < tiers; tier++) {
     const enclosed = union(rooms.filter(room => room.tier === tier && !room.spansPassage).flatMap(room => {
@@ -336,15 +350,16 @@ function podiumBodyBearing(rooms, retained, tiers) {
       // Keep the upper footprint behind recessed glazing while ignoring the shapes of the individual bays.
       return room.recessed ? intersection(offset(room.paths, -podiumWindowRecess - .01), solids).flatMap(ringsOf) : solids;
     }));
-    if (!enclosed.length) return [];
-    // A deck or a passage roof cannot extend the continuous podium body beneath a mass.
-    bearing = tier ? intersection(bearing, enclosed).flatMap(ringsOf) : enclosed;
+    // The arcade's transfer slab rests on the room cores and columns rather than a continuous wall.
+    const floor = !tier && arcadeDeck.length ? offset(union(arcadeDeck.flatMap(podiumFootprint)), -.72, .065) : enclosed;
+    if (!floor.length) return [];
+    bearing = tier ? intersection(bearing, floor).flatMap(ringsOf) : floor;
     if (!bearing.length) return [];
   }
   return bearing;
 }
 
-function supportPodiumEdges({ slabs, posts }, level, sample, grade, passage, opening, shell, glazing) {
+function supportPodiumEdges({ slabs, posts }, level, sample, grade, passage, opening, shell, glazing, arcade) {
   const supported = [];
   const props = [];
   const reach = 2.75;
@@ -376,8 +391,9 @@ function supportPodiumEdges({ slabs, posts }, level, sample, grade, passage, ope
         && (!tier || areaOf(intersection(podiumFootprint(post), landing).flatMap(ringsOf)) >= .01));
       let candidates = tier > 0 ? intersection(ledges, landing).flatMap(ringsOf) : ledges;
       if (passage && floor < passage.ceiling) candidates = difference(candidates, opening).flatMap(ringsOf);
-      const cap = shell ? .36 : .25;
-      const depth = shell ? .135 : cap;
+      const arcadePier = arcade && !tier;
+      const cap = arcadePier ? .59 : shell ? .36 : .25;
+      const depth = arcadePier ? .47 : shell ? .135 : cap;
       const core = offset(candidates, -cap - .045, .035);
       for (const ring of core.filter(ring => Clipper.Clipper.Orientation(ring))) {
         const line = ring.map(xy);
@@ -393,7 +409,7 @@ function supportPodiumEdges({ slabs, posts }, level, sample, grade, passage, ope
             const y = tier ? floor : sample(x, z, grade) - .08;
             if (slab.y - y < .65) continue;
             const angle = Math.atan2(b.z - a.z, b.x - a.x);
-            const waist = shell ? .31 : 1;
+            const waist = arcadePier ? .66 : shell ? .31 : 1;
             const polygon = Array.from({ length: 8 }, (_, i) => {
               const turn = Math.PI * i / 4;
               const u = Math.cos(turn) * cap * waist, v = Math.sin(turn) * depth * waist;
@@ -401,6 +417,7 @@ function supportPodiumEdges({ slabs, posts }, level, sample, grade, passage, ope
             });
             const post = { x, y, z, top: slab.y, cap, depth, angle, footing: tier ? undefined : floor, straight: !shell,
               polygon, holes: [], tier, levels: 1 };
+            if (arcadePier) post.waist = waist;
             stations.push(post);
             props.push(post);
           }
@@ -483,7 +500,16 @@ function supportedPodium(slabs, posts) {
   }
 }
 
-function podiumInfill(rims) {
+function podiumInfill(rims, arcade) {
+  if (arcade) {
+    const setback = Math.min(3.6, Math.max(2.25, Math.sqrt(areaOf(rims)) * .14));
+    for (const inset of [setback, 1.55]) {
+      const rooms = boolean(offset(rims, -inset, .08), [], Clipper.ClipType.ctUnion)
+        .filter(room => areaOf(ringsOf(room)) >= 15 && usableFootprint(room, 3.2));
+      if (rooms.length) return rooms;
+    }
+    return [];
+  }
   const firstInset = Math.min(1.45, Math.max(1.05, Math.sqrt(areaOf(rims)) * .075));
   for (const inset of [firstInset, .75]) {
     const rooms = boolean(offset(rims, -inset, .1), [], Clipper.ClipType.ctUnion)
@@ -493,7 +519,9 @@ function podiumInfill(rims) {
   return [];
 }
 
-function podiumWindowBays(shape, type, tier) {
+const arcadeFrontage = type => ['retail', 'dining', 'bar'].includes(type) ? type : 'mixed';
+
+function podiumWindowBays(shape, type, tier, shop = false) {
   const rims = ringsOf(shape);
   const cuts = [], panes = [];
   const ring = shape.outer.map(xy);
@@ -508,21 +536,23 @@ function podiumWindowBays(shape, type, tier) {
     const count = Math.max(1, Math.round(run / (typical?.bay ?? 5.2))), bay = run / count;
     for (let j = 0; j < count; j++) {
       const program = commercialFrontage(type, tier, panes.length);
-      if (j % 4 === 3) continue;
+      if (!shop && j % 4 === 3) continue;
       const pier = Math.min(commercialFrontages[program]?.pier ?? .72, bay * .25);
       const left = j * bay + pier, right = (j + 1) * bay - pier;
       const strip = start => toPath([point(left, start), point(right, start), point(right, podiumWindowRecess), point(left, podiumWindowRecess)]);
       // At a narrow return or a courtyard wall, leave solid enough for the entire recess.
       if (difference([strip(.018)], rims).length) continue;
       cuts.push(strip(-.02));
-      panes.push({ a: point(left, .08), b: point(right, .08), program, nx: orientation * dz, nz: -orientation * dx });
+      const pane = { a: point(left, .08), b: point(right, .08), program, nx: orientation * dz, nz: -orientation * dx };
+      if (shop) pane.shopfront = true;
+      panes.push(pane);
     }
   }
   const solids = cuts.length ? difference(rims, cuts) : [shape];
   return { solids, panes };
 }
 
-function podiumPosts(levels, slabs, enclosures, sample, grade, massing) {
+function podiumPosts(levels, slabs, enclosures, sample, grade, massing, arcade = false) {
   const decks = levels.map((_, tier) => union(slabs.filter(slab => slab.tier === tier && slab.band)
     .flatMap(slab => [slab.polygon, ...slab.holes].map(toPath))));
   const bays = levels.map((parts, tier) => {
@@ -542,7 +572,8 @@ function podiumPosts(levels, slabs, enclosures, sample, grade, massing) {
     const edges = rim.map((point, i) => Math.hypot(point.x - rim[(i + 1) % rim.length].x, point.z - rim[(i + 1) % rim.length].z));
     const perimeter = edges.reduce((sum, length) => sum + length, 0);
     const count = Math.max(1, Math.min(12, Math.round(perimeter / 7.2)));
-    const profiles = tier > 0 ? [[1.08, .30], [.95, .205], [.76, .15]] : [[.92, .92], [.52, .52]];
+    const profiles = tier > 0 ? [[1.08, .30], [.95, .205], [.76, .15]]
+      : arcade ? [[1.09, .91], [.86, .72], [.63, .54]] : [[.92, .92], [.52, .52]];
     const atStation = (distance, [cap, depth]) => {
       let edge = 0;
       while (distance > edges[edge] && edge + 1 < edges.length) distance -= edges[edge++];
@@ -576,7 +607,13 @@ function podiumPosts(levels, slabs, enclosures, sample, grade, massing) {
         const y = level ? floor : sample(x, z, grade) - .08;
         if (top - y < .65) break;
         stations[level].push(station);
-        segments.push({ x, y, z, top, cap, depth, angle, polygon, holes: [], tier: level, footing: level ? undefined : floor });
+        const segment = { x, y, z, top, cap, depth, angle, polygon, holes: [], tier: level, footing: level ? undefined : floor };
+        if (arcade && !level) {
+          segment.waist = .66;
+          const stretch = segment.waist / .31;
+          segment.polygon = polygon.map(point => ({ x: x + (point.x - x) * stretch, z: z + (point.z - z) * stretch }));
+        }
+        segments.push(segment);
       }
       for (const segment of segments) posts.push({ ...segment, levels: segments.length });
     }
@@ -1436,7 +1473,10 @@ function podiumPassage(cell, outline, config, sample, connect, bearingCore = [])
   const manual = config.podiumAccess === 'manual';
   const turns = manual ? [config.openingTurn ?? 0] : [0, 22.5, -22.5, 45, -45, 67.5, -67.5, 90];
   const placements = turns.flatMap(turn => (manual ? [config.openingShift ?? 0] : connect ? [0,-2.6,2.6] : [0]).map(shift => ({ turn,shift })));
-  const width = Math.min(Math.max(minPodiumPassageWidth, config.openingWidth ?? fillDefaults.openingWidth), middle.radius * 1.65);
+  const target = config.openingWidth ?? fillDefaults.openingWidth;
+  const landscaped = config.podiumGround === 'arcade';
+  const preferredWidth = !manual && landscaped ? Math.max(target, Math.min(9, middle.radius * .86)) : target;
+  const width = Math.min(Math.max(minPodiumPassageWidth, preferredWidth), middle.radius * 1.65);
   const headroom = Math.max(minPodiumHeadroom, config.podiumClearance ?? fillDefaults.podiumClearance);
   const massArea = areaOf(outline);
   const choices = [];
@@ -1493,7 +1533,7 @@ function podiumPassage(cell, outline, config, sample, connect, bearingCore = [])
   }
 
   function findBranch() {
-    const widthBranch = minPodiumPassageWidth;
+    const widthBranch = Math.max(minPodiumPassageWidth, landscaped ? width * .65 : 0);
     for (const axis of choices.slice(1)) {
       if (Math.abs(Math.sin((axis.turn - best.turn) * Math.PI / 180)) < .57) continue;
       const a = axis.basis.local(best.point(best.left)), b = axis.basis.local(best.point(best.right));
@@ -1524,16 +1564,20 @@ function landscapedPodium(cell, outline, limits, exclusions, top, config, sample
   const podiumHeight = podiumTotalHeight(config);
   const groundBoundary = config.groundBoundary ?? cell.paths;
   const planted = config.podiumGround !== 'off';
-  const gardenWidth = Math.min(3.8, Math.max(2.25, Math.sqrt(areaOf(groundBoundary)) * .095));
-  const inner = planted && limits ? union([...offset(groundBoundary, -gardenWidth, .14), ...outline]) : [];
-  const terraceLimits = inner.length ? intersection(limits, inner).flatMap(ringsOf) : limits;
+  const arcade = config.podiumGround === 'arcade';
+  const gardenWidth = arcade ? Math.min(7.6, Math.max(3.8, Math.sqrt(areaOf(groundBoundary)) * .16))
+    : Math.min(3.8, Math.max(2.25, Math.sqrt(areaOf(groundBoundary)) * .095));
   const direction = config.terraceDirection ?? terraceBearing(cell, config.podiumTerraceSide, passage);
+  const gardenEdge = offset(groundBoundary, -gardenWidth, .14);
+  const terraceInterior = arcade ? shiftFootprint(gardenEdge, direction, -gardenWidth * .42) : gardenEdge;
+  const inner = planted && limits ? union([...terraceInterior, ...outline]) : [];
+  const terraceLimits = inner.length ? intersection(limits, inner).flatMap(ringsOf) : limits;
   const { slabs, terraces, posts, glazing, bodyBearing } = podiumSlabs(outline, terraceLimits, exclusions, top,
     { ...config, terraceDirection: direction, podiumHeight },
     sample, passage, bearingCore);
   const forecourt = config.forecourtOutline?.length ? [toPath(config.forecourtOutline)] : [];
   const groundOccupied = [...slabs.filter(slab => slab.grounded), ...posts.filter(post => post.tier === 0)];
-  const groundBeds = planted ? plantingAtGrade(groundBoundary, outline, slabs, [...exclusions, ...forecourt], passage, config.podiumSpread) : [];
+  const groundBeds = planted && !arcade ? plantingAtGrade(groundBoundary, outline, slabs, [...exclusions, ...forecourt], passage, config.podiumSpread) : [];
   return { slabs, terraces, posts, glazing, bodyBearing, groundBeds, groundOccupied, passage, top };
 }
 
@@ -1558,6 +1602,118 @@ function plantingAtGrade(boundary, outline, slabs, exclusions, passage, spread) 
   return beds.filter(bed => areaOf(ringsOf(bed)) > 2).map(bed => ringsOf(bed).map(ring => ring.map(xy)));
 }
 
+function finishGardenArcade(platform, cell, config, sample) {
+  if (config.podiumGround !== 'arcade') return;
+  const slabs = platform.podiums ?? platform.slabs;
+  const first = slabs.filter(slab => slab.tier === 0 && slab.band);
+  if (!first.length) return;
+  const boundary = config.groundBoundary ?? cell.paths;
+  const datum = (x, z) => sample(x, z, cell.y);
+  const roof = union(first.flatMap(podiumFootprint));
+  const rooms = union(slabs.filter(slab => slab.grounded && !slab.podiumFoundation).flatMap(podiumFootprint));
+  const walks = [platform.passage, platform.passage?.branch].filter(Boolean).map(walk => walk.cut);
+  const existing = [...(config.pathCuts ?? []), ...(config.forecourtOutline?.length ? [toPath(config.forecourtOutline)] : []),
+    ...(platform.courtyard?.paving ?? []).flatMap(rings => rings.map(toPath)),
+    ...(platform.courtyard?.border ?? []).flatMap(rings => rings.map(toPath))];
+  const demarcation = offset(roof, .56, .08);
+  const direction = terraceBearing(cell, config.podiumTerraceSide, platform.passage);
+  const apron = intersection(boundary, shiftFootprint(demarcation, direction, 3.6)).flatMap(ringsOf);
+  const clear = intersection(boundary, difference(union([...demarcation, ...apron]), union([...rooms, ...existing, ...walks]))
+    .flatMap(ringsOf)).flatMap(ringsOf);
+  const frontage = offset(rooms, 1.65, .09);
+  const columns = (platform.posts ?? []).filter(post => post.tier === 0).flatMap(podiumFootprint);
+  const sheltered = intersection(clear, offset(roof, -.12, .09)).flatMap(ringsOf);
+  const entry = platform.passage ? { points: platform.passage.points, paths: offset(walks, .60, .09) }
+    : arcadeEntryWalk(boundary, cell, direction);
+  const walkable = union([...frontage, ...entry.paths]);
+  const posts = offset(columns, .26, .07);
+  const courts = arcadeCourts(sheltered, walkable, entry.points, posts);
+  const pockets = difference(sheltered, union([...walkable, ...posts, ...courts.map(court => court.path)])).flatMap(ringsOf);
+  const shadeBeds = boolean(roundFootprint(offset(pockets, -.16, .08), .27), [], Clipper.ClipType.ctUnion)
+    .filter(bed => areaOf(ringsOf(bed)) >= 3 && offset(ringsOf(bed), -.42, .08).length);
+  const paving = difference(clear, shadeBeds.flatMap(ringsOf));
+  const garden = intersection(boundary, offset(roof, Math.max(10, config.podiumSpread + 7), .15)).flatMap(ringsOf);
+  const beds = difference(garden, offset(union([...roof, ...clear, ...existing, ...walks]), .29, .09));
+  const plants = beds.filter(bed => areaOf(ringsOf(bed)) > 4 && offset(ringsOf(bed), -.61, .07).length);
+  platform.groundBeds = plants.map(bed => ringsOf(bed).map(ring => ring.map(xy)));
+  platform.groundShadeBeds = shadeBeds.map(bed => ringsOf(bed).map(ring => ring.map(xy)));
+  platform.groundPaving = paving.filter(part => areaOf(ringsOf(part)) > 1.4).map(part => ringsOf(part).map(ring => ring.map(xy)));
+  platform.groundSeating = courts.map(court => court.bench);
+  platform.groundPlants = [...plants.flatMap(bed => plantedEdge(bed, false)), ...shadeBeds.flatMap(bed => plantedEdge(bed, true))];
+
+  function plantedEdge(bed, shade) {
+    const rings = offset(ringsOf(bed), shade ? -.48 : -.67, .10).filter(ring => Clipper.Clipper.Orientation(ring));
+    const points = [];
+    const spacing = shade ? 1.22 : 1.85;
+    for (const ring of rings) {
+      let next = 1.15;
+      for (const [i, a] of ring.map(xy).entries()) {
+        const b = xy(ring[(i + 1) % ring.length]);
+        const run = Math.hypot(b.x - a.x, b.z - a.z);
+        if (run < .002) continue;
+        for (; next < run && points.length < 36; next += spacing) {
+          const t = next / run;
+          const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
+          const seed = Math.abs(Math.round(x * 4099 + z * 2347));
+          points.push({ kind: 'trailPlant', x, z, y: datum(x, z) + .24, seed,
+            normal: [(a.z - b.z) / run, (b.x - a.x) / run], height: shade ? .34 + (seed % 8) * .051 : .46 + (seed % 8) * .073,
+            drop: 0, flowers: !shade && seed % 5 < 3 });
+        }
+        next -= run;
+        if (points.length >= 36) break;
+      }
+    }
+    return points;
+  }
+}
+
+function arcadeEntryWalk(boundary, cell, direction) {
+  const { x, z } = cell.center;
+  const at = (along, across) => [x + direction.x * along - direction.z * across, z + direction.z * along + direction.x * across];
+  const along = boundary.flat().map(point => (point.X / scale - x) * direction.x + (point.Y / scale - z) * direction.z);
+  const start = Math.min(...along) - 1.4, length = Math.max(...along) + 1.4 - start;
+  const width = Math.min(2.45, Math.max(1.65, Math.sqrt(areaOf(boundary)) * .065));
+  const bend = Math.min(3, length * .084);
+  const markers = Array.from({ length: 15 }, (_, i) => i / 14);
+  const across = t => bend * Math.sin(t * Math.PI * 2) * Math.sin(t * Math.PI);
+  const edge = side => markers.map(t => at(start + t * length, across(t) + side * width * (.86 + .14 * Math.cos(t * Math.PI * 2))));
+  return { paths: [solidPath(path([...edge(-1), ...edge(1).reverse()]))],
+    points: markers.map(t => { const [x, z] = at(start + t * length, across(t)); return { x, z }; }) };
+}
+
+function arcadeCourts(sheltered, walkable, points, posts) {
+  const area = areaOf(sheltered);
+  if (area < 45) return [];
+  const available = difference(sheltered, posts).flatMap(ringsOf);
+  const width = area < 160 ? 2.25 : 2.8;
+  const candidates = [];
+  for (let i = 1; i < points.length - 1; i++) {
+    const a = points[i - 1], b = points[i + 1];
+    const span = Math.hypot(b.x - a.x, b.z - a.z);
+    if (span < .10) continue;
+    const nx = (a.z - b.z) / span, nz = (b.x - a.x) / span;
+    const station = points[i];
+    for (const side of [-1, 1]) for (const setback of [width + 1.4, width + 3.1]) {
+      const x = station.x + nx * setback * side, z = station.z + nz * setback * side;
+      const footprint = solidPath(path(Array.from({ length: 20 }, (_, j) => {
+        const angle = j * Math.PI / 10;
+        return [x + width * Math.cos(angle), z + width * Math.sin(angle)];
+      })));
+      if (areaOf(difference([footprint], available).flatMap(ringsOf)) > .055) continue;
+      const overlap = areaOf(intersection([footprint], walkable).flatMap(ringsOf));
+      if (overlap < 1.3 || overlap > areaOf([footprint]) * .54) continue;
+      candidates.push({ x, z, path: footprint, overlap, bench: { kind: 'bench', radius: .92,
+        x: x + nx * width * .60 * side, z: z + nz * width * .60 * side, turn: Math.atan2(b.z - a.z, b.x - a.x) } });
+    }
+  }
+  const selected = [];
+  for (const candidate of candidates.sort((a, b) => a.overlap - b.overlap)) {
+    if (selected.every(court => Math.hypot(candidate.x - court.x, candidate.z - court.z) > width * 3.2)) selected.push(candidate);
+    if (selected.length >= (area > 350 ? 2 : 1)) break;
+  }
+  return selected;
+}
+
 export function buildingPodium(cell, rings, top, config, sample, connect) {
   const outline = rings.map(toPath);
   const parts = boolean(outline, [], Clipper.ClipType.ctUnion);
@@ -1572,6 +1728,7 @@ export function buildingPodium(cell, rings, top, config, sample, connect) {
   const safe = difference(site.paths, courts).flatMap(ringsOf);
   const deck = sealPlatformSlabs({ podiums:platform.slabs, passage:platform.passage }, platform.top, safe);
   platform.terraces = podiumRoofTerraces(platform.terraces, deck, outline, platform.top, config);
+  finishGardenArcade(platform, cell, { ...config, groundBoundary: config.groundBoundary ?? cell.paths }, sample);
   return platform;
 }
 
@@ -1616,11 +1773,13 @@ export function generateMassing(cell, config, sample, palette, connect) {
   if (hasPodium) {
     const span = Math.min(cell.box[2] - cell.box[0], cell.box[3] - cell.box[1]);
     const fillInset = (1 - config.occupancy / 100) * Math.min(span / 2, Math.sqrt(result.availableArea) / 2);
-    const terraceShoulder = Math.min(7.5, span * .15, config.podiumSpread * .78) * (broadPodium ? .48 : 1);
+    const arcade = config.podiumGround === 'arcade';
+    const terraceShoulder = arcade ? Math.min(8, span * .19, 2.4 + config.podiumSpread * .78)
+      : Math.min(7.5, span * .15, config.podiumSpread * .78) * (broadPodium ? .48 : 1);
     const approach = config.podiumTerraceSide === 'approach' ? podiumPassage(cell, parents, config, sample, connect) : null;
     terraceDirection = terraceBearing(cell, config.podiumTerraceSide, approach);
     const inset = offset(parents, -Math.max(fillInset, terraceShoulder));
-    upperLimit = intersection(shiftFootprint(inset, terraceDirection, -terraceShoulder * .46), parents).flatMap(ringsOf);
+    upperLimit = intersection(shiftFootprint(inset, terraceDirection, -terraceShoulder * (arcade ? .70 : .46)), parents).flatMap(ringsOf);
   }
   const basis = axes(cell.paths[0], cell.center, 0);
   const bounds = localBounds(parents, basis);
@@ -1894,6 +2053,7 @@ export function generateMassing(cell, config, sample, palette, connect) {
   }
   if (!result.masses.length && split) return simpler();
   if (court && result.masses.length) result.courtyard = courtyardPaving(court, parents);
+  if (hasPodium) finishGardenArcade(result, cell, config, sample);
   if (['library', 'museum'].includes(config.amenityProgram)) {
     result.amenity = amenityBuilding(config.amenityProgram, result.masses, (ring, form) => !difference([solidPath(toPath(ring))],
       form ? [form.polygon, ...form.holes].map(toPath) : parents).length);
@@ -1968,6 +2128,7 @@ function seatExistingMassing(cell, result, config, sample, connect) {
   supportPodiumSpans(result, config, sample, cell.y);
   result.builtArea = areaOf(union(result.groundOccupied.flatMap(podiumFootprint)));
   result.terraces = podiumRoofTerraces(result.terraces, deck, occupied, platform.top, config);
+  finishGardenArcade(result, cell, config, sample);
   if (['library', 'museum'].includes(config.amenityProgram)) {
     result.amenity = amenityBuilding(config.amenityProgram, result.masses, (ring, form) => !difference([solidPath(toPath(ring))],
       form ? shapePaths(form) : envelope).length);
@@ -1979,6 +2140,8 @@ function compactPodium(occupied, envelope, top, config, sample) {
   const { x, z, grade, color, podiumTiers, podiumSpread } = config;
   let y = top - podiumTotalHeight(config);
   const slabs = [], glazing = [];
+  const supports = Array.from({ length: podiumTiers }, () => []);
+  const enclosures = Array.from({ length: podiumTiers }, () => []);
   for (let tier = 0; tier < podiumTiers; tier++) {
     const grounded = tier === 0;
     const height = grounded ? podiumGroundStoreyHeight(config) : podiumStoreyHeight(config);
@@ -1989,13 +2152,18 @@ function compactPodium(occupied, envelope, top, config, sample) {
     for (const part of parts) {
       const rim = ringsOf(part);
       const inset = intersection(occupied, rim).flatMap(ringsOf);
-      const bodies = boolean([...offset(rim, -.38), ...inset], [], Clipper.ClipType.ctUnion);
       const underside = y + height - capDepth;
+      const arcade = grounded && config.podiumGround === 'arcade' && offset(rim, -1.25, .05).length;
+      const bodies = arcade ? podiumInfill(rim, true) : boolean([...offset(rim, -.38), ...inset], [], Clipper.ClipType.ctUnion);
+      if (arcade) supports[tier].push({ rims: rim, floor: y, top: underside });
       for (const body of bodies) {
-        if (grounded) add(body, y - .18, y, false, true, true);
-        const { solids, panes } = config.podiumGlazing === 'blue' ? podiumWindowBays(body, config.commercialType, tier)
+        enclosures[tier].push(...ringsOf(body));
+        if (grounded && !arcade) add(body, y - .18, y, false, true, true);
+        const { solids, panes } = arcade || config.podiumGlazing === 'blue'
+          ? podiumWindowBays(body, arcade ? arcadeFrontage(config.commercialType) : config.commercialType, tier, arcade)
           : { solids: [body], panes: [] };
         const rooms = solids.map(solid => add(solid, y, underside, false, grounded));
+        if (arcade) for (const room of rooms) groundArcadeRoom(room, sample, grade);
         for (const pane of panes) glazing.push({ ...pane, floor:y, top:underside, tier, followsGround:grounded, grade, rooms });
       }
       add(part, underside, y + height, true, false);
@@ -2014,8 +2182,9 @@ function compactPodium(occupied, envelope, top, config, sample) {
       return slab;
     }
   }
-  return { slabs, top, terraces: [], posts: [], glazing, groundBeds: [], passage: null,
-    groundOccupied: slabs.filter(slab => slab.grounded) };
+  const posts = supports[0]?.length ? podiumPosts(supports, slabs, enclosures, sample, grade, occupied, true) : [];
+  return { slabs, top, terraces: [], posts, glazing, groundBeds: [], passage: null,
+    groundOccupied: [...slabs.filter(slab => slab.grounded), ...posts] };
 }
 
 function sealPlatformSlabs(result, top, limits, occupied = []) {
@@ -2038,7 +2207,10 @@ function supportPodiumSpans(result, config, sample, grade) {
     ...bridges.filter(bridge => bridge.floor === 0)];
   const walkCuts = passage ? [passage.cut, ...(passage.branch ? [passage.branch.cut] : [])].map(solidPath) : [];
   const blocked = [...(config.pathCuts ?? []), ...walkCuts];
-  const cap = .52, depth = .25;
+  const arcade = config.podiumGround === 'arcade';
+  const cap = arcade ? .69 : .52, depth = arcade ? .39 : .25;
+  const setback = arcade ? depth + .12 : .34;
+  const waist = arcade ? .66 : .31;
   for (const span of spans) {
     const footprint = podiumFootprint(span);
     const nearby = podiums.filter(slab => slab.y < span.y - .01
@@ -2056,8 +2228,8 @@ function supportPodiumSpans(result, config, sample, grade) {
       const stations = Math.max(1, Math.round(run / 4.8));
       for (let station = 0; station < stations; station++) {
         const distance = (station + .5) * run / stations;
-        const x = a.x + dx * distance - dz * direction * .34;
-        const z = a.z + dz * distance + dx * direction * .34;
+        const x = a.x + dx * distance - dz * direction * setback;
+        const z = a.z + dz * distance + dx * direction * setback;
         const y = sample(x, z, grade) - .08;
         if (span.y - y < 1.6 || posts.some(post => Math.abs(post.top - span.y) < .5 && Math.hypot(post.x - x, post.z - z) < 4.1)) continue;
         const at = (u, v) => ({ x: x + dx * u - dz * v, z: z + dz * u + dx * v });
@@ -2065,9 +2237,10 @@ function supportPodiumSpans(result, config, sample, grade) {
         if (difference([head], clear).length) continue;
         const polygon = Array.from({ length: 8 }, (_, corner) => {
           const angle = corner * Math.PI / 4;
-          return at(Math.cos(angle) * cap * .31, Math.sin(angle) * depth * .31);
+          return at(Math.cos(angle) * cap * waist, Math.sin(angle) * depth * waist);
         });
         const post = { x, z, y, top:span.y, cap, depth, angle:Math.atan2(dz,dx), polygon, holes:[], tier:0, levels:1, spanSupport:true };
+        if (arcade) post.waist = waist;
         posts.push(post);
         result.groundOccupied.push(post);
       }

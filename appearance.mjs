@@ -133,6 +133,30 @@ export function terrainPaint([west, north, east, south], baseColor) {
 
 const textures3d = new Map();
 
+let stoneJointMap;
+export function pavingFinish() {
+  if (stoneJointMap) return stoneJointMap;
+  const tile = Object.assign(document.createElement('canvas'), { width: 128, height: 128 });
+  const pen = tile.getContext('2d');
+  for (const [row, col, value] of [[0,0,251],[0,1,248],[1,0,246],[1,1,252]]) {
+    pen.fillStyle = `rgb(${value}, ${value}, ${value})`;
+    pen.fillRect(col * 64, row * 64, 64, 64);
+  }
+  pen.strokeStyle = '#dededc';
+  pen.lineWidth = 1.4;
+  pen.beginPath();
+  for (const at of [0, 64, 128]) {
+    pen.moveTo(at, 0); pen.lineTo(at, 128);
+    pen.moveTo(0, at); pen.lineTo(128, at);
+  }
+  pen.stroke();
+  stoneJointMap = new THREE.CanvasTexture(tile);
+  stoneJointMap.wrapS = stoneJointMap.wrapT = THREE.RepeatWrapping;
+  stoneJointMap.colorSpace = THREE.SRGBColorSpace;
+  stoneJointMap.anisotropy = 4;
+  return stoneJointMap;
+}
+
 export function textureFor(item){
   if(item.texture==='solid')return null;
   const key=item.texture+':'+item.scale;
